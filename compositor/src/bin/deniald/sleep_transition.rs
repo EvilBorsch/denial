@@ -88,6 +88,7 @@ pub(super) fn synchronize_sleep_transition(scanouts: &[Scanout], events: &mut Ru
 
     match transition {
         system_controls::SleepTransition::Preparing => {
+            events.idle_policy.note_sleep_preparing();
             ensure_session_locked(events);
             let outputs = scanouts
                 .iter()

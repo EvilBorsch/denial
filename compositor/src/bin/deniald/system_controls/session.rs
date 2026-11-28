@@ -49,8 +49,9 @@ pub(super) fn run_session_worker(commands: Receiver<SessionCommand>) {
 
 pub(super) fn run_sleep_monitor(shared: Arc<SleepMonitorShared>) {
     future::block_on(async {
+        let mut sleep_in_progress = false;
         while !shared.stopping() {
-            if let Err(error) = monitor_sleep_transitions(&shared).await
+            if let Err(error) = monitor_sleep_transitions(&shared, &mut sleep_in_progress).await
                 && !shared.stopping()
             {
                 warn!(%error, "logind sleep monitoring is unavailable; retrying");
@@ -83,7 +84,10 @@ enum ManagerEvent {
     Stop,
 }
 
-async fn monitor_sleep_transitions(shared: &Arc<SleepMonitorShared>) -> Result<(), String> {
+async fn monitor_sleep_transitions(
+    shared: &Arc<SleepMonitorShared>,
+    sleep_in_progress: &mut bool,
+) -> Result<(), String> {
     let connection = crate::bus::system()
         .await
         .map_err(|error| format!("could not connect to the system bus: {error}"))?;
@@ -108,6 +112,17 @@ async fn monitor_sleep_transitions(shared: &Arc<SleepMonitorShared>) -> Result<(
         .map_err(|error| format!("could not subscribe to PrepareForSleep: {error}"))?;
     if let Err(error) = acquire_sleep_delay(&manager, shared).await {
         warn!(%error, "could not acquire the logind sleep delay inhibitor");
+    }
+    if *sleep_in_progress
+        && !manager
+            .get_property::<bool>("PreparingForSleep")
+            .await
+            .map_err(|error| {
+                format!("could not read PreparingForSleep after reconnecting: {error}")
+            })?
+    {
+        *sleep_in_progress = false;
+        shared.publish(SleepTransition::Resumed);
     }
     // logind announces every change of its block inhibitors as a change of
     // BlockInhibited. Subscribe before the first read, so that no change
@@ -171,6 +186,7 @@ async fn monitor_sleep_transitions(shared: &Arc<SleepMonitorShared>) -> Result<(
             .body()
             .deserialize::<bool>()
             .map_err(|error| format!("could not decode PrepareForSleep: {error}"))?;
+        *sleep_in_progress = preparing;
         if preparing {
             shared.publish(SleepTransition::Preparing);
             info!("logind requested sleep preparation");
