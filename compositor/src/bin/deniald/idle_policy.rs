@@ -612,6 +612,7 @@ pub(super) struct IdlePolicy {
     lock_triggered: bool,
     dpms_triggered: bool,
     suspend_triggered: bool,
+    sleep_preparing: bool,
     /// A logind block inhibitor on `sleep` holds automatic suspend off.
     sleep_inhibited: bool,
     /// Stay awake is on: the screen stays on and the session unlocked.
@@ -643,6 +644,7 @@ impl Default for IdlePolicy {
             lock_triggered: false,
             dpms_triggered: false,
             suspend_triggered: false,
+            sleep_preparing: false,
             sleep_inhibited: false,
             stay_awake: false,
             sleep_released_at: None,
@@ -903,11 +905,16 @@ impl IdlePolicy {
         now.saturating_duration_since(self.last_activity)
     }
 
+    pub(super) fn note_sleep_preparing(&mut self) {
+        self.sleep_preparing = true;
+    }
+
     /// The system came back from sleep. An alarm or a timer may have woken
     /// it, not the user, so a fresh interval starts and the next timeout
     /// suspends again. Dark screens stay dark: `Instant` stops during sleep,
     /// so without this the interval before the sleep would still count.
     pub(super) fn note_resume(&mut self, now: Instant) {
+        self.sleep_preparing = false;
         self.reset_idle_interval(now);
     }
 
@@ -1125,6 +1132,9 @@ impl IdlePolicy {
     /// screen went dark, or after the last sleep inhibitor ended if that came
     /// later. None while the screen is lit.
     fn suspend_deadline(&self) -> Option<Instant> {
+        if self.sleep_preparing {
+            return None;
+        }
         let timeout = self.configuration.suspend_timeout?;
         let dark = self.dark_since?;
         let start = self

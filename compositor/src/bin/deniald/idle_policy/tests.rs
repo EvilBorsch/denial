@@ -607,6 +607,31 @@ fn inactivity_triggers_lock_dpms_and_suspend_once_in_threshold_order() {
 }
 
 #[test]
+fn cover_sleep_cannot_requeue_idle_suspend_before_logind_reports_resume() {
+    let started = Instant::now();
+    let mut policy = IdlePolicy::default();
+    policy.configure(
+        configuration(None, None, Some(Duration::from_secs(5))),
+        started,
+    );
+    let panel = [(output(1), false)];
+    policy.evaluate(started, false, panel);
+    policy.note_sleep_preparing();
+
+    let waking = started + Duration::from_secs(6);
+    assert_eq!(policy.next_deadline(), None);
+    assert!(!policy.evaluate(waking, false, panel).suspend);
+
+    policy.note_resume(waking);
+    assert!(!policy.evaluate(waking, false, panel).suspend);
+    assert!(
+        policy
+            .evaluate(waking + Duration::from_secs(5), false, panel)
+            .suspend
+    );
+}
+
+#[test]
 fn resume_without_input_suspends_again_after_a_fresh_interval() {
     let started = Instant::now();
     let mut policy = IdlePolicy::default();
