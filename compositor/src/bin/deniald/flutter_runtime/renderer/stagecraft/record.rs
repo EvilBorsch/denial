@@ -19,6 +19,15 @@ pub(super) const KIND_SLICE: u32 = 0;
 pub(super) const KIND_TEXTURE: u32 = 1;
 pub(super) const KIND_WINDOW: u32 = 2;
 
+/// What of compose.frag a draw uses (`kFeature*` in
+/// `shaders/draw_varyings.glsl`): a batch's pipeline is specialized for
+/// what its draws use together, and compiles the rest out.
+pub(super) const FEATURE_WINDOW: u32 = 1;
+pub(super) const FEATURE_CLIPS: u32 = 2;
+pub(super) const FEATURE_STRIP: u32 = 4;
+pub(super) const FEATURE_LOOK: u32 = 8;
+pub(super) const FEATURES_ALL: u32 = FEATURE_WINDOW | FEATURE_CLIPS | FEATURE_STRIP | FEATURE_LOOK;
+
 /// One clip; std430 layout of `Clip` in `shaders/clip.glsl`. A frame's
 /// clips live in their own buffer, and each draw or glass record names its
 /// run of them with a `ClipSpan`.
@@ -256,6 +265,24 @@ impl Draw {
     /// What the draw shows: `KIND_SLICE`, `KIND_TEXTURE` or `KIND_WINDOW`.
     pub(super) fn kind(&self) -> u32 {
         self.flags[0]
+    }
+
+    /// What of compose.frag it uses: `FEATURE_*`.
+    pub(super) fn features(&self) -> u32 {
+        let mut features = 0;
+        if self.flags[0] == KIND_WINDOW {
+            features |= FEATURE_WINDOW;
+        }
+        if self.flags[1] != 0 {
+            features |= FEATURE_CLIPS;
+        }
+        if self.strip[2] > self.strip[0] {
+            features |= FEATURE_STRIP;
+        }
+        if self.params[3] != 0.0 {
+            features |= FEATURE_LOOK;
+        }
+        features
     }
 
     /// Whether `hide` left it out.
