@@ -173,9 +173,6 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _deck = ref.read(appDeckProvider);
     _deck.presenting.addListener(_deckPresentingChanged);
     _resetBuildFields();
-    _automaticSoftwareKeyboard =
-        ref.watch(referenceShellProfileProvider) ==
-        ReferenceShellProfile.mobile;
     _buildGeneration = beginBuildGeneration();
     final generation = _buildGeneration;
     ref.listen<bool>(
@@ -192,6 +189,19 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
         _inputLayoutCoordinator.invalidate();
         _synchronizePlatform(ref.read(shellControllerProvider));
       }
+    });
+    ref.listen<ReferenceShellProfile>(referenceShellPresentationProvider, (
+      _,
+      _,
+    ) {
+      if (!isBuildGenerationActive(generation) ||
+          _automaticSoftwareKeyboard ||
+          _lockScreenKeyboardOwned) {
+        return;
+      }
+      _automaticSoftwareKeyboardCloseTimer?.cancel();
+      _automaticSoftwareKeyboardCloseTimer = null;
+      closeEdgePanel();
     });
     _textInputStateSubscription = _bridge.textInputStates.listen((input) {
       if (isBuildGenerationActive(generation)) _handleTextInputState(input);
@@ -361,7 +371,6 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   int _nextLaunchRequestId = 1;
   Timer? _launchRequestTimer;
   Timer? _appSwitchOrderTimer;
-  bool _automaticSoftwareKeyboard = false;
 
   /// The lock screen's password panel shows and hides the software keyboard
   /// itself; see [setLockScreenKeyboardOwner].
@@ -405,6 +414,12 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _pendingSplitTimer?.cancel();
     _pendingSplitTimer = null;
   }
+
+  bool get _automaticSoftwareKeyboard =>
+      ref.read(phoneDeskProvider) != null ||
+      (ref.read(singleScreenSessionProvider) != false &&
+          ref.read(referenceShellPresentationProvider) ==
+              ReferenceShellProfile.mobile);
 
   void _handleTextInputState(DenialTextInputState input) {
     _lastTextInput = input;
