@@ -7,6 +7,7 @@ import 'package:denial_desktop/src/desktop/desktop_workspace.dart';
 import 'package:denial_desktop/src/search/shell_search_backend.dart';
 import 'package:denial_desktop/src/search/shell_search_view.dart';
 import 'package:denial_flutter_sdk/applications.dart';
+import 'package:denial_flutter_sdk/input.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/platform.dart';
@@ -465,6 +466,42 @@ void main() {
       }
       // No windows before anything is typed.
       expect(find.byType(ShellSearchWindowRow), findsNothing);
+    });
+
+    testWidgets('a search already requested when the scene mounts is visible', (
+      tester,
+    ) async {
+      final shell = _Harness();
+      shell.container.read(desktopSearchOverlayProvider.notifier).open(1);
+      await shell.pump(tester, shell.overlay());
+      await tester.pumpAndSettle();
+      expect(find.byType(ShellSearchField), findsOneWidget);
+      expect(_fieldFocused(), isTrue);
+      expect(
+        shell.container.read(shellInteractionRegistryProvider).capturesKeyboard,
+        isTrue,
+      );
+    });
+
+    testWidgets('a retained closed search cannot take editor focus', (
+      tester,
+    ) async {
+      final shell = _Harness();
+      await shell.pump(tester, shell.overlay());
+      await open(tester, shell);
+      final field = tester.widget<ShellSearchField>(
+        find.byType(ShellSearchField),
+      );
+      shell.container.read(desktopSearchOverlayProvider.notifier).close();
+      await tester.pumpAndSettle();
+      field.focusNode.requestFocus();
+      await tester.pump();
+      expect(find.byType(ShellSearchField), findsNothing);
+      expect(_fieldFocused(), isFalse);
+      expect(
+        shell.container.read(shellInteractionRegistryProvider).capturesKeyboard,
+        isFalse,
+      );
     });
 
     testWidgets('typing finds apps first, then open windows', (tester) async {
