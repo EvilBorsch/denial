@@ -8,7 +8,7 @@ layout(set = 1, binding = 2) uniform sampler3D look_texture;
 // A premultiplied client sample through its app look, as GLES grades the
 // copy: straight color, the look on the SDR range, premultiplied again.
 vec4 graded(vec4 color) {
-  if (v_params.w == 0.0) {
+  if (!hasFeature(kFeatureLook) || v_params.w == 0.0) {
     return color;
   }
   const float alpha = color.a;
@@ -60,7 +60,7 @@ void windowCoverage(vec2 local, out float outer, out float inner) {
 // (DenialTexturePresentation).
 bool inStrip(vec2 uv) {
   const vec4 strip = v_strip;
-  return strip.z > strip.x && all(greaterThanEqual(uv, strip.xy)) &&
+  return hasFeature(kFeatureStrip) && strip.z > strip.x && all(greaterThanEqual(uv, strip.xy)) &&
          all(lessThan(uv, strip.zw));
 }
 

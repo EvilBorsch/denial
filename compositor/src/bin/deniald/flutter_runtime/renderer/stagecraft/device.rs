@@ -23,7 +23,7 @@ use std::{
 };
 
 use super::material::{self, Frost};
-use super::record::{ClipRecord, Draw, FrostPlan, Glass};
+use super::record::{self, ClipRecord, Draw, FrostPlan, Glass};
 use super::shell_queue;
 
 type Result<T> = std::result::Result<T, String>;
@@ -66,11 +66,12 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The three pipelines' shaders.
+/// The pipelines' shaders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Program {
-    /// Slices, client textures and windows.
-    Compose,
+    /// Slices, client textures and windows, specialized for the
+    /// `record::FEATURE_*` its draws use.
+    Compose { features: u32 },
     /// A material's frost, plain or as glass.
     Glass,
     /// One direction of the frost's Gaussian; renders frost images.
@@ -80,11 +81,19 @@ pub(super) enum Program {
 }
 
 impl Program {
-    const ALL: [Self; 4] = [Self::Compose, Self::Glass, Self::Blur, Self::WindowGlass];
+    /// One per shader pair, in the order of `GpuInner::modules`.
+    const ALL: [Self; 4] = [
+        Self::Compose {
+            features: record::FEATURES_ALL,
+        },
+        Self::Glass,
+        Self::Blur,
+        Self::WindowGlass,
+    ];
 
     fn spirv(self) -> (&'static [u8], &'static [u8]) {
         match self {
-            Self::Compose => (
+            Self::Compose { .. } => (
                 include_bytes!("shaders/compose.vert.spv"),
                 include_bytes!("shaders/compose.frag.spv"),
             ),
@@ -758,8 +767,22 @@ impl GpuInner {
         }
         let (vertex, fragment) = self.modules[Program::ALL
             .iter()
-            .position(|own| *own == program)
+            .position(|own| std::mem::discriminant(own) == std::mem::discriminant(&program))
             .expect("every program has modules")];
+        // compose.frag's and window_glass.frag's `kFeatures`; shaders
+        // without it ignore the entry.
+        let features = match program {
+            Program::Compose { features } => features,
+            _ => record::FEATURES_ALL,
+        }
+        .to_ne_bytes();
+        let entries = [vk::SpecializationMapEntry::default()
+            .constant_id(0)
+            .offset(0)
+            .size(features.len())];
+        let specialization = vk::SpecializationInfo::default()
+            .map_entries(&entries)
+            .data(&features);
         let stages = [
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::VERTEX)
@@ -768,7 +791,8 @@ impl GpuInner {
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::FRAGMENT)
                 .module(fragment)
-                .name(c"main"),
+                .name(c"main")
+                .specialization_info(&specialization),
         ];
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
         // Quads are 4-vertex strips; the blur pass draws one triangle.
@@ -2550,7 +2574,21 @@ impl Frame {
         }
         let gpu = Arc::clone(&self.gpu);
         let d = &gpu.device;
-        let compose = gpu.pipeline(Program::Compose, target.format)?;
+        // Each draw batch's pipeline, specialized for what its draws use.
+        let compose = steps
+            .iter()
+            .map(|step| match step {
+                Step::Draws(batch) => gpu.pipeline(
+                    Program::Compose {
+                        features: draws[batch.first as usize..][..batch.count as usize]
+                            .iter()
+                            .fold(0, |features, draw| features | draw.features()),
+                    },
+                    target.format,
+                ),
+                Step::Material(_) => Ok(vk::Pipeline::null()),
+            })
+            .collect::<Result<Vec<_>>>()?;
         let glass = gpu.pipeline(Program::Glass, target.format)?;
         let window_glass = gpu.pipeline(Program::WindowGlass, target.format)?;
         let command = self.command;
@@ -2579,7 +2617,12 @@ impl Frame {
             }
         }
         let merge_pipeline = match merges.first() {
-            Some(merge) => gpu.pipeline(Program::Compose, merge.image.format)?,
+            Some(merge) => gpu.pipeline(
+                Program::Compose {
+                    features: record::FEATURES_ALL,
+                },
+                merge.image.format,
+            )?,
             None => vk::Pipeline::null(),
         };
         for step in steps {
@@ -2990,7 +3033,7 @@ impl Frame {
                 );
             };
             let mut bound: Option<(vk::ImageView, bool, vk::ImageView)> = None;
-            for step in steps {
+            for (step, &compose) in steps.iter().zip(&compose) {
                 match step {
                     Step::Draws(batch) => {
                         use_pipeline(compose);

@@ -3,6 +3,21 @@
 // draw record in every fragment cost about 6 ms of a full-screen frame on
 // an Adreno 722. Includers define DRAW_VARYING as `out` (the vertex shader)
 // or `in` (fragment shaders).
+
+// What a batch's draws use (`record::FEATURE_*`), set per pipeline. Code
+// for the rest compiles out, and with it the varyings only that code
+// reads: Adreno fetches every varying a fragment shader reads before the
+// shader runs, whichever branch uses it (all 20 cost a plain slice 55 loads
+// per pixel on an Adreno 830). Unspecialized, everything.
+layout(constant_id = 0) const uint kFeatures = 0xffffffffu;
+const uint kFeatureWindow = 1u;
+const uint kFeatureClips = 2u;
+const uint kFeatureStrip = 4u;
+const uint kFeatureLook = 8u;
+
+bool hasFeature(uint feature) {
+  return (kFeatures & feature) != 0u;
+}
 layout(location = 0) DRAW_VARYING vec2 v_local;
 layout(location = 1) DRAW_VARYING vec3 v_scene;
 // Normalized texture coordinates: affine in v_local, so interpolating them
