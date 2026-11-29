@@ -2250,6 +2250,14 @@ pub(in super::super) fn route_pointer_button(
                     frontend.client_pointer_capture = Some(route.clone());
                     frontend.client_pointer_buttons.insert(button_code);
                     scene_changed = activate_client_route(state, route, serial);
+                    let frontend = state.frontend_mut();
+                    if button_code == BTN_LEFT
+                        && !logo
+                        && route.window.is_some()
+                        && frontend.point_on_phone(frontend.pointer_location)
+                    {
+                        frontend.text_input.note_client_touch();
+                    }
                 }
             }
             update_pressed_buttons(
