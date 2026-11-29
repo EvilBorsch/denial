@@ -2244,10 +2244,14 @@ impl WaylandFrontend {
     pub fn install_input_layout(
         &mut self,
         layout: InputLayoutSnapshot,
+        locked: bool,
     ) -> (Option<InputLayoutSnapshot>, bool, bool) {
         let presentation_changed = layout
             .mobile_presentation()
             .is_some_and(|mobile| self.set_mobile_presentation(mobile));
+        if presentation_changed {
+            self.synchronize_window_cover(locked);
+        }
         self.text_input
             .set_shell_capture(layout.keyboard_capture() || layout.exclusive_shell());
         let input_method_changed = self.synchronize_input_method();

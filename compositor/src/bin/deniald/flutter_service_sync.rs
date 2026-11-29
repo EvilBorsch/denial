@@ -67,7 +67,7 @@ pub(super) fn synchronize_authentication_boundary(events: &mut RuntimeState) {
     {
         events.scene_sync.mark_dirty();
     }
-    events.frontend_mut().set_windows_covered(locked);
+    events.frontend_mut().synchronize_window_cover(locked);
     if locked {
         events
             .pending_shell_actions

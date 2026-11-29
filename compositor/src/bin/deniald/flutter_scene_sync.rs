@@ -177,8 +177,9 @@ pub(super) fn synchronize_flutter_input_layout(
     if next_shell_capture && !previous_shell_capture {
         wayland_frontend::suspend_keyboard_focus_for_shell(events);
     }
+    let locked = events.secure_session_locked();
     let (previous, sampling_changed, routing_changed) =
-        events.frontend_mut().install_input_layout(layout);
+        events.frontend_mut().install_input_layout(layout, locked);
     let first_generation_layout = previous.is_none();
     if let Some(previous) = previous {
         runtime.recycle_input_layout(previous);

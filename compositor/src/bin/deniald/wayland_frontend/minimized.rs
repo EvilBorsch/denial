@@ -256,8 +256,9 @@ impl WaylandFrontend {
 
     /// Follows the phone's session lock: suspends every window while the
     /// lock screen covers it, and gives unlocked windows back their state.
-    pub(crate) fn set_windows_covered(&mut self, covered: bool) {
-        if !self.mobile_shell || self.minimized_windows.covered == covered {
+    pub(crate) fn synchronize_window_cover(&mut self, locked: bool) {
+        let covered = self.mobile_shell && locked;
+        if self.minimized_windows.covered == covered {
             return;
         }
         self.minimized_windows.covered = covered;
