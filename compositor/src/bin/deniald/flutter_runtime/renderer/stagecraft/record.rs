@@ -26,7 +26,7 @@ pub(super) const FEATURE_WINDOW: u32 = 1;
 pub(super) const FEATURE_CLIPS: u32 = 2;
 pub(super) const FEATURE_STRIP: u32 = 4;
 pub(super) const FEATURE_LOOK: u32 = 8;
-pub(super) const FEATURES_ALL: u32 = u32::MAX;
+pub(super) const FEATURES_ALL: u32 = FEATURE_WINDOW | FEATURE_CLIPS | FEATURE_STRIP | FEATURE_LOOK;
 
 /// One clip; std430 layout of `Clip` in `shaders/clip.glsl`. A frame's
 /// clips live in their own buffer, and each draw or glass record names its

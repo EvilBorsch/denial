@@ -769,31 +769,52 @@ impl GpuInner {
             .iter()
             .position(|own| std::mem::discriminant(own) == std::mem::discriminant(&program))
             .expect("every program has modules")];
+        // The first compose pipeline of a format is built with every other
+        // specialization of it, so no later frame waits for one to compile.
+        let programs: Vec<Program> = match program {
+            Program::Compose { .. } => (0..=record::FEATURES_ALL)
+                .map(|features| Program::Compose { features })
+                .collect(),
+            _ => vec![program],
+        };
         // compose.frag's and window_glass.frag's `kFeatures`; shaders
         // without it ignore the entry.
-        let features = match program {
-            Program::Compose { features } => features,
-            _ => record::FEATURES_ALL,
-        }
-        .to_ne_bytes();
+        let features: Vec<[u8; 4]> = programs
+            .iter()
+            .map(|program| match *program {
+                Program::Compose { features } => features,
+                _ => record::FEATURES_ALL,
+            })
+            .map(u32::to_ne_bytes)
+            .collect();
         let entries = [vk::SpecializationMapEntry::default()
             .constant_id(0)
             .offset(0)
-            .size(features.len())];
-        let specialization = vk::SpecializationInfo::default()
-            .map_entries(&entries)
-            .data(&features);
-        let stages = [
-            vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::VERTEX)
-                .module(vertex)
-                .name(c"main"),
-            vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::FRAGMENT)
-                .module(fragment)
-                .name(c"main")
-                .specialization_info(&specialization),
-        ];
+            .size(std::mem::size_of::<u32>())];
+        let specializations: Vec<_> = features
+            .iter()
+            .map(|data| {
+                vk::SpecializationInfo::default()
+                    .map_entries(&entries)
+                    .data(data)
+            })
+            .collect();
+        let stages: Vec<_> = specializations
+            .iter()
+            .map(|specialization| {
+                [
+                    vk::PipelineShaderStageCreateInfo::default()
+                        .stage(vk::ShaderStageFlags::VERTEX)
+                        .module(vertex)
+                        .name(c"main"),
+                    vk::PipelineShaderStageCreateInfo::default()
+                        .stage(vk::ShaderStageFlags::FRAGMENT)
+                        .module(fragment)
+                        .name(c"main")
+                        .specialization_info(specialization),
+                ]
+            })
+            .collect();
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
         // Quads are 4-vertex strips; the blur pass draws one triangle.
         let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(
@@ -826,27 +847,41 @@ impl GpuInner {
         let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
         let formats = [format];
-        let mut rendering =
-            vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
-        let create = vk::GraphicsPipelineCreateInfo::default()
-            .stages(&stages)
-            .vertex_input_state(&vertex_input)
-            .input_assembly_state(&assembly)
-            .viewport_state(&viewport)
-            .rasterization_state(&raster)
-            .multisample_state(&multisample)
-            .color_blend_state(&blend)
-            .dynamic_state(&dynamic)
-            .layout(self.layout)
-            .push_next(&mut rendering);
-        // SAFETY: valid create info; the pipeline is stored and destroyed in Drop.
-        let pipeline = unsafe {
+        let mut renderings: Vec<_> = programs
+            .iter()
+            .map(|_| vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats))
+            .collect();
+        let creates: Vec<_> = stages
+            .iter()
+            .zip(&mut renderings)
+            .map(|(stages, rendering)| {
+                vk::GraphicsPipelineCreateInfo::default()
+                    .stages(stages)
+                    .vertex_input_state(&vertex_input)
+                    .input_assembly_state(&assembly)
+                    .viewport_state(&viewport)
+                    .rasterization_state(&raster)
+                    .multisample_state(&multisample)
+                    .color_blend_state(&blend)
+                    .dynamic_state(&dynamic)
+                    .layout(self.layout)
+                    .push_next(rendering)
+            })
+            .collect();
+        // SAFETY: valid create infos; the pipelines are stored and destroyed
+        // in Drop.
+        let created = unsafe {
             self.device
-                .create_graphics_pipelines(vk::PipelineCache::null(), &[create], None)
+                .create_graphics_pipelines(vk::PipelineCache::null(), &creates, None)
         }
-        .map_err(|(_, e)| vk_error("pipeline", e))?[0];
-        pipelines.insert((program, format), pipeline);
-        Ok(pipeline)
+        .map_err(|(_, e)| vk_error("pipeline", e))?;
+        pipelines.extend(
+            programs
+                .into_iter()
+                .map(|program| (program, format))
+                .zip(created),
+        );
+        Ok(pipelines[&(program, format)])
     }
 
     /// Plane count and features of `modifier` for `format`.
