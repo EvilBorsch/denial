@@ -100,6 +100,15 @@ class _DesktopSearchOverlayState extends ConsumerState<DesktopSearchOverlay>
   bool _shown = false;
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final monitorId = ref.read(desktopSearchOverlayProvider);
+    if (monitorId != null && !_shown) {
+      _show(monitorId);
+    }
+  }
+
+  @override
   void dispose() {
     _presence.dispose();
     _session.dispose();
@@ -206,8 +215,8 @@ class _DesktopSearchOverlayState extends ConsumerState<DesktopSearchOverlay>
     );
     final radius = BorderRadius.circular(theme.panelRadius);
     final scrim = colors.overviewScrim;
-    final active = open != null;
-    return Offstage(
+    final active = open != null && _shown;
+    final overlay = Offstage(
       offstage: !_shown,
       child: TickerMode(
         enabled: _shown,
@@ -312,5 +321,6 @@ class _DesktopSearchOverlayState extends ConsumerState<DesktopSearchOverlay>
         ),
       ),
     );
+    return ExcludeFocus(excluding: !active, child: overlay);
   }
 }

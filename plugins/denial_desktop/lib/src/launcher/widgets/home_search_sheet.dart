@@ -105,7 +105,11 @@ class _HomeSearchSheetState extends ConsumerState<HomeSearchSheet> {
   void _opennessChanged(AnimationStatus status) {
     switch (status) {
       case AnimationStatus.completed:
-        if (!_pulling) _session.focus.requestFocus();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_pulling && widget.openness.value == 1) {
+            _session.focus.requestFocus();
+          }
+        });
       case AnimationStatus.reverse:
         _session.focus.unfocus();
       case AnimationStatus.dismissed:
@@ -180,9 +184,12 @@ class _HomeSearchSheetState extends ConsumerState<HomeSearchSheet> {
         final openness = widget.openness.value;
         return Offstage(
           offstage: openness == 0,
-          child: FractionalTranslation(
-            translation: Offset(0, openness - 1),
-            child: sheet,
+          child: ExcludeFocus(
+            excluding: openness == 0,
+            child: FractionalTranslation(
+              translation: Offset(0, openness - 1),
+              child: sheet,
+            ),
           ),
         );
       },

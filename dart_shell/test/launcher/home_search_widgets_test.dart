@@ -4,6 +4,7 @@ import 'package:denial_desktop/src/launcher/widgets/home_tiles.dart';
 import 'package:denial_desktop/src/search/shell_search_backend.dart';
 import 'package:denial_desktop/src/search/shell_search_view.dart';
 import 'package:denial_flutter_sdk/applications.dart';
+import 'package:denial_flutter_sdk/input.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/state.dart' show denialBridgeProvider;
@@ -350,10 +351,27 @@ void main() {
       openness.forward();
       await tester.pumpAndSettle();
       expect(focus().hasFocus, isTrue);
-      openness.reverse();
+      final registry = ProviderScope.containerOf(
+        tester.element(find.byType(HomeSearchSheet)),
+      );
+      expect(
+        registry.read(shellInteractionRegistryProvider).capturesKeyboard,
+        isTrue,
+      );
+
+      openness.animateBack(0);
       await tester.pump();
       expect(focus().hasFocus, isFalse);
       await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+
+      focus().requestFocus();
+      await tester.pumpAndSettle();
+      expect(focus().hasFocus, isFalse);
+      expect(
+        registry.read(shellInteractionRegistryProvider).capturesKeyboard,
+        isFalse,
+      );
     });
 
     testWidgets('Cancel and a tap on empty space close it', (tester) async {

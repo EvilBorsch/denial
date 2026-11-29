@@ -178,9 +178,12 @@ class _HomeAppDrawerState extends ConsumerState<HomeAppDrawer> {
         // it paints nothing, yet a finger that pulled it down holds it.
         return Offstage(
           offstage: openness == 0,
-          child: FractionalTranslation(
-            translation: Offset(0, 1 - openness),
-            child: sheet,
+          child: ExcludeFocus(
+            excluding: openness == 0,
+            child: FractionalTranslation(
+              translation: Offset(0, 1 - openness),
+              child: sheet,
+            ),
           ),
         );
       },

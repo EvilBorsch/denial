@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart' show Ticker, TickerCallback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:denial_flutter_sdk/applications.dart';
+import 'package:denial_flutter_sdk/input.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/rendering.dart';
@@ -555,8 +556,9 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
 
   void _animateSheet(AnimationController sheet, double target) {
     if (sheet.value == target) return;
+    final animate = target < sheet.value ? sheet.animateBack : sheet.animateTo;
     unawaited(
-      sheet.animateTo(
+      animate(
         target,
         curve: Curves.easeOutCubic,
         duration: MediaQuery.disableAnimationsOf(context)
@@ -758,7 +760,7 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
           shortcuts: keyboard.shortcuts,
         ) *
         keyboard.progress;
-    return Offstage(
+    final home = Offstage(
       offstage: !widget.active,
       child: TickerMode(
         enabled: widget.active,
@@ -825,6 +827,11 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
           ),
         ),
       ),
+    );
+    final interactive = widget.active && widget.interactive;
+    return ShellInputScope(
+      enabled: interactive,
+      child: ExcludeFocus(excluding: !interactive, child: home),
     );
   }
 }
