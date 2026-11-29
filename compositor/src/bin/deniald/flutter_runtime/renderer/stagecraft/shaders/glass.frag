@@ -27,7 +27,13 @@ void main() {
   const vec3 p = vec3(v_target, 1.0);
   const vec3 scene = vec3(dot(GLASS.scene0.xyz, p), dot(GLASS.scene1.xyz, p),
                           dot(GLASS.scene2.xyz, p));
-  const float clip = clipsCoverage(GLASS.clip_first, GLASS.clip_count, scene.xy / scene.z);
+  // The first clip is read here, outside any branch or loop, at an index
+  // uniform across the draw, as GLASS is: Adreno then loads it once, in the
+  // shader preamble, instead of on every pixel. The clip region always
+  // holds records, so the read stays in bounds without clips too.
+  const Clip head = clips[GLASS.clip_first];
+  const float clip =
+      drawClipsCoverage(head, GLASS.clip_first, GLASS.clip_count, scene.xy / scene.z);
   // No discard: derivatives stay defined for the whole quad.
   // A turned blur's edge, antialiased over one physical pixel as
   // Impeller's analytic edges; before any branch, it takes derivatives.

@@ -1545,6 +1545,73 @@ fn native_window_layers_merge_as_the_gles_pass() {
     );
 }
 
+/// A slice at half opacity shows the same pixels from the compose program
+/// specialized without clips as from one specialized with them (a
+/// hard-edged clip around the whole target): compiling clips out keeps a
+/// slice's looks.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_slice_draws_alike_with_its_clips_compiled_out() {
+    use denial_flutter_engine::scene::Clip;
+    let rig = rig(1, false);
+    let mut frame = Frame::new(&rig.gpu).expect("frame");
+    let everything = Clip {
+        scene_to_clip: Matrix3::IDENTITY,
+        rect: Rect {
+            left: -1.0,
+            top: -1.0,
+            right: W as f32 + 1.0,
+            bottom: H as f32 + 1.0,
+        },
+        radii: [[0.0; 2]; 4],
+        path: None,
+    };
+    let mut drawn = Vec::new();
+    for clipped in [false, true] {
+        let (mut draws, batches) = scene(&rig, 1, false);
+        let mut clips = Vec::new();
+        let span = if clipped {
+            record::intern_clips(&[everything], ClipSpan::default(), &mut clips)
+        } else {
+            ClipSpan::default()
+        };
+        record::inside_material(&mut draws[0], span, 0.5, &Matrix3::IDENTITY);
+        assert_eq!(
+            draws[0].features(),
+            if clipped { record::FEATURE_CLIPS } else { 0 }
+        );
+        let done = frame
+            .submit(
+                1,
+                &rig.target,
+                &draws,
+                &[],
+                &clips,
+                &[],
+                &[],
+                &batches,
+                &[],
+                WHOLE,
+                None,
+                None,
+            )
+            .expect("submit");
+        if let Some(done) = done {
+            assert!(wait_fd(done.as_fd(), 5000), "submission did not complete");
+        }
+        assert!(frame.idle());
+        drawn.push(
+            rig.target_buffer
+                .map(0, 0, W, H, |mapping| mapping.buffer().to_vec())
+                .expect("map target"),
+        );
+    }
+    // Half of an opaque pattern: never all zero, so the draw did happen.
+    assert!(drawn[0].iter().any(|&byte| byte != 0));
+    let first_difference = drawn[0].iter().zip(&drawn[1]).position(|(a, b)| a != b);
+    assert_eq!(first_difference, None, "first differing byte");
+}
+
 /// A slice drawn through a path clip, a five-pointed star drawn in one
 /// stroke whose edges cross, in a space shifted from the scene: under the
 /// nonzero rule its centre is in, under even-odd out, and a path without
