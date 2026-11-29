@@ -771,6 +771,101 @@ fn four_finger_window_crush_keeps_its_window_target() {
     assert!(gestures.gesture.is_none());
 }
 
+/// Four fingers on the tablet presentation's screen, at the corners of a
+/// square around (250, 400).
+const TABLET_FINGERS: [(f64, f64); 4] = [
+    (150.0, 300.0),
+    (350.0, 300.0),
+    (150.0, 500.0),
+    (350.0, 500.0),
+];
+
+/// Moves each finger of `TABLET_FINGERS` to `to(its position)`.
+fn move_tablet_fingers(
+    gestures: &mut TouchGestureState,
+    to: impl Fn((f64, f64)) -> (f64, f64),
+) -> Vec<TouchWindowAction> {
+    let mut actions = Vec::new();
+    for (slot, position) in TABLET_FINGERS.into_iter().enumerate() {
+        let update = gestures.motion(slot as i32, Point::from(to(position)));
+        assert!(update.consume, "a finger of four slipped to the app");
+        actions.extend(update.actions);
+    }
+    actions
+}
+
+#[test]
+fn four_fingers_pinched_in_on_the_tablet_close_the_app_in_front() {
+    let mut gestures = TouchGestureState::default();
+    for (slot, position) in TABLET_FINGERS.into_iter().enumerate().take(3) {
+        assert_eq!(
+            gestures.down_on_phone(slot as i32, Point::from(position)),
+            TouchGestureUpdate::default()
+        );
+    }
+    let fourth = gestures.down_on_phone(3, Point::from(TABLET_FINGERS[3]));
+    assert!(fourth.consume);
+    assert_eq!(fourth.captured_slots, [0, 1, 2, 3]);
+    assert!(fourth.actions.is_empty());
+
+    let actions = move_tablet_fingers(&mut gestures, |(x, y)| {
+        (250.0 + (x - 250.0) * 0.5, 400.0 + (y - 400.0) * 0.5)
+    });
+    assert_eq!(actions, [TouchWindowAction::CloseFrontApp]);
+    // Pinching on until the fingers lift closes nothing more.
+    assert!(
+        move_tablet_fingers(&mut gestures, |(x, y)| {
+            (250.0 + (x - 250.0) * 0.2, 400.0 + (y - 400.0) * 0.2)
+        })
+        .is_empty()
+    );
+    for slot in 0..4 {
+        assert!(gestures.up(slot).consume);
+    }
+    assert!(gestures.gesture.is_none());
+}
+
+#[test]
+fn three_fingers_on_the_tablet_stay_the_apps() {
+    let mut gestures = TouchGestureState::default();
+    for (slot, position) in TABLET_FINGERS.into_iter().enumerate().take(3) {
+        assert_eq!(
+            gestures.down_on_phone(slot as i32, Point::from(position)),
+            TouchGestureUpdate::default()
+        );
+    }
+    for (slot, (x, y)) in TABLET_FINGERS.into_iter().enumerate().take(3) {
+        assert_eq!(
+            gestures.motion(
+                slot as i32,
+                Point::from((250.0 + (x - 250.0) * 0.5, 400.0 + (y - 400.0) * 0.5))
+            ),
+            TouchGestureUpdate::default()
+        );
+    }
+    for slot in 0..3 {
+        assert_eq!(gestures.up(slot), TouchGestureUpdate::default());
+    }
+    assert!(gestures.gesture.is_none());
+}
+
+#[test]
+fn four_fingers_moved_together_on_the_tablet_close_nothing() {
+    let mut gestures = TouchGestureState::default();
+    for (slot, position) in TABLET_FINGERS.into_iter().enumerate() {
+        gestures.down_on_phone(slot as i32, Point::from(position));
+    }
+    assert!(move_tablet_fingers(&mut gestures, |(x, y)| (x + 300.0, y)).is_empty());
+    // A fifth finger joins the four, not the app.
+    let fifth = gestures.down_on_phone(4, Point::from((600.0, 400.0)));
+    assert!(fifth.consume);
+    assert_eq!(fifth.captured_slots, [4]);
+    for slot in 0..5 {
+        assert!(gestures.up(slot).consume);
+    }
+    assert!(gestures.gesture.is_none());
+}
+
 #[test]
 fn tiled_pinch_maps_each_requested_edge_to_its_layout_boundary_delta() {
     let current = Size::from((300, 400));

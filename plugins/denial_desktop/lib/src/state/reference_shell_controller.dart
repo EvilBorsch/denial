@@ -206,6 +206,12 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _textInputStateSubscription = _bridge.textInputStates.listen((input) {
       if (isBuildGenerationActive(generation)) _handleTextInputState(input);
     });
+    _shellActionSubscription = _bridge.shellActions.listen((event) {
+      if (isBuildGenerationActive(generation) &&
+          event.action == DenialShellAction.closeApp) {
+        closeFrontApp();
+      }
+    });
     ref.onDispose(() {
       _deck.presenting.removeListener(_deckPresentingChanged);
       _automaticSoftwareKeyboardCloseTimer?.cancel();
@@ -219,6 +225,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       _closingApps.clear();
       unawaited(_textInputStateSubscription?.cancel());
       _textInputStateSubscription = null;
+      unawaited(_shellActionSubscription?.cancel());
+      _shellActionSubscription = null;
     });
     final initial = ReferenceShellState.initial(platform);
     final (phone, desk) = _splitByScreen(
@@ -379,9 +387,16 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   final Set<String> _backgroundLaunchAppIds = <String>{};
   Timer? _automaticSoftwareKeyboardCloseTimer;
   StreamSubscription<DenialTextInputState>? _textInputStateSubscription;
+  StreamSubscription<DenialShellActionEvent>? _shellActionSubscription;
+
+  /// The app a four-finger pinch sent home, closed once it lands there.
+  int? _closeAfterHome;
 
   void _resetBuildFields() {
     _lastTextInput = null;
+    _closeAfterHome = null;
+    unawaited(_shellActionSubscription?.cancel());
+    _shellActionSubscription = null;
     _edgePanelDismissalSerial = null;
     _lockScreenOwnsKeyboard = false;
     _automaticSoftwareKeyboardCloseTimer?.cancel();
@@ -883,6 +898,29 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       return;
     }
     state = state.copyWith(homeTransitionActive: false);
+    // A pinched app closes once it has landed, unless it came back to the
+    // front meanwhile.
+    final closing = state.deckAppsByObjectId[_closeAfterHome];
+    _closeAfterHome = null;
+    if (closing != null &&
+        state.deckAppOf(state.foregroundObjectId) != closing.objectId) {
+      _closeCard(closing, state.deckWindowsOver(closing.objectId));
+    }
+  }
+
+  /// Four fingers pinched in on the tablet's screen
+  /// ([DenialShellAction.closeApp]): the app in front flies home as for the
+  /// home gesture and closes once it has landed, as one closed from
+  /// Recents. Nothing closes without an app in front or with Recents open.
+  void closeFrontApp() {
+    final front = state.deckAppsByObjectId[state.deckAppOf(
+      state.foregroundObjectId,
+    )];
+    if (front == null || state.overviewVisible || state.launchRequest != null) {
+      return;
+    }
+    goHome();
+    if (state.homeTransitionActive) _closeAfterHome = front.objectId;
   }
 
   /// Closes recents for home: the cards slide out beside the screen.
@@ -956,6 +994,11 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _deck.left(window.objectId);
     _deck.reorder(_presentedOrder(), ShellSprings.appStrip);
     if (_deck.length == 0) closeOverview();
+    _closeCard(window, riding);
+  }
+
+  /// Closes the app of [window]'s card with the windows [riding] on it.
+  void _closeCard(DenialWindow window, List<DenialWindow> riding) {
     for (final over in riding.reversed) {
       _platform.closeWindow(over);
     }

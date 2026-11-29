@@ -447,7 +447,8 @@ enum ShellActionKind {
   AppSwitcherCancel(26),
   Search(27),
   ShellGesture(28),
-  PresentationCover(29);
+  PresentationCover(29),
+  CloseApp(30);
 
   final int value;
   const ShellActionKind(this.value);
@@ -484,6 +485,7 @@ enum ShellActionKind {
       case 27: return ShellActionKind.Search;
       case 28: return ShellActionKind.ShellGesture;
       case 29: return ShellActionKind.PresentationCover;
+      case 30: return ShellActionKind.CloseApp;
       default: throw StateError('Invalid value $value for bit flag enum');
     }
   }
@@ -492,7 +494,7 @@ enum ShellActionKind {
       value == null ? null : ShellActionKind.fromValue(value);
 
   static const int minValue = 0;
-  static const int maxValue = 29;
+  static const int maxValue = 30;
   static const fb.Reader<ShellActionKind> reader = _ShellActionKindReader();
 }
 

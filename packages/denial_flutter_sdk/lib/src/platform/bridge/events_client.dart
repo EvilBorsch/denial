@@ -143,6 +143,7 @@ final class BridgeEventsClient {
           wire.ShellActionKind.ShellGesture => DenialShellAction.shellGesture,
           wire.ShellActionKind.PresentationCover =>
             DenialShellAction.presentationCover,
+          wire.ShellActionKind.CloseApp => DenialShellAction.closeApp,
         };
         if (!_shellActions.isClosed) {
           _shellActions.add(

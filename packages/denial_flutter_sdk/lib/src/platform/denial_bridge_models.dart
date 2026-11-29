@@ -57,6 +57,10 @@ enum DenialShellAction {
   /// screen frozen in the texture [DenialShellActionEvent.textureId], or
   /// none (null) when it has no frozen frame to give.
   presentationCover,
+
+  /// Four fingers pinched in on the tablet presentation's screen: the app in
+  /// front goes home and closes, as one closed from Recents.
+  closeApp,
 }
 
 /// The direction of a [DenialShellAction.shellGesture]: three fingers (or a

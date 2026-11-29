@@ -382,6 +382,8 @@ pub(super) fn process_flutter_input_event(
                         .is_some_and(|layout| !layout.exclusive_shell());
                 if desktop_background {
                     frontend.touch_gestures.down_on_desktop(slot, position)
+                } else if phone && !secure_locked && !software_keyboard_touch {
+                    frontend.touch_gestures.down_on_phone(slot, position)
                 } else {
                     frontend.touch_gestures.down(slot, position, target)
                 }

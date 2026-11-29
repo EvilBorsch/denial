@@ -216,6 +216,17 @@ class MobileShellBridge extends DenialBridge {
     ),
   );
 
+  /// deniald saw four fingers pinched in on the tablet's screen.
+  void pinchClose() => _shellActions.add(
+    DenialShellActionEvent(
+      action: DenialShellAction.closeApp,
+      monitorId: null,
+      requestId: 0,
+      textureId: null,
+      workspaceId: null,
+    ),
+  );
+
   @override
   void prewarmHaptics() {}
 
