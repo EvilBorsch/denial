@@ -139,6 +139,7 @@ struct SessionState<I, C, S> {
     focus: Option<Focus<S, C>>,
     active: Option<I>,
     activation_serial: u64,
+    touch_before_registration: bool,
 }
 
 impl<I, C, S> Default for SessionState<I, C, S> {
@@ -148,6 +149,7 @@ impl<I, C, S> Default for SessionState<I, C, S> {
             focus: None,
             active: None,
             activation_serial: 0,
+            touch_before_registration: false,
         }
     }
 }
@@ -163,6 +165,7 @@ where
             .focus
             .as_ref()
             .is_some_and(|focus| focus.client == client);
+        let touch_authorized = entered && mem::take(&mut self.touch_before_registration);
         self.instances.push(Instance {
             id,
             client,
@@ -173,7 +176,7 @@ where
             current: EditorState::default(),
             input_panel_visible_hint: None,
             touch_dismissed: true,
-            touch_authorized: false,
+            touch_authorized,
         });
         entered
     }
@@ -193,6 +196,7 @@ where
         }
 
         self.active = None;
+        self.touch_before_registration = false;
         let mut transition = FocusTransition::default();
         for instance in &mut self.instances {
             if instance.entered {
@@ -326,10 +330,13 @@ where
             has_protocol_endpoint = true;
             instance.touch_authorized = true;
         }
+        // GTK может создать объект text-input только в ответ на первое касание поля.
+        self.touch_before_registration = self.focus.is_some() && !has_protocol_endpoint;
         has_protocol_endpoint
     }
 
     fn dismiss_touch_authorization(&mut self) {
+        self.touch_before_registration = false;
         for instance in &mut self.instances {
             instance.touch_authorized = false;
             instance.touch_dismissed = true;
@@ -1288,6 +1295,57 @@ mod tests {
         let mut sessions = focused();
         enable(&mut sessions);
         assert!(sessions.instances[0].touch_dismissed);
+    }
+
+    #[test]
+    fn first_tap_opens_editor_that_registers_text_input_on_demand() {
+        let mut sessions = Sessions::default();
+        sessions.set_focus(Some(Focus {
+            surface: 100,
+            client: 10,
+        }));
+
+        assert!(!sessions.begin_touch_authorization());
+        assert!(!sessions.register(2, 20, 1));
+        assert!(sessions.register(1, 10, 1));
+        enable(&mut sessions);
+
+        assert_eq!(sessions.activation_serial, 1);
+        assert!(
+            sessions
+                .instances
+                .iter()
+                .any(|instance| instance.id == 1 && !instance.touch_dismissed)
+        );
+
+        sessions.remove(&1);
+        assert!(sessions.register(1, 10, 1));
+        enable(&mut sessions);
+        assert_eq!(sessions.activation_serial, 1);
+    }
+
+    #[test]
+    fn pending_first_tap_does_not_survive_focus_change_or_dismissal() {
+        for change_focus in [false, true] {
+            let mut sessions = Sessions::default();
+            sessions.set_focus(Some(Focus {
+                surface: 100,
+                client: 10,
+            }));
+            assert!(!sessions.begin_touch_authorization());
+            if change_focus {
+                sessions.set_focus(Some(Focus {
+                    surface: 101,
+                    client: 10,
+                }));
+            } else {
+                sessions.dismiss_touch_authorization();
+            }
+            assert!(sessions.register(1, 10, 1));
+            enable(&mut sessions);
+            assert_eq!(sessions.activation_serial, 0);
+            assert!(sessions.instances[0].touch_dismissed);
+        }
     }
 
     #[test]
