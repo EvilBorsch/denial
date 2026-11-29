@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:denial_desktop/src/state/hardware_keyboard.dart';
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
+import 'package:denial_desktop/src/state/reference_shell_presentation.dart';
 import 'package:denial_desktop/src/widgets/edge_panel_layer.dart';
 import 'package:denial_flutter_sdk/environment.dart';
 import 'package:denial_flutter_sdk/models.dart';
@@ -106,6 +107,33 @@ void main() {
     await shell.settle(tester);
   });
 
+  testWidgets('automatic keyboard follows the current presentation', (
+    tester,
+  ) async {
+    final shell = _ShellHarness(profile: 'desktop');
+    addTearDown(shell.dispose);
+    final presentation = shell.container.read(
+      referenceShellPresentationProvider.notifier,
+    );
+    await tester.pump();
+    shell.unlock();
+    bool visible() =>
+        shell.container.read(referenceShellProvider).edgePanelVisible;
+
+    shell.bridge.editor(active: true, panel: true);
+    expect(visible(), isFalse);
+
+    presentation.toggle();
+    shell.bridge.editor(active: true, panel: true);
+    expect(visible(), isTrue);
+
+    presentation.toggle();
+    expect(visible(), isFalse);
+    shell.bridge.editor(active: true, panel: true);
+    expect(visible(), isFalse);
+    await shell.settle(tester);
+  });
+
   for (final view in const [Size(2261, 1600), Size(1600, 2261), Size(412, 915)]) {
     testWidgets('the password panel rides above the keyboard (${view.width.round()}'
         'x${view.height.round()})', (tester) async {
@@ -184,13 +212,13 @@ void main() {
 }
 
 class _ShellHarness {
-  _ShellHarness() {
+  _ShellHarness({String profile = 'mobile'}) {
     container = ProviderContainer(
       overrides: [
         denialBridgeProvider.overrideWithValue(bridge),
         authenticationServiceProvider.overrideWithValue(authentication),
         startupEnvironmentProvider.overrideWithValue(
-          StartupEnvironment(const {'DENIAL_SHELL_PROFILE': 'mobile'}),
+          StartupEnvironment({'DENIAL_SHELL_PROFILE': profile}),
         ),
       ],
     );
