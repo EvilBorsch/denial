@@ -622,7 +622,7 @@ fn cover_sleep_cannot_requeue_idle_suspend_before_logind_reports_resume() {
     assert_eq!(policy.next_deadline(), None);
     assert!(!policy.evaluate(waking, false, panel).suspend);
 
-    policy.note_resume(waking);
+    policy.note_resume(true, waking);
     assert!(!policy.evaluate(waking, false, panel).suspend);
     assert!(
         policy
@@ -664,7 +664,7 @@ fn resume_without_input_suspends_again_after_a_fresh_interval() {
     // An alarm wakes the system; `Instant` did not advance during sleep. The
     // screen stays dark, and the suspend counts again from the resume.
     let resumed = started + Duration::from_secs(16);
-    policy.note_resume(resumed);
+    policy.note_resume(true, resumed);
     assert_eq!(
         policy.next_deadline(),
         Some(resumed + Duration::from_secs(5))
@@ -1383,6 +1383,165 @@ fn end_of_a_sleep_inhibitor_asks_again_for_a_refused_suspend() {
             )
             .suspend
     );
+}
+
+/// The idle policy on the charger asks for suspend 5 s after the screen went
+/// dark at 10 s; logind prepares the sleep and reports back at 16 s whether
+/// the system slept.
+fn suspend_on_line_power(started: Instant, slept: bool) -> (IdlePolicy, Instant, bool) {
+    let mut policy = sleep_test_policy(started);
+    policy.set_line_power(true, started);
+    policy.evaluate(started + Duration::from_secs(5), false, [(output(1), true)]);
+    idle_screen_off(&mut policy, started + Duration::from_secs(10));
+    assert!(
+        policy
+            .evaluate(
+                started + Duration::from_secs(15),
+                false,
+                [(output(1), false)],
+            )
+            .suspend
+    );
+    policy.note_sleep_preparing();
+    let resumed = started + Duration::from_secs(16);
+    let waits = policy.note_resume(slept, resumed);
+    (policy, resumed, waits)
+}
+
+#[test]
+fn on_the_charger_a_refused_suspend_waits_for_the_user() {
+    let started = Instant::now();
+    // The kernel keeps the system awake while a wall charger charges it.
+    let (mut policy, resumed, waits) = suspend_on_line_power(started, false);
+    assert!(waits);
+
+    // The screen stays dark and the lock and display timeouts run as after
+    // any resume, but nothing asks for suspend again: not after the suspend
+    // timeout, not an hour later, not when a sleep inhibitor comes and goes.
+    let dark = [(output(1), false)];
+    for after in [5, 30, 3600] {
+        let actions = policy.evaluate(resumed + Duration::from_secs(after), false, dark);
+        assert!(!actions.suspend);
+        assert!(!actions.suspend_rearmed);
+        assert!(actions.power_requests.is_empty());
+    }
+    assert_eq!(policy.next_deadline(), None);
+    policy.set_sleep_inhibited(true, resumed + Duration::from_secs(3700));
+    policy.set_sleep_inhibited(false, resumed + Duration::from_secs(3800));
+    assert!(
+        !policy
+            .evaluate(resumed + Duration::from_secs(3900), false, dark)
+            .suspend
+    );
+    assert_eq!(policy.next_deadline(), None);
+
+    // The user touches the tablet: the screen lights, the wait ends, and it
+    // is reported once.
+    let touched = resumed + Duration::from_secs(7200);
+    assert_eq!(
+        policy.note_activity(touched),
+        [IdlePowerRequest {
+            output: output(1),
+            powered: true,
+        }]
+    );
+    policy.note_outputs_dark(false, touched);
+    assert!(
+        policy
+            .evaluate(touched, false, [(output(1), true)])
+            .suspend_rearmed
+    );
+    assert!(
+        !policy
+            .evaluate(touched, false, [(output(1), true)])
+            .suspend_rearmed
+    );
+
+    // Once the screen goes dark again, the suspend is tried once more after
+    // its timeout; refused again, it waits again.
+    idle_screen_off(&mut policy, touched + Duration::from_secs(10));
+    assert!(
+        policy
+            .evaluate(touched + Duration::from_secs(15), false, dark)
+            .suspend
+    );
+    policy.note_sleep_preparing();
+    assert!(policy.note_resume(false, touched + Duration::from_secs(16)));
+    assert!(
+        !policy
+            .evaluate(touched + Duration::from_secs(60), false, dark)
+            .suspend
+    );
+}
+
+#[test]
+fn unplugging_the_charger_lets_a_refused_suspend_try_again() {
+    let started = Instant::now();
+    let (mut policy, resumed, waits) = suspend_on_line_power(started, false);
+    assert!(waits);
+    let dark = [(output(1), false)];
+    assert!(
+        !policy
+            .evaluate(resumed + Duration::from_secs(30), false, dark)
+            .suspend
+    );
+    // Still on line power: nothing changes.
+    policy.set_line_power(true, resumed + Duration::from_secs(60));
+    assert_eq!(policy.next_deadline(), None);
+
+    // The charger is unplugged and nobody touches the tablet: a full suspend
+    // timeout counts from there, and the dark screen stays dark.
+    let unplugged = resumed + Duration::from_secs(120);
+    policy.set_line_power(false, unplugged);
+    assert_eq!(
+        policy.next_deadline(),
+        Some(unplugged + Duration::from_secs(5))
+    );
+    let early = policy.evaluate(unplugged + Duration::from_secs(4), false, dark);
+    assert!(early.suspend_rearmed);
+    assert!(!early.suspend);
+    assert!(early.power_requests.is_empty());
+    let suspend = policy.evaluate(unplugged + Duration::from_secs(5), false, dark);
+    assert!(suspend.suspend);
+    assert!(!suspend.suspend_rearmed);
+    assert!(suspend.power_requests.is_empty());
+
+    // On battery a sleep that did not happen either is tried again after
+    // the timeout, as before: something brief may have stopped it.
+    policy.note_sleep_preparing();
+    let resumed = unplugged + Duration::from_secs(6);
+    assert!(!policy.note_resume(false, resumed));
+    assert!(
+        policy
+            .evaluate(resumed + Duration::from_secs(5), false, dark)
+            .suspend
+    );
+}
+
+#[test]
+fn a_sleep_that_happened_or_failed_on_battery_suspends_again_as_before() {
+    for (line_power, slept) in [(true, true), (false, true), (false, false)] {
+        let started = Instant::now();
+        let (mut policy, resumed, _) = suspend_on_line_power(started, true);
+        policy.set_line_power(line_power, resumed);
+        // A second round, now with the given power and outcome.
+        let dark = [(output(1), false)];
+        assert!(
+            policy
+                .evaluate(resumed + Duration::from_secs(5), false, dark)
+                .suspend
+        );
+        policy.note_sleep_preparing();
+        let resumed = resumed + Duration::from_secs(6);
+        assert!(!policy.note_resume(slept, resumed));
+        assert_eq!(
+            policy.next_deadline(),
+            Some(resumed + Duration::from_secs(5))
+        );
+        let again = policy.evaluate(resumed + Duration::from_secs(5), false, dark);
+        assert!(again.suspend, "line power {line_power}, slept {slept}");
+        assert!(!again.suspend_rearmed);
+    }
 }
 
 #[test]

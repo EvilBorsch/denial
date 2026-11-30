@@ -320,7 +320,12 @@ enum SessionCommand {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SleepTransition {
     Preparing,
-    Resumed,
+    /// logind ended the sleep transition. It reports a sleep the kernel
+    /// refused or that failed alike; `slept` says whether the system was
+    /// suspended in between.
+    Resumed {
+        slept: bool,
+    },
 }
 
 /// What logind's block inhibitors hold off that inactivity would do, from
@@ -395,6 +400,8 @@ struct SleepMonitorShared {
     /// `LidClosed` as last read from logind: 0 = unknown, 1 = open, 2 = closed.
     lid_closed: AtomicU8,
     lid_closed_dirty: AtomicBool,
+    /// Whether the system runs on line power, as last read from UPower.
+    line_power: AtomicBool,
     stop: AtomicBool,
     stop_wake: crate::wakeup::Wakeup,
 }
@@ -418,6 +425,7 @@ impl SleepMonitorShared {
             blocks: AtomicU8::new(0),
             lid_closed: AtomicU8::new(Self::LID_UNKNOWN),
             lid_closed_dirty: AtomicBool::new(false),
+            line_power: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             stop_wake: crate::wakeup::Wakeup::new()?,
         })
@@ -471,6 +479,20 @@ impl SleepMonitorShared {
 
     fn blocks(&self) -> LogindBlocks {
         LogindBlocks::from_bits(self.blocks.load(Ordering::Acquire))
+    }
+
+    /// Publishes whether the system runs on line power; a change wakes the
+    /// compositor, whose idle policy follows it.
+    fn set_line_power(&self, on: bool) {
+        if self.line_power.swap(on, Ordering::AcqRel) == on {
+            return;
+        }
+        info!(on, "line power changed");
+        crate::loop_wake::wake();
+    }
+
+    fn line_power(&self) -> bool {
+        self.line_power.load(Ordering::Acquire)
     }
 
     /// Publishes logind's hardware `LidClosed` property; a known change wakes
@@ -881,6 +903,13 @@ impl SystemControls {
         self.sleep_monitor.blocks()
     }
 
+    /// Whether the system runs on line power, as UPower last said. False
+    /// while UPower is out of reach.
+    #[cfg(feature = "flutter")]
+    pub(super) fn line_power(&self) -> bool {
+        self.sleep_monitor.line_power()
+    }
+
     /// Hardware lid state last reported by logind, or `None` while logind is
     /// unreachable.
     #[cfg(feature = "flutter")]
@@ -1023,10 +1052,13 @@ mod sleep_readiness_tests {
     fn readiness_stays_set_until_all_transitions_are_consumed() {
         let monitor = SleepMonitorShared::new().unwrap();
         monitor.publish(SleepTransition::Preparing);
-        monitor.publish(SleepTransition::Resumed);
+        monitor.publish(SleepTransition::Resumed { slept: true });
         assert_eq!(monitor.take_transition(), Some(SleepTransition::Preparing));
         assert!(monitor.transitions_pending.load(Ordering::Acquire));
-        assert_eq!(monitor.take_transition(), Some(SleepTransition::Resumed));
+        assert_eq!(
+            monitor.take_transition(),
+            Some(SleepTransition::Resumed { slept: true })
+        );
         assert!(!monitor.transitions_pending.load(Ordering::Acquire));
         monitor.publish(SleepTransition::Preparing);
         assert_eq!(monitor.take_transition(), Some(SleepTransition::Preparing));
@@ -1105,7 +1137,7 @@ mod sleep_readiness_tests {
             scope.spawn(|| {
                 for _ in 0..1000 {
                     barrier.wait();
-                    monitor.publish(SleepTransition::Resumed);
+                    monitor.publish(SleepTransition::Resumed { slept: true });
                     barrier.wait();
                 }
             });
@@ -1114,7 +1146,10 @@ mod sleep_readiness_tests {
                 barrier.wait();
                 assert_eq!(monitor.take_transition(), Some(SleepTransition::Preparing));
                 barrier.wait();
-                assert_eq!(monitor.take_transition(), Some(SleepTransition::Resumed));
+                assert_eq!(
+                    monitor.take_transition(),
+                    Some(SleepTransition::Resumed { slept: true })
+                );
                 assert_eq!(monitor.take_transition(), None);
             }
         });

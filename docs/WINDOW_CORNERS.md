@@ -10,24 +10,30 @@ square, that's fine."
 | Key | Default | Meaning |
 |---|---|---|
 | `appearance.roundedWindowFrame` | `false` | Rounded window corners, the window frame's line and the padding around windows. |
-| `appearance.windowCornerRadiusScale` | `0.5` | How round window corners are while the frame is rounded, 0 to 2 (28 px × scale). |
+| `appearance.windowCornerRadiusScale` | `0.5` | Window roundness, 0 to 2 (28 px × scale): window corners while the frame is rounded, and the outer corners of shell panels always. |
+| `appearance.interfaceCornerRadiusScale` | `1.2` | Interface roundness: everything inside the panels, cards, tiles, notifications, and the cards previewing windows. |
 
 Settings shows one switch, «Скруглённые углы и рамка окон» ("Rounded window
-corners and border") on the Wallpaper and style page. The window roundness
-slider, the focused-window border switch and the maximized-window padding
-slider show only while it is on.
+corners and border") on the Wallpaper and style page. The focused-window
+border switch and the maximized-window padding slider show only while it is
+on. The "Window roundness" and "Interface roundness" sliders are under
+Material and always shown: the window roundness shapes the panels too.
 
-`appearance.cornerRadiusScale` ("Roundness") rounds the shell's own surfaces
-only: panels, cards, tiles, notifications. `monitorCornerRadiusScale` is the
-screen corners, as before.
+Since the merge of upstream v0.6.10 the two roundness keys are upstream's:
+panels share the windows' outer corners (upstream `d212da0f`), and the single
+`appearance.cornerRadiusScale` of eb19 and eb20 is neither read nor written
+(upstream `9299afb0`). `monitorCornerRadiusScale` is the screen corners, as
+before.
 
 ## Defaults and older documents
 
 A missing `roundedWindowFrame` reads as `false`, so new users and every
-document written before eb20 get square windows. Nothing is migrated: the
-owner's `cornerRadiusScale` 1.6 and `focusedWindowBorderEnabled` false stay as
-they are. `focusedWindowBorderEnabled` keeps its meaning (the accent around the
-focused window) and takes effect only while the frame is rounded.
+document written before eb20 get square windows. `focusedWindowBorderEnabled`
+keeps its meaning (the accent around the focused window) and takes effect
+only while the frame is rounded; the owner's `false` stays. An eb19 or eb20
+document's `cornerRadiusScale` (the owner's 1.6) is not migrated: since
+v0.6.10 the shell and the apps take the default roundness until it is set
+again in Settings.
 
 Rollback: eb19 and earlier ignore the two keys and keep them in the file (the
 shell merges its projection into the stored document), so a rollback shows the
@@ -44,7 +50,7 @@ Square while the frame is off:
 - the frame's line: no hairline and no accent, only the frame surface
   (`windowFrameSurface`); a pinned window keeps its mark.
 
-Kept by the shell's roundness, as shell surfaces previewing windows: the
+Kept by the interface roundness, as shell surfaces previewing windows: the
 tablet's Recents cards, the app-launch flight's card, the desktop overview's
 screen cards and their drop slot.
 

@@ -20,7 +20,7 @@ build: cargo build --release of deniald and of denial-portal for aarch64
        together); copies them to OUT_DIR and writes OUT_DIR/deniald.txt and
        OUT_DIR/denial-portal.txt with hashes, libraries and GLIBC needs.
 test:  cargo test of the deniald binary for aarch64, run under
-       qemu-aarch64 -L SYSROOT.
+       qemu-aarch64 with SYSROOT as its root (QEMU_LD_PREFIX).
 test-portal: cargo test of denial-portal and of the shared library under
        qemu-aarch64, on a private session bus (dbus-run-session).
 
@@ -100,7 +100,11 @@ case "$MODE" in
         ;;
     test)
         command -v qemu-aarch64 >/dev/null || { printf 'qemu-aarch64 is required\n' >&2; exit 1; }
-        export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64 -L $SYSROOT"
+        # The root goes in the environment rather than -L: a test that runs
+        # its own binary again starts it through binfmt_misc, and that qemu
+        # finds the root in the environment the test passes on.
+        export QEMU_LD_PREFIX="$SYSROOT"
+        export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64
         cargo test \
             --locked \
             --jobs "$JOBS" \
@@ -112,7 +116,9 @@ case "$MODE" in
     test-portal)
         command -v qemu-aarch64 >/dev/null || { printf 'qemu-aarch64 is required\n' >&2; exit 1; }
         command -v dbus-run-session >/dev/null || { printf 'dbus-run-session is required\n' >&2; exit 1; }
-        export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64 -L $SYSROOT"
+        # As for test: the dialog test runs its own binary again.
+        export QEMU_LD_PREFIX="$SYSROOT"
+        export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64
         # The protocol both ends speak (src/portal_protocol.rs).
         cargo test --locked --jobs "$JOBS" --target "$DENIAL_RUST_TARGET" --lib portal_protocol
         # Its D-Bus tests serve on the private bus; one at a time, as the

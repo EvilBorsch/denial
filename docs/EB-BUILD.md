@@ -48,8 +48,8 @@ engine package as long as `FLUTTER_ENGINE_ABI` stays `3.47.5.denial2`.
 An x86-64 Linux host (here WSL Ubuntu 26.04) with network access and:
 
 ```sh
-sudo apt install git curl dpkg qemu-user libc6-arm64-cross python3 rsync unzip \
-    mmdebstrap gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu pkg-config
+sudo apt install git curl dpkg qemu-user qemu-user-binfmt libc6-arm64-cross python3 \
+    rsync unzip mmdebstrap gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu pkg-config
 ```
 
 For `deniald`, rustup with the toolchain that `rust-toolchain.toml` pins
@@ -151,24 +151,36 @@ EB_JOBS=8 tools/eb-build-deniald test ~/work-denial-sysroot
 EB_JOBS=8 tools/eb-build-deniald test ~/work-denial-sysroot -- idle_policy system_controls
 ```
 
-The tests run under qemu-aarch64 with the root. On
-`eb/compositor-inhibit-keyboard` 692 of 697 pass, 1 is ignored and 4 fail
-that need what qemu-user in WSL does not give; they fail the same way on
-untouched v0.6.8: the three `cpu_scheduling` kernel tests (utilization clamp
-`EOPNOTSUPP` in the WSL kernel; a test re-executing its own binary, which
-qemu-user cannot) and the timing-sensitive
-`frame_deadline_source_tests::acquire_callback_removes_queued_deadline_source`.
-On `eb/mode-follow` 709 of 714 pass with the same 4 failing. On `eb/power-tiles`
-735 of 740 pass with the same 4 failing, on `eb/sleep-after-screen-off` 745 of
-750. `eb/main` at `8dc3da5` passes 751 of 756 and `eb/pointer-gestures` 764 of
-769, the same 4 failing; there
-`gpu_transfer::tests::source_wait_accepts_readiness_and_rejects_hangup`, whose
-5 ms deadline a busy qemu-user thread can miss, also failed in 2 of 5 full
-runs and passes alone. `eb/screens-layout` (eb17) passes 796 of 801 against
-764 of 769 on its base `ccadf12`, the same 4 failing; at `2faae0b` (eb18)
-888 of 893, the same 4 failing; at `6807c15` (eb19) 922 of 927, the same 4 failing. `eb/window-corners` (eb20,
-square windows) passes 925 of 930, the same 4 failing. `eb/kept-frame-limit`
-(eb22) passes 928 of 933, the same 4 failing.
+The tests run under qemu-aarch64 with the root in `QEMU_LD_PREFIX`. A test
+that runs its own binary again starts it through binfmt_misc
+(`qemu-user-binfmt`), and that qemu finds the root in the environment the
+test passes on. WSL's kernel is built without utilization clamping
+(`CONFIG_UCLAMP_TASK`): there the two clamp tests of `cpu_scheduling` check
+that the kernel refuses a clamp with `EOPNOTSUPP` and leaves the thread as
+it was; on a kernel with clamping, such as the tablet's, they test the whole
+API. On `eb/deniald-test-fixes` (30.11.2026) all 1004 pass and 35 are
+ignored; the three `cpu_scheduling` kernel tests also pass natively on the
+tablet.
+
+Until then 4 tests failed in WSL on every tree, from untouched v0.6.8 on:
+the two clamp tests (`EOPNOTSUPP`);
+`placement::tests::application_exec_restores_original_domain`, whose
+re-executed binary found no root under `qemu-aarch64 -L`; and
+`frame_deadline_source_tests::acquire_callback_removes_queued_deadline_source`,
+whose acquire a busy qemu-user host dispatched after its 50 ms deadline.
+`gpu_transfer::tests::source_wait_accepts_readiness_and_rejects_hangup`
+failed now and then (2 of 5 full runs on `eb/pointer-gestures`): the wait
+reported a timeout without polling once its thread was delayed past the
+5 ms deadline. The v0.6.10 merge added a fifth,
+`shell_text_stroke_tests::only_text_on_us_keys_of_the_active_layout_skips_the_editor`,
+a regression of the merge. Earlier results, with the 4 failing:
+`eb/compositor-inhibit-keyboard` 692 of 697 (1 ignored), `eb/mode-follow`
+709 of 714, `eb/power-tiles` 735 of 740, `eb/sleep-after-screen-off` 745 of
+750, `eb/main` at `8dc3da5` 751 of 756, `eb/pointer-gestures` 764 of 769,
+`eb/screens-layout` (eb17) 796 of 801, at `2faae0b` (eb18) 888 of 893, at
+`6807c15` (eb19) 922 of 927, `eb/window-corners` (eb20) 925 of 930,
+`eb/kept-frame-limit` (eb22) 928 of 933, and `eb/main` at `21b2bd8` 998 of
+1003 with the 5 failing.
 
 The portal's tests and the protocol's run the same way, the D-Bus ones on a
 private session bus:
@@ -177,9 +189,10 @@ private session bus:
 EB_JOBS=8 tools/eb-build-deniald test-portal ~/work-denial-sysroot
 ```
 
-On `eb/mode-follow` all pass but
+On `eb/deniald-test-fixes` all 9 portal tests pass. Before it
 `access::tests::asks_through_the_dialog_and_reports_its_choices`, which
-re-executes its own binary as the dialog and fails the same way on `eb/main`.
+re-executes its own binary as the dialog, failed under `qemu-aarch64 -L` as
+the placement test did.
 
 ## Build Settings
 
@@ -345,8 +358,8 @@ $F/bin/flutter test --local-engine-src-path=$W/test-view \
   --local-engine=denial_host_debug --local-engine-host=denial_host_debug test
 ```
 
-On v0.6.8 this passes 188 tests and fails 12 that need Denial's engine
-(`left_app_test`, `session_power_test`, one of `phone_desk_test`, two of
+On v0.6.8 this passes 188 tests and fails 12, counted until eb20 as needing
+Denial's engine (they did not; see below) (`left_app_test`, `session_power_test`, one of `phone_desk_test`, two of
 `mobile_connectivity_marks_test`); `eb/lockscreen-keyboard` passes 193 and
 `eb/compositor-inhibit-keyboard` 196, with the same 12 failing; `eb/mode-follow`
 223 with the same 12 failing, and `packages/denial_flutter_sdk` all 111;
@@ -356,6 +369,14 @@ On v0.6.8 this passes 188 tests and fails 12 that need Denial's engine
 with the same 12 failing, and the SDK all 111; `eb/screens-layout` at
 `2faae0b` (eb18) 413 with the same 12 failing, and the SDK all 135; at `6807c15` (eb19) 501 with the same 12 failing, and the SDK all 144;
 `eb/window-corners` (eb20) 510 with the same 12 failing, and the SDK all 144.
+
+After the merge of upstream v0.6.10, `eb/main` at `21b2bd84` passed 518 and
+failed 16, the same on this runner and on `19f954a5`. None needed Denial's
+engine: they were stale tests and test setup (records compared by identity,
+a bridge built before the binding, cellular hidden without a modem since
+upstream `c3894a6e`, the Dart window goldens of upstream's 17-field
+`WindowRequest`, and roundness assertions of the models before the merge).
+`eb/shell-test-fixes` passes all 534.
 
 ## Build the Flutter engine
 

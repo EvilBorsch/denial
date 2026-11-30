@@ -10,6 +10,11 @@ const SLEEP_MONITOR_RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const LOGIND: &str = "org.freedesktop.login1";
 const LOGIND_PATH: &str = "/org/freedesktop/login1";
 const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
+const UPOWER: &str = "org.freedesktop.UPower";
+const UPOWER_PATH: &str = "/org/freedesktop/UPower";
+/// A sleep shorter than this did not happen. The two clocks that measure it
+/// are read one after the other, so they never agree to the nanosecond.
+const MIN_SLEEP: Duration = Duration::from_millis(100);
 /// logind's `Inhibit` arguments for the lid switch: what, who, why, mode.
 /// Only the lid's own handling is blocked, never `sleep`, so a suspend asked
 /// for any other way still happens.
@@ -49,7 +54,7 @@ pub(super) fn run_session_worker(commands: Receiver<SessionCommand>) {
 
 pub(super) fn run_sleep_monitor(shared: Arc<SleepMonitorShared>) {
     future::block_on(async {
-        let mut sleep_in_progress = false;
+        let mut sleep_in_progress = None;
         while !shared.stopping() {
             if let Err(error) = monitor_sleep_transitions(&shared, &mut sleep_in_progress).await
                 && !shared.stopping()
@@ -67,6 +72,9 @@ pub(super) fn run_sleep_monitor(shared: Arc<SleepMonitorShared>) {
             // reads them again.
             shared.set_blocks(LogindBlocks::default());
             shared.set_logind_lid_closed(None);
+            // Nor is line power known: a suspend the system does not take is
+            // asked for again after each timeout, as on battery.
+            shared.set_line_power(false);
             future::race(shared.stopped(), async {
                 async_io::Timer::after(SLEEP_MONITOR_RECONNECT_DELAY).await;
             })
@@ -81,12 +89,19 @@ enum ManagerEvent {
     Properties(Option<zbus::Message>),
     /// The compositor changed whether it wants the lid switch.
     LidSwitch,
+    /// UPower's properties changed, or UPower came or went: false when its
+    /// signals ended.
+    LinePower(bool),
     Stop,
 }
 
+/// Follows logind's sleep transitions, block inhibitors and lid, and UPower's
+/// line power. `sleep_in_progress` holds, while logind sleeps, how long the
+/// system had been suspended since boot when the sleep began, across
+/// reconnections.
 async fn monitor_sleep_transitions(
     shared: &Arc<SleepMonitorShared>,
-    sleep_in_progress: &mut bool,
+    sleep_in_progress: &mut Option<Duration>,
 ) -> Result<(), String> {
     let connection = crate::bus::system()
         .await
@@ -113,7 +128,7 @@ async fn monitor_sleep_transitions(
     if let Err(error) = acquire_sleep_delay(&manager, shared).await {
         warn!(%error, "could not acquire the logind sleep delay inhibitor");
     }
-    if *sleep_in_progress
+    if let Some(suspended) = *sleep_in_progress
         && !manager
             .get_property::<bool>("PreparingForSleep")
             .await
@@ -121,8 +136,10 @@ async fn monitor_sleep_transitions(
                 format!("could not read PreparingForSleep after reconnecting: {error}")
             })?
     {
-        *sleep_in_progress = false;
-        shared.publish(SleepTransition::Resumed);
+        *sleep_in_progress = None;
+        shared.publish(SleepTransition::Resumed {
+            slept: time_suspended() >= suspended + MIN_SLEEP,
+        });
     }
     // logind announces every change of its block inhibitors as a change of
     // BlockInhibited. Subscribe before the first read, so that no change
@@ -135,6 +152,30 @@ async fn monitor_sleep_transitions(
         }
         Err(error) => {
             warn!(%error, "could not follow logind's block inhibitors");
+            None
+        }
+    };
+    // UPower says whether the system runs on line power, where a suspend the
+    // system did not take waits instead of being asked for again. Without
+    // UPower the idle policy takes the battery and goes on as before.
+    let upower = zbus::Proxy::new(
+        &connection,
+        UPOWER,
+        UPOWER_PATH,
+        "org.freedesktop.DBus.Properties",
+    )
+    .await
+    .map_err(|error| format!("could not open UPower's properties: {error}"))?;
+    let mut line_power = match (
+        upower.receive_signal("PropertiesChanged").await,
+        upower.receive_owner_changed().await,
+    ) {
+        (Ok(changes), Ok(owners)) => {
+            refresh_line_power(&upower, shared).await;
+            Some((changes, owners))
+        }
+        (Err(error), _) | (_, Err(error)) => {
+            warn!(%error, "could not follow UPower's line power");
             None
         }
     };
@@ -151,10 +192,23 @@ async fn monitor_sleep_transitions(
                         None => future::pending().await,
                     }
                 }),
-                async {
-                    shared.lid_switch_wake.wait().await;
-                    ManagerEvent::LidSwitch
-                },
+                future::race(
+                    async {
+                        shared.lid_switch_wake.wait().await;
+                        ManagerEvent::LidSwitch
+                    },
+                    async {
+                        match line_power.as_mut() {
+                            Some((changes, owners)) => ManagerEvent::LinePower(
+                                future::race(async { changes.next().await.is_some() }, async {
+                                    owners.next().await.is_some()
+                                })
+                                .await,
+                            ),
+                            None => future::pending().await,
+                        }
+                    },
+                ),
             ),
             async {
                 shared.stopped().await;
@@ -166,6 +220,13 @@ async fn monitor_sleep_transitions(
             ManagerEvent::Stop => return Ok(()),
             ManagerEvent::LidSwitch => {
                 synchronize_lid_switch_inhibitor(&manager, shared).await;
+                continue;
+            }
+            ManagerEvent::LinePower(following) => {
+                if !following {
+                    return Err("UPower signal stream ended".to_owned());
+                }
+                refresh_line_power(&upower, shared).await;
                 continue;
             }
             ManagerEvent::Properties(change) => {
@@ -186,19 +247,55 @@ async fn monitor_sleep_transitions(
             .body()
             .deserialize::<bool>()
             .map_err(|error| format!("could not decode PrepareForSleep: {error}"))?;
-        *sleep_in_progress = preparing;
         if preparing {
+            // Read before the compositor hears of the sleep: Denial's delay
+            // inhibitor, let go only after that, holds the sleep until then.
+            *sleep_in_progress = Some(time_suspended());
             shared.publish(SleepTransition::Preparing);
             info!("logind requested sleep preparation");
         } else {
+            // A sleep that began before this connection counts as slept, as
+            // before.
+            let slept = sleep_in_progress
+                .take()
+                .is_none_or(|suspended| time_suspended() >= suspended + MIN_SLEEP);
             // Arm the next cycle before publishing resume. The compositor may
             // finish processing this event immediately and must not release
             // the newly acquired inhibitor as if it belonged to the old one.
             if let Err(error) = acquire_sleep_delay(&manager, shared).await {
                 warn!(%error, "could not reacquire the logind sleep delay inhibitor");
             }
-            shared.publish(SleepTransition::Resumed);
-            info!("logind completed the sleep transition");
+            shared.publish(SleepTransition::Resumed { slept });
+            info!(slept, "logind completed the sleep transition");
+        }
+    }
+}
+
+/// How long the system has been suspended since boot. CLOCK_BOOTTIME counts
+/// on while the system is suspended, CLOCK_MONOTONIC does not, so only a
+/// suspend the kernel went through adds to it: logind reports a sleep the
+/// kernel refused, or that failed, as it reports one that happened.
+fn time_suspended() -> Duration {
+    use smithay::reexports::rustix::time::{ClockId, clock_gettime};
+    let monotonic = clock_gettime(ClockId::Monotonic);
+    let boottime = clock_gettime(ClockId::Boottime);
+    let since_boot = |time| Duration::try_from(time).expect("the clocks count from boot");
+    since_boot(boottime).saturating_sub(since_boot(monotonic))
+}
+
+/// Publishes whether the system runs on line power: UPower's `OnBattery`
+/// is false. Without UPower the system counts as on battery.
+async fn refresh_line_power(upower: &zbus::Proxy<'_>, shared: &SleepMonitorShared) {
+    let on_battery = upower
+        .call::<_, _, zbus::zvariant::OwnedValue>("Get", &(UPOWER, "OnBattery"))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|value| bool::try_from(value).map_err(|error| error.to_string()));
+    match on_battery {
+        Ok(on_battery) => shared.set_line_power(!on_battery),
+        Err(error) => {
+            warn!(%error, "could not read UPower's OnBattery");
+            shared.set_line_power(false);
         }
     }
 }

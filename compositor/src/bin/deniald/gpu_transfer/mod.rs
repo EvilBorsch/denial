@@ -637,16 +637,21 @@ fn direct_then_bridge<T>(
 fn wait_source(fd: &OwnedFd, timeout: Duration) -> Result<()> {
     let started = Instant::now();
     loop {
+        // A deadline that has already passed still polls once: a thread
+        // delayed before its first poll reports the fence's state, not a
+        // timeout.
         let remaining = timeout.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Err("source native fence timed out".into());
-        }
         let mut pollfd = libc::pollfd {
             fd: fd.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
-        let milliseconds = remaining.as_millis().max(1).min(i32::MAX as u128) as i32;
+        // Rounded up, so a poll that returns nothing has waited out the
+        // deadline.
+        let milliseconds = remaining
+            .as_nanos()
+            .div_ceil(1_000_000)
+            .min(i32::MAX as u128) as i32;
         // SAFETY: one initialized pollfd is borrowed for the duration of poll.
         let result = unsafe { libc::poll(&mut pollfd, 1, milliseconds) };
         if result < 0 {
@@ -657,7 +662,7 @@ fn wait_source(fd: &OwnedFd, timeout: Duration) -> Result<()> {
             return Err(format!("poll source native fence: {error}"));
         }
         if result == 0 {
-            continue;
+            return Err("source native fence timed out".into());
         }
         if pollfd.revents & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP) != 0 {
             return Err(format!(
@@ -1319,6 +1324,30 @@ mod tests {
             wait_source(&read, Duration::from_millis(5))
                 .unwrap_err()
                 .contains("failed")
+        );
+    }
+
+    #[test]
+    fn source_wait_past_its_deadline_still_reads_the_fence() {
+        // A waiting thread can be delayed past the deadline before its
+        // first poll; the fence's state then decides, not the clock.
+        let (read, write) = pipe();
+        // SAFETY: one readable byte is supplied to a live owned pipe writer.
+        let written = unsafe { libc::write(write.as_raw_fd(), b"x".as_ptr().cast(), 1) };
+        assert_eq!(written, 1);
+        assert!(wait_source(&read, Duration::ZERO).is_ok());
+        let (read, write) = pipe();
+        drop(write);
+        assert!(
+            wait_source(&read, Duration::ZERO)
+                .unwrap_err()
+                .contains("failed")
+        );
+        let (read, _write) = pipe();
+        assert!(
+            wait_source(&read, Duration::ZERO)
+                .unwrap_err()
+                .contains("timed out")
         );
     }
 }

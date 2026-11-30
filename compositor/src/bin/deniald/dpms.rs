@@ -412,6 +412,11 @@ pub(super) fn synchronize_idle_dpms(scanouts: &[Scanout], events: &mut RuntimeSt
         .frontend_mut()
         .set_session_idle_inhibited(logind.idle);
     events.idle_policy.set_sleep_inhibited(logind.sleep, now);
+    let line_power = events
+        .system_controls
+        .as_ref()
+        .is_some_and(system_controls::SystemControls::line_power);
+    events.idle_policy.set_line_power(line_power, now);
     if let Some(phone) = events.idle_policy.phone_output() {
         let inhibited = events.frontend_mut().phone_idle_inhibited() || logind.idle;
         let powered = scanouts
@@ -428,6 +433,7 @@ pub(super) fn synchronize_idle_dpms(scanouts: &[Scanout], events: &mut RuntimeSt
         lock,
         suspend,
         suspend_withheld,
+        suspend_rearmed,
     } = events.idle_policy.evaluate(
         now,
         inhibited,
@@ -447,6 +453,9 @@ pub(super) fn synchronize_idle_dpms(scanouts: &[Scanout], events: &mut RuntimeSt
     }
     if suspend_withheld {
         info!("a logind sleep inhibitor holds the automatic suspend off");
+    }
+    if suspend_rearmed {
+        info!("automatic suspend may try again after the system did not sleep");
     }
     if suspend {
         if events
