@@ -390,6 +390,23 @@ void main() {
     expect(after.first.top, greaterThan(before[1]!.top + 50));
   });
 
+  testWidgets('a grid stopped as it re-forms, as the lock screen stops it, '
+      'is whole the next time', (tester) async {
+    final files = phoneWindow(4, 'org.gnome.Nautilus', texture: false);
+    final shown = await recents(tester, windows: [term, github, inbox, files]);
+    final deck = shown.deck;
+    deck.leave(4, ShellSprings.appStrip);
+    await tester.pump(const Duration(milliseconds: 48));
+    deck
+      ..halt()
+      ..left(4)
+      ..arrange([1, 2, 3], rowAt: 2);
+    deck.open.jump(1);
+    for (final (slot, id) in [1, 2, 3].indexed) {
+      expect(cardOf(deck, id), deck.geometry.cardRect(slot.toDouble(), 3));
+    }
+  });
+
   testWidgets('a lifted card is drawn over the others', (tester) async {
     final shown = await recents(tester);
     List<int> drawn() => [

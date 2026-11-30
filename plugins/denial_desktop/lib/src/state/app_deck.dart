@@ -154,6 +154,7 @@ class AppDeck extends ChangeNotifier {
         row.value == rowAt &&
         homeward.value == 0 &&
         attached.value == 1 &&
+        gridCount.value == order.length &&
         homeInRow == (rowAt >= order.length);
     if (same) return;
     if (!listEquals(order, _order)) {
@@ -167,11 +168,11 @@ class AppDeck extends ChangeNotifier {
           for (final (index, id) in order.indexed)
             MapEntry(id, DeckAxis._(this, index.toDouble())),
         ]);
-      gridCount._set(order.length.toDouble());
     }
     row._set(rowAt);
     homeward._set(0);
     attached._set(1);
+    gridCount._set(order.length.toDouble());
     homeInRow = rowAt >= order.length;
     _changed();
   }
