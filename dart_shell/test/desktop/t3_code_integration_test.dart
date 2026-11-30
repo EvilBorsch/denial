@@ -211,60 +211,66 @@ void main() {
     },
   );
 
-  testWidgets('T3DynamicIslandPill stays hidden when there are no active threads', (
-    tester,
-  ) async {
-    final completedThread = T3ThreadSummary(
-      id: 'thr-done',
-      projectId: 'proj-home',
-      title: 'Старый завершённый тред',
-      status: T3ThreadStatus.completed,
-      updatedAt: DateTime.utc(2026, 11, 27, 1, 0, 0),
-    );
-    final runningThread = T3ThreadSummary(
-      id: 'thr-run',
-      projectId: 'proj-home',
-      title: 'Активная задача',
-      status: T3ThreadStatus.running,
-      updatedAt: DateTime.utc(2026, 11, 27, 1, 5, 0),
-    );
-
-    Widget wrap(T3IslandState state, {required bool compact}) {
-      return ProviderScope(
-        overrides: [
-          t3CodeControllerProvider.overrideWith(() => _FixedT3Controller(state)),
-        ],
-        child: ShellTheme(
-          data: const ShellThemeData(panelOpacity: 1),
-          child: Directionality(
-            textDirection: TextDirection.ltr,
-            child: T3DynamicIslandPill(compact: compact),
-          ),
-        ),
+  testWidgets(
+    'T3DynamicIslandPill stays hidden when there are no active threads',
+    (tester) async {
+      final completedThread = T3ThreadSummary(
+        id: 'thr-done',
+        projectId: 'proj-home',
+        title: 'Старый завершённый тред',
+        status: T3ThreadStatus.completed,
+        updatedAt: DateTime.utc(2026, 11, 27, 1, 0, 0),
       );
-    }
+      final runningThread = T3ThreadSummary(
+        id: 'thr-run',
+        projectId: 'proj-home',
+        title: 'Активная задача',
+        status: T3ThreadStatus.running,
+        updatedAt: DateTime.utc(2026, 11, 27, 1, 5, 0),
+      );
 
-    // Idle with completed threads -> hidden in both desktop and tablet bars.
-    final idleState = T3IslandState(
-      installed: true,
-      connectionState: T3ConnectionState.connected,
-      threads: <T3ThreadSummary>[completedThread],
-    );
-    await tester.pumpWidget(wrap(idleState, compact: false));
-    expect(find.byType(GestureDetector), findsNothing);
+      Widget wrap(T3IslandState state, {required bool compact}) {
+        // A scope of its own for each state: a ProviderScope keeps the
+        // controller it made first whatever overrides it is given later.
+        return ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            t3CodeControllerProvider.overrideWith(
+              () => _FixedT3Controller(state),
+            ),
+          ],
+          child: ShellTheme(
+            data: const ShellThemeData(panelOpacity: 1),
+            child: Directionality(
+              textDirection: TextDirection.ltr,
+              child: T3DynamicIslandPill(compact: compact),
+            ),
+          ),
+        );
+      }
 
-    await tester.pumpWidget(wrap(idleState, compact: true));
-    expect(find.byType(GestureDetector), findsNothing);
+      // Idle with completed threads -> hidden in both desktop and tablet bars.
+      final idleState = T3IslandState(
+        installed: true,
+        connectionState: T3ConnectionState.connected,
+        threads: <T3ThreadSummary>[completedThread],
+      );
+      await tester.pumpWidget(wrap(idleState, compact: false));
+      expect(find.byType(GestureDetector), findsNothing);
 
-    // Running thread -> visible capsule with thread title.
-    final activeState = T3IslandState(
-      installed: true,
-      connectionState: T3ConnectionState.connected,
-      threads: <T3ThreadSummary>[completedThread, runningThread],
-    );
-    await tester.pumpWidget(wrap(activeState, compact: false));
-    expect(find.text('Активная задача'), findsOneWidget);
-  });
+      await tester.pumpWidget(wrap(idleState, compact: true));
+      expect(find.byType(GestureDetector), findsNothing);
+
+      // Running thread -> visible capsule with thread title.
+      final activeState = T3IslandState(
+        installed: true,
+        connectionState: T3ConnectionState.connected,
+        threads: <T3ThreadSummary>[completedThread, runningThread],
+      );
+      await tester.pumpWidget(wrap(activeState, compact: false));
+      expect(find.text('Активная задача'), findsOneWidget);
+    },
+  );
 
   test('T3CodeController.isT3CodeWindow matches T3 Code desktop windows', () {
     expect(
