@@ -1,7 +1,8 @@
+import 'dart:math' as math;
+
 import 'package:denial_desktop/src/state/app_deck.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 import 'package:denial_desktop/src/widgets/overview/app_deck_layer.dart';
-import 'package:denial_desktop/src/widgets/overview/overview_card_label.dart';
 import 'package:denial_flutter_sdk/applications.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/models.dart';
@@ -54,8 +55,8 @@ void main() {
 
   Future<({AppDeck deck, List<String> calls})> recents(
     WidgetTester tester, {
-    DenialWindow? front,
     List<DenialWindow>? windows,
+    Map<int, List<DenialWindow>> over = const {},
     ShellThemeData theme = const ShellThemeData(
       transparencyMode: ShellTransparencyMode.off,
     ),
@@ -91,6 +92,7 @@ void main() {
                     AppDeckLayer(
                       deck: deck,
                       windows: open,
+                      windowsOver: over,
                       recents: true,
                       onPresentationChanged: (_) {},
                       onCloseRecents: () => calls.add('home'),
@@ -100,14 +102,15 @@ void main() {
                           calls.add('close ${window.objectId}'),
                       onOpenWindow: (window) =>
                           calls.add('open ${window.objectId}'),
-                      splitTargetOf: (window) =>
-                          front == null || window.objectId == front.objectId
-                          ? null
-                          : front,
-                      onSplit: (window, {required onLeft}) => calls.add(
-                        'split ${window.objectId} '
+                      canPair: (window, target) =>
+                          window.splitViewPartnerObjectId == null &&
+                          target.splitViewPartnerObjectId == null,
+                      onPair: (window, target, {required onLeft}) => calls.add(
+                        'pair ${window.objectId} ${target.objectId} '
                         '${onLeft ? 'left' : 'right'}',
                       ),
+                      onUnpair: (window) =>
+                          calls.add('unpair ${window.objectId}'),
                       onLift: () => calls.add('lift'),
                     ),
                   ],
@@ -126,7 +129,14 @@ void main() {
   testWidgets('recents cards keep the shell roundness while apps sliding '
       'side by side follow the windows', (tester) async {
     WindowPose middle(AppDeck deck, {required double open, double row = 2}) =>
-        deck.geometry.pose(2, open: open, row: row, homeward: 0, attached: 1);
+        deck.geometry.pose(
+          2,
+          count: 3,
+          open: open,
+          row: row,
+          homeward: 0,
+          attached: 1,
+        );
     const card = 28 * 1.6;
 
     // The tablet's owner: shell roundness 1.6, square windows.
@@ -204,7 +214,10 @@ void main() {
     // A pill around its label, not a bar across the screen.
     expect(rect.width, lessThan(tabletView.width / 4));
     expect(rect.center.dx, closeTo(tabletView.width / 2, 0.5));
-    expect(rect.top, greaterThan(shown.deck.geometry.card.bottom));
+    final lowest = [
+      for (final id in shown.deck.order) shown.deck.poseOf(id).rect.bottom,
+    ].reduce(math.max);
+    expect(rect.top, greaterThan(lowest));
     expect(
       rect.bottom,
       lessThanOrEqualTo(gesture.top - RecentsCloseAllButton.gestureClearance),
@@ -222,7 +235,7 @@ void main() {
       );
       final top = recentsCloseAllTop(geometry);
       final gesture = ReferenceShellMetrics.gestureRect(size);
-      expect(top, greaterThan(geometry.card.bottom));
+      expect(top, greaterThan(geometry.grid.bottom));
       expect(
         top + RecentsCloseAllButton.height,
         lessThanOrEqualTo(gesture.top - RecentsCloseAllButton.gestureClearance),
@@ -284,119 +297,138 @@ void main() {
     expect(moved, greaterThan(3));
   });
 
-  testWidgets('a long-pressed card dropped on a side shares the screen', (
+  /// Where the deck draws [id]'s card now.
+  Rect cardOf(AppDeck deck, int id) => deck.poseOf(id).rect;
+
+  testWidgets('recents shows every app in a grid of cards side by side', (
     tester,
   ) async {
-    final shown = await recents(tester, front: term);
-    // The card in the middle: Inbox.
-    final gesture = await tester.startGesture(const Offset(678, 480));
+    final shown = await recents(tester);
+    final cards = [for (final id in shown.deck.order) cardOf(shown.deck, id)];
+    final grid = shown.deck.geometry.grid;
+    for (final card in cards) {
+      // The cards of the last column reach the grid's right edge.
+      expect(grid.expandToInclude(card), grid);
+      // A card of the whole screen's shape, a third of its width at most.
+      expect(
+        card.width / card.height,
+        closeTo(tabletView.width / tabletView.height, 0.01),
+      );
+      expect(card.width, lessThanOrEqualTo(tabletView.width / 3));
+    }
+    for (final (i, a) in cards.indexed) {
+      for (final b in cards.skip(i + 1)) {
+        expect(a.overlaps(b), isFalse);
+      }
+    }
+    // Three apps fill one row, oldest first.
+    expect(cards.map((card) => card.top).toSet(), hasLength(1));
+    expect(cards[0].left, lessThan(cards[1].left));
+    expect(cards[1].left, lessThan(cards[2].left));
+  });
+
+  test('the grid grows to hold every app, and they stay in it', () {
+    final geometry = DeckGeometry(
+      size: tabletView,
+      padding: EdgeInsets.zero,
+      windowRadius: 20,
+      switchRadius: 18,
+      ltr: true,
+    );
+    expect(geometry.gridShape(1), (columns: 3, rows: 2));
+    expect(geometry.gridShape(6), (columns: 3, rows: 2));
+    expect(geometry.gridShape(7), (columns: 3, rows: 3));
+    expect(geometry.gridShape(10), (columns: 4, rows: 3));
+    for (final count in [1, 4, 7, 12, 20]) {
+      final cards = [
+        for (var slot = 0; slot < count; slot++)
+          geometry.cardRect(slot.toDouble(), count),
+      ];
+      for (final (i, a) in cards.indexed) {
+        expect(geometry.grid.contains(a.center), isTrue);
+        for (final b in cards.skip(i + 1)) {
+          expect(a.overlaps(b), isFalse, reason: '$count apps');
+        }
+      }
+    }
+  });
+
+  testWidgets('a card lifted onto another opens the two side by side', (
+    tester,
+  ) async {
+    final shown = await recents(tester);
+    final from = cardOf(shown.deck, 1).center;
+    final onto = cardOf(shown.deck, 3);
+    final gesture = await tester.startGesture(from);
     await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
     expect(shown.calls, ['lift']);
-    expect(find.text(l10n.recentsSplitWith('Terminal')), findsNWidgets(2));
-    for (var i = 0; i < 10; i++) {
-      await gesture.moveBy(const Offset(60, 0));
+    // Over the left half of Inbox's card: it says whom it pairs with.
+    final left = Offset(onto.left + onto.width / 4, onto.center.dy);
+    for (var i = 1; i <= 10; i++) {
+      await gesture.moveTo(Offset.lerp(from, left, i / 10)!);
       await tester.pump(const Duration(milliseconds: 16));
     }
+    expect(find.text(l10n.recentsSplitWith('Firefox')), findsOneWidget);
     await gesture.up();
     await tester.pump();
-    expect(shown.calls, ['lift', 'split 3 right']);
-    expect(find.text(l10n.recentsSplitWith('Terminal')), findsNothing);
+    expect(shown.calls, ['lift', 'pair 1 3 left']);
+    expect(find.text(l10n.recentsSplitWith('Firefox')), findsNothing);
   });
 
-  testWidgets('dropped in the middle, it goes back', (tester) async {
-    final shown = await recents(tester, front: term);
-    final gesture = await tester.startGesture(const Offset(678, 480));
+  testWidgets('dropped on the right half, it takes the right', (tester) async {
+    final shown = await recents(tester);
+    final onto = cardOf(shown.deck, 1);
+    final gesture = await tester.startGesture(cardOf(shown.deck, 2).center);
     await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
-    await gesture.moveBy(const Offset(40, 20));
+    await gesture.moveTo(Offset(onto.right - onto.width / 4, onto.center.dy));
+    await tester.pump(const Duration(milliseconds: 16));
+    await gesture.up();
     await tester.pump();
+    expect(shown.calls, ['lift', 'pair 2 1 right']);
+  });
+
+  testWidgets('let go off the cards, a lifted card goes back', (tester) async {
+    final shown = await recents(tester);
+    final gesture = await tester.startGesture(cardOf(shown.deck, 3).center);
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+    await gesture.moveTo(const Offset(40, 40));
+    await tester.pump(const Duration(milliseconds: 16));
     await gesture.up();
     await tester.pump();
     expect(shown.calls, ['lift']);
   });
 
-  testWidgets('the card of the app in front cannot be lifted', (tester) async {
-    final shown = await recents(tester, front: inbox);
-    final gesture = await tester.startGesture(const Offset(678, 480));
+  testWidgets('a pair card comes apart from its button, or dropped off '
+      'itself', (tester) async {
+    final (files, editor) = splitWindows(
+      (4, 'org.gnome.Nautilus'),
+      (5, 'org.gnome.TextEditor'),
+      texture: false,
+    );
+    final shown = await recents(
+      tester,
+      windows: [term, files],
+      over: {
+        4: [editor],
+      },
+    );
+    final unpair = find.bySemanticsLabel(l10n.recentsUnpair);
+    expect(unpair, findsOneWidget);
+    await tester.tap(unpair);
+    await tester.pump();
+    expect(shown.calls, ['unpair 4']);
+    // A pair takes no third app: over the terminal's card nothing lights.
+    final pair = cardOf(shown.deck, 4);
+    final gesture = await tester.startGesture(pair.center);
     await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
-    expect(find.text(l10n.recentsSplitWith('Firefox')), findsNothing);
+    await gesture.moveTo(cardOf(shown.deck, 1).center);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.text(l10n.recentsSplitWith('Terminal')), findsNothing);
+    // Let go off both cards, it comes apart.
+    await gesture.moveTo(Offset(pair.center.dx, pair.bottom + 40));
+    await tester.pump(const Duration(milliseconds: 16));
     await gesture.up();
     await tester.pump();
-    // Held and let go, it is a tap, as before.
-    expect(shown.calls, ['open 3']);
-  });
-
-  group('a card covered by the newer one beside it', () {
-    const card = Rect.fromLTWH(100, 200, 400, 300);
-
-    test('keeps its whole label row without a card over it', () {
-      expect(
-        uncoveredLabelWidth(
-          card: card,
-          cover: null,
-          labelWidth: 400,
-          ltr: true,
-        ),
-        400,
-      );
-      // The newer card lies on the other side, or past the row's end.
-      for (final rect in [
-        const Rect.fromLTWH(-350, 200, 400, 300),
-        const Rect.fromLTWH(520, 200, 400, 300),
-      ]) {
-        expect(
-          uncoveredLabelWidth(
-            card: card,
-            cover: WindowPose(rect, 20),
-            labelWidth: 400,
-            ltr: true,
-          ),
-          400,
-        );
-      }
-    });
-
-    test('keeps its buttons to the part of the row left uncovered', () {
-      // Overlapped from x = 440: the row ends a gap before it.
-      expect(
-        uncoveredLabelWidth(
-          card: card,
-          cover: const WindowPose(Rect.fromLTWH(440, 200, 400, 300), 20),
-          labelWidth: 400,
-          ltr: true,
-        ),
-        340 - OverviewCardLabel.gap,
-      );
-      // Mostly covered: hardly any of the row shows.
-      expect(
-        uncoveredLabelWidth(
-          card: card,
-          cover: const WindowPose(Rect.fromLTWH(110, 200, 400, 300), 20),
-          labelWidth: 400,
-          ltr: true,
-        ),
-        0,
-      );
-    });
-
-    test('mirrors right to left, and ignores a hidden card', () {
-      expect(
-        uncoveredLabelWidth(
-          card: card,
-          cover: const WindowPose(Rect.fromLTWH(-200, 200, 400, 300), 20),
-          labelWidth: 400,
-          ltr: false,
-        ),
-        300 - OverviewCardLabel.gap,
-      );
-      expect(
-        uncoveredLabelWidth(
-          card: card,
-          cover: WindowPose.hidden,
-          labelWidth: 400,
-          ltr: true,
-        ),
-        400,
-      );
-    });
+    expect(shown.calls, ['unpair 4', 'lift', 'unpair 4']);
   });
 }

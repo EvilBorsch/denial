@@ -5112,6 +5112,9 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get recentsUnpair => '分开应用';
+
+  @override
   String get recentsCloseAll => '全部关闭';
 
   @override

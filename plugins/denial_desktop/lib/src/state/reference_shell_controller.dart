@@ -1454,28 +1454,24 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   /// card alone.
   static const Duration _pendingSplitTimeout = Duration(seconds: 1);
 
-  /// The window a card dropped on a side of Recents shares the screen with:
-  /// the app in front when Recents opened. None from home, and none for the
-  /// card of that app itself.
-  DenialWindow? splitTargetFor(DenialWindow window) {
-    final front = state.foregroundWindow;
-    if (front == null || !window.isUserApp) return null;
-    if (state.deckAppOf(front.objectId) == state.deckAppOf(window.objectId)) {
-      return null;
-    }
-    // A dialog in front shares through the app it belongs to.
-    final card = state.deckAppOf(front.objectId);
-    return front.transientParentObjectId == null
-        ? front
-        : state.windowByObjectId(card);
-  }
+  /// Whether [window]'s card dropped on [target]'s in Recents opens the two
+  /// side by side: two apps on cards of their own, neither in a pair yet.
+  bool canPair(DenialWindow window, DenialWindow target) =>
+      window.isUserApp &&
+      target.isUserApp &&
+      state.deckAppOf(window.objectId) != state.deckAppOf(target.objectId) &&
+      state.splitPartnerOf(window) == null &&
+      state.splitPartnerOf(target) == null;
 
-  /// From Recents: [window]'s card was dropped on the left ([onLeft]) or
-  /// right side, and it shares the screen with the app in front, which
-  /// takes the other side. Once deniald has the pair, Recents opens on it.
-  bool splitWithFront(DenialWindow window, {required bool onLeft}) {
-    final target = splitTargetFor(window);
-    if (target == null) return false;
+  /// From Recents: [window]'s card was dropped on [target]'s, on its left
+  /// ([onLeft]) or right half, and the two share the screen, [window] on
+  /// that side. Once deniald has the pair, Recents opens on it.
+  void pairFromRecents(
+    DenialWindow window,
+    DenialWindow target, {
+    required bool onLeft,
+  }) {
+    if (!canPair(window, target)) return;
     _bridge.splitView(
       window,
       target,
@@ -1488,7 +1484,6 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _pendingSplitTimer = Timer(_pendingSplitTimeout, () {
       if (isBuildGenerationActive(generation)) _openPendingSplit();
     });
-    return true;
   }
 
   /// The pair asked from Recents stands, or the wait is over: its card
@@ -1538,6 +1533,20 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   /// [pair] comes apart: [stays] fills the screen in front, and the other
   /// app leaves the screen, as an app left for another does.
   void leaveSplit(SplitPair pair, {required DenialWindow stays}) {
+    _separate(pair, stays: stays);
+    focusWindow(stays);
+  }
+
+  /// From Recents: the two apps of [window]'s pair card come apart into a
+  /// card each, and Recents stays open.
+  void unpairFromRecents(DenialWindow window) {
+    final pair = splitPairOf(window, state.openAppWindowsByObjectId);
+    if (pair != null) _separate(pair, stays: pair.left);
+  }
+
+  /// [pair] comes apart: both windows fill the screen again, and the one
+  /// that is not [stays] leaves it, as an app left for another does.
+  void _separate(SplitPair pair, {required DenialWindow stays}) {
     final leaves = stays.objectId == pair.left.objectId
         ? pair.right
         : pair.left;
@@ -1547,7 +1556,6 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
         if (id != leaves.objectId) id,
     };
     _bridge.minimizeWindow(leaves);
-    focusWindow(stays);
   }
 
   /// The row while the deck presents: its own order, without the apps that

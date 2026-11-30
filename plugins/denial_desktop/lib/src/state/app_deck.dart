@@ -12,6 +12,7 @@ import 'package:motor/motor.dart' as motor;
 import 'package:denial_flutter_sdk/rendering.dart' show WindowPose;
 
 import '../widgets/overview/overview_geometry.dart';
+import '../widgets/overview/overview_card_label.dart' show OverviewCardLabel;
 import 'reference_shell_metrics.dart';
 
 final appDeckProvider = Provider<AppDeck>((ref) {
@@ -243,6 +244,7 @@ class AppDeck extends ChangeNotifier {
     final next = geometry
         .pose(
           slot,
+          count: length,
           open: open.value + openRate * step,
           row: row.value + row.velocity * step,
           homeward: homeward.value + homeward.velocity * step,
@@ -268,6 +270,7 @@ class AppDeck extends ChangeNotifier {
       _leaving[objectId] ??
       geometry.pose(
         slotOf(objectId),
+        count: length,
         open: open.value,
         row: row.value,
         homeward: homeward.value,
@@ -561,7 +564,8 @@ class _Glide extends Simulation {
   bool isDone(double time) => time >= _duration;
 }
 
-/// Where the deck draws each app, from the deck's four values.
+/// Where the deck draws each app, from the deck's four values: side by side
+/// filling the screen at 0 open, in the recents grid at 1.
 @immutable
 class DeckGeometry {
   DeckGeometry({
@@ -570,7 +574,7 @@ class DeckGeometry {
     required this.windowRadius,
     required this.switchRadius,
     required this.ltr,
-  }) : card = centerPreviewRectFor(
+  }) : _liftCard = centerPreviewRectFor(
          size,
          cardSizeFor(
            constraints: BoxConstraints.tight(size),
@@ -587,6 +591,17 @@ class DeckGeometry {
     ltr: true,
   );
 
+  /// Room around the recents grid and between its cells.
+  static const double gridMargin = 48;
+  static const double gridGap = 32;
+
+  /// Above each card in the grid, its label: the app's icon and name.
+  static const double labelBand =
+      OverviewCardLabel.gap + OverviewCardLabel.height;
+
+  /// Under the grid: «Close all» and its clearance from the home gesture.
+  static const double closeAllBand = 96;
+
   final Size size;
   final EdgeInsets padding;
 
@@ -597,41 +612,118 @@ class DeckGeometry {
   final double switchRadius;
   final bool ltr;
 
-  /// The portrait recents card in the screen's centre.
-  final Rect card;
+  /// Launcher3's centred recents card: the finger travel that opens recents
+  /// keeps the feel it had before recents became a grid.
+  final Rect _liftCard;
 
   bool get isEmpty => size.isEmpty;
   Rect get screen => Offset.zero & size;
   double get _sign => ltr ? 1 : -1;
+  bool get _landscape => size.width > size.height;
+
+  /// Where the recents cards and their labels go: between the status bar
+  /// and «Close all».
+  Rect get grid {
+    final top = padding.top + gridMargin;
+    final bottom = ReferenceShellMetrics.gestureRect(size).top - closeAllBand;
+    return Rect.fromLTRB(
+      padding.left + gridMargin,
+      top,
+      size.width - padding.right - gridMargin,
+      math.max(top, bottom),
+    );
+  }
+
+  /// Columns and rows of the grid for [count] apps: three by two in
+  /// landscape (two by three upright), and as many more as all apps need,
+  /// each added where it keeps the cells nearest the screen's shape.
+  ({int columns, int rows}) gridShape(int count) {
+    var columns = _landscape ? 3 : 2;
+    var rows = _landscape ? 2 : 3;
+    final area = grid;
+    final aspect = viewAspectFor(size);
+    while (columns * rows < count) {
+      final cell = (area.width / columns) / (area.height / rows);
+      if (cell > aspect) {
+        columns++;
+      } else {
+        rows++;
+      }
+    }
+    return (columns: columns, rows: rows);
+  }
+
+  Size _cellSize(({int columns, int rows}) shape) {
+    final area = grid;
+    return Size(
+      math.max(0.0, (area.width - (shape.columns - 1) * gridGap) / shape.columns),
+      math.max(0.0, (area.height - (shape.rows - 1) * gridGap) / shape.rows),
+    );
+  }
+
+  /// A recents card with [count] apps in the grid: the screen's shape, as
+  /// large as its cell allows under its label.
+  Size cardSize(int count) {
+    final cell = _cellSize(gridShape(count));
+    final aspect = viewAspectFor(size);
+    final width = math.min(
+      cell.width,
+      math.max(0.0, cell.height - labelBand) * aspect,
+    );
+    return Size(width, width / aspect);
+  }
+
+  /// The card of the app at [index] among [count], oldest first in reading
+  /// order. The rows the apps fill sit in the middle of the grid, and the
+  /// last one, if short, in the middle of its width.
+  Rect _cell(int index, int count) {
+    final shape = gridShape(count);
+    final cell = _cellSize(shape);
+    final card = cardSize(count);
+    final area = grid;
+    final rows = (count / shape.columns).ceil().clamp(1, shape.rows);
+    final row = index ~/ shape.columns;
+    final column = index % shape.columns;
+    final inRow = row == rows - 1 ? count - row * shape.columns : shape.columns;
+    final rowWidth = inRow * cell.width + (inRow - 1) * gridGap;
+    final blockHeight = rows * cell.height + (rows - 1) * gridGap;
+    var left =
+        area.left +
+        (area.width - rowWidth) / 2 +
+        column * (cell.width + gridGap) +
+        (cell.width - card.width) / 2;
+    if (!ltr) left = size.width - left - card.width;
+    final top =
+        area.top +
+        (area.height - blockHeight) / 2 +
+        row * (cell.height + gridGap) +
+        labelBand +
+        (cell.height - labelBand - card.height) / 2;
+    return Rect.fromLTWH(left, top, card.width, card.height);
+  }
+
+  /// The grid card at [slot] among [count] apps. A slot between two, as
+  /// the row closes a gap, lies between their cards.
+  Rect cardRect(double slot, int count) {
+    final apps = math.max(1, count);
+    final before = slot.floor().clamp(0, apps - 1);
+    final after = slot.ceil().clamp(0, apps - 1);
+    final between = (slot - slot.floorToDouble()).clamp(0.0, 1.0);
+    return Rect.lerp(_cell(before, apps), _cell(after, apps), between)!;
+  }
 
   /// One app's width plus the gap to the next, in logical pixels, with
-  /// recents [open] that far. Landscape cards overlap, each newer one over
-  /// the older one beside it.
+  /// recents [open] that far: the row's stride, shrinking to a grid card's.
   double strideAt(double open) => lerpDouble(
     size.width + ReferenceShellMetrics.appSwitchGap,
-    _landscape
-        ? card.width * (1 - overviewLandscapeOverlap)
-        : card.width + overviewPageSpacing,
+    cardSize(1).width + gridGap,
     open.clamp(0.0, 1.0),
   )!;
 
-  bool get _landscape => size.width > size.height;
-
-  /// Where the app [along] the row from the screen lies, in strides, with
-  /// recents [open] that far. Landscape recents is a stack: the middle card
-  /// moves with the finger, newer ones faster and older ones slower, so the
-  /// cards move against each other as the row scrolls.
-  double _carousel(double along, double open) {
-    if (!_landscape) return along;
-    const k = overviewLandscapeSpread;
-    return lerpDouble(along, (math.exp(k * along) - 1) / k, open)!;
-  }
-
-  /// Finger travel that lifts an app from the screen into its card: the
-  /// app's bottom edge stays under the finger. From home, a fixed share of
-  /// the screen opens recents.
+  /// Finger travel that lifts an app from the screen into recents. From
+  /// home, a fixed share of the screen opens recents.
   double liftTravel({required bool fromApp}) => fromApp
-      ? math.max(1.0, size.height - card.bottom)
+      ? math.max(1.0, size.height - _liftCard.bottom)
       : math.max(1.0, size.height * 0.45);
 
   /// A horizontal finger travel [dx] as a change of the row, in apps.
@@ -640,18 +732,20 @@ class DeckGeometry {
   /// A row change in apps as finger travel, in logical pixels.
   double rowTravel(double apps, double open) => -apps * _sign * strideAt(open);
 
-  /// The app at [slot], with recents [open] that far, the screen
+  /// The app at [slot] of [count], with recents [open] that far, the screen
   /// at [row] along the row, recents [homeward] that far and the other apps
   /// [attached] that far.
   ///
   /// At 0 open the apps lie side by side, a gap apart, filling the screen;
-  /// at 1 they are recents cards. Homeward, they slide a screen sideways,
-  /// as they are, out to home or in from it: the middle one and the older
-  /// ones toward the older side, the newer ones the other way, so none is
-  /// left on screen. Detached, the apps beside the middle one wait a screen
+  /// at 1 each is its card in the recents grid, and in between it travels
+  /// from one to the other. Homeward, they slide a screen sideways, as they
+  /// are, out to home or in from it: the middle one and the older ones
+  /// toward the older side, the newer ones the other way, so none is left
+  /// on screen. Detached, the apps beside the middle one wait a screen
   /// further out.
   WindowPose pose(
     double slot, {
+    required int count,
     required double open,
     required double row,
     required double homeward,
@@ -667,21 +761,8 @@ class DeckGeometry {
         along.clamp(-1.0, 1.0) *
         size.width *
         _sign;
-    var app = Rect.lerp(
-      screen,
-      card,
-      p,
-    )!.shift(Offset(_carousel(along, p) * _sign * strideAt(p), 0));
-    if (_landscape) {
-      // Cards beside the middle one sit a little deeper and come forward
-      // as they reach it.
-      final depth = 1 - overviewLandscapeDepth * p * math.min(1.0, along.abs());
-      app = Rect.fromCenter(
-        center: app.center,
-        width: app.width * depth,
-        height: app.height * depth,
-      );
-    }
+    final inRow = screen.shift(Offset(along * _sign * strideAt(0), 0));
+    final app = Rect.lerp(inRow, cardRect(slot, count), p)!;
     // Sliding apps round their corners as soon as they leave the screen's
     // edges, and square them again as they come to rest.
     final apart = ((row - row.roundToDouble()).abs() * 8).clamp(0.0, 1.0);
