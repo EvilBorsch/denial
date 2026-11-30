@@ -502,7 +502,8 @@ impl WaylandFrontend {
         }
         // An unchanged geometry target can still need a state-only configure.
         // Avoid rewriting geometry/authority when only XDG state has changed.
-        if self.recorded_exact_window_geometry(window) == Some(target) {
+        let recorded = self.recorded_exact_window_geometry(window);
+        if recorded == Some(target) {
             return;
         }
         self.set_window_geometry_target_with_authority(
@@ -510,6 +511,11 @@ impl WaylandFrontend {
             target,
             WindowGeometryAuthority::Exact,
         );
+        if recorded.map(|geometry| geometry.size) != Some(target.size)
+            && let Some(root) = self.window_root_surface(window)
+        {
+            self.redraw_paused_window(&root.id());
+        }
     }
 
     pub(super) fn mobile_window_inset(&self, window: &Window) -> i32 {

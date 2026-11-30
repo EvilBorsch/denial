@@ -1427,6 +1427,7 @@ impl WaylandFrontend {
                 window_count += 1;
                 continue;
             }
+            self.window_in_scene(&surface.id());
             if !self.mobile_shell
                 && dirty_windows.is_some_and(|dirty| !dirty.contains(&stable_id))
                 && let Some(previous) = previous_by_id
