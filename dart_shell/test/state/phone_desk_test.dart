@@ -7,6 +7,10 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  // The recording bridge is a DenialBridge, which takes the binding's
+  // messenger.
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('the phone sees its panel alone, from its own origin', () {
     final split = PhoneDeskLayout(phone: _phone(), desks: [_desk()]);
     final layout = _layout();
