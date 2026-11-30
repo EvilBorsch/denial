@@ -12,6 +12,11 @@
 //! shell lets minimized windows draw at the output's rate, and so do windows
 //! on a desk next to the phone.
 //!
+//! A paused window given a new size, such as the app that leaves a Split
+//! View pair and is minimized at once, would keep a frame of its old size:
+//! it draws until its frame at the new size is in the scene, and keeps that
+//! one.
+//!
 //! A restored window that has not drawn when its kept frame goes reports what
 //! its surfaces committed meanwhile: how many commits arrived, how many
 //! applied and how many applied while it still counted as minimized. For three
@@ -48,6 +53,15 @@ enum FramePace {
     Output,
     /// None until it is restored.
     Paused,
+}
+
+/// Where a paused window given a new size is in drawing at that size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Redraw {
+    /// Its frame at the new size is not committed yet.
+    Waiting,
+    /// That frame is committed: the next scene shows it, and keeps it.
+    Drawn,
 }
 
 /// How long a restored window may show its kept frame without drawing.
@@ -104,6 +118,8 @@ pub(super) struct MinimizedWindows {
     parked: HashSet<ObjectId>,
     /// Restored windows still showing their kept frame.
     thawing: HashMap<ObjectId, Thaw>,
+    /// Paused windows drawing once at a new size.
+    redrawing: HashMap<ObjectId, Redraw>,
     /// The window restored last, while it is followed.
     watch: Option<RestoreWatch>,
     /// The textures of frozen windows in the scene last built: they keep
@@ -133,11 +149,38 @@ impl MinimizedWindows {
         }
         self.thawing.remove(root)
     }
+
+    /// The paused window rooted at `root` draws until its frame at its new
+    /// size is in the scene. Returns whether it had parked frame callbacks,
+    /// which it needs to draw.
+    fn start_redraw(&mut self, root: ObjectId) -> bool {
+        let parked = self.parked.remove(&root);
+        self.redrawing.insert(root, Redraw::Waiting);
+        parked
+    }
+
+    /// The window rooted at `root` committed its frame at its new size.
+    fn redrawn(&mut self, root: &ObjectId) {
+        if let Some(redraw) = self.redrawing.get_mut(root) {
+            *redraw = Redraw::Drawn;
+        }
+    }
+
+    /// A scene took the window rooted at `root` as it is: one that drew at
+    /// its new size keeps that frame from the next scene on.
+    fn end_redraw(&mut self, root: &ObjectId) {
+        if self.redrawing.get(root) == Some(&Redraw::Drawn) {
+            self.redrawing.remove(root);
+        }
+    }
 }
 
 impl WaylandFrontend {
     fn frame_pace(&self, root: &ObjectId) -> FramePace {
-        if self.surface_is_minimized(root) && self.root_on_phone(root) {
+        if self.surface_is_minimized(root)
+            && self.root_on_phone(root)
+            && !self.minimized_windows.redrawing.contains_key(root)
+        {
             FramePace::Paused
         } else {
             FramePace::Output
@@ -167,7 +210,12 @@ impl WaylandFrontend {
             if self.pending_frame_callback_windows.remove(root) {
                 self.minimized_windows.parked.insert(root.clone());
             }
+            // Minimized before it drew at the size it was just given.
+            if self.resize_undrawn(root) {
+                self.redraw_paused_window(root);
+            }
         } else {
+            self.minimized_windows.redrawing.remove(root);
             self.keep_window_on_phone(root);
             let since = Instant::now();
             self.minimized_windows
@@ -187,6 +235,42 @@ impl WaylandFrontend {
                 self.pending_frame_callback_windows.insert(root.clone());
             }
         }
+    }
+
+    /// The paused window rooted at `root` was given a size it has not drawn
+    /// at: it draws until its frame at that size is in the scene, and keeps
+    /// that frame instead of one of its old size.
+    pub(super) fn redraw_paused_window(&mut self, root: &ObjectId) {
+        if self.frame_pace(root) != FramePace::Paused {
+            return;
+        }
+        if self.minimized_windows.start_redraw(root.clone()) {
+            self.pending_frame_callback_windows.insert(root.clone());
+        }
+        info!(surface_id = ?root, "paused window draws at its new size");
+    }
+
+    /// Whether the window rooted at `root` has yet to commit the size it was
+    /// last configured to.
+    fn resize_undrawn(&self, root: &ObjectId) -> bool {
+        let Some(window) = self.space.elements().find(|window| {
+            self.window_root_surface(window)
+                .is_some_and(|surface| surface.id() == *root)
+        }) else {
+            return false;
+        };
+        let Some(target) = self.recorded_exact_window_geometry(window) else {
+            return false;
+        };
+        window.toplevel().is_some_and(|toplevel| {
+            toplevel.with_committed_state(|state| state.and_then(|state| state.size))
+                != Some(target.size)
+        })
+    }
+
+    /// A scene took the window rooted at `root` as it is.
+    pub(super) fn window_in_scene(&mut self, root: &ObjectId) {
+        self.minimized_windows.end_redraw(root);
     }
 
     /// Whether the lock screen covers every window: they stay suspended.
@@ -282,8 +366,9 @@ impl WaylandFrontend {
     /// Whether the window rooted at `root` shows its kept frame instead of
     /// its committed buffers.
     pub(super) fn window_frozen(&self, root: &ObjectId) -> bool {
-        (self.surface_is_minimized(root) || self.minimized_windows.thawing.contains_key(root))
-            && self.root_on_phone(root)
+        let paused =
+            self.surface_is_minimized(root) && !self.minimized_windows.redrawing.contains_key(root);
+        (paused || self.minimized_windows.thawing.contains_key(root)) && self.root_on_phone(root)
     }
 
     /// A commit reached a surface, before any blocker holds it.
@@ -314,6 +399,14 @@ impl WaylandFrontend {
             .is_some_and(|watch| watch.since.elapsed() >= RESTORE_WATCH)
         {
             self.report_restore_watch();
+        }
+        if visual
+            && !self.minimized_windows.redrawing.is_empty()
+            && let Some(root) = self.owning_toplevel_surface(surface)
+            && self.minimized_windows.redrawing.contains_key(&root.id())
+            && !self.resize_undrawn(&root.id())
+        {
+            self.minimized_windows.redrawn(&root.id());
         }
         if self.minimized_windows.thawing.is_empty() {
             return;
@@ -439,6 +532,7 @@ impl WaylandFrontend {
     pub(super) fn forget_minimized_window(&mut self, root: &ObjectId) {
         self.minimized_windows.parked.remove(root);
         self.minimized_windows.thawing.remove(root);
+        self.minimized_windows.redrawing.remove(root);
     }
 }
 
@@ -532,5 +626,34 @@ mod tests {
         let (mut windows, root) = restored_at(since);
         windows.thawing.remove(&root);
         assert!(windows.end_overdue_thaw(&root, since, due, false).is_none());
+    }
+
+    #[test]
+    fn a_paused_window_given_a_new_size_draws_once_and_keeps_that_frame() {
+        // An app leaves its Split View pair for the whole screen and is
+        // minimized before it drew: it had asked for a frame.
+        let root = ObjectId::null();
+        let mut windows = MinimizedWindows::default();
+        windows.parked.insert(root.clone());
+
+        assert!(
+            windows.start_redraw(root.clone()),
+            "its parked frame callback goes out, so it can draw"
+        );
+        assert!(!windows.parked.contains(&root));
+
+        // Scenes before its frame at the new size show what it has.
+        windows.end_redraw(&root);
+        assert_eq!(windows.redrawing.get(&root), Some(&Redraw::Waiting));
+
+        // It drew at the new size: the next scene shows that frame, and from
+        // then on the window keeps it.
+        windows.redrawn(&root);
+        assert_eq!(windows.redrawing.get(&root), Some(&Redraw::Drawn));
+        windows.end_redraw(&root);
+        assert!(!windows.redrawing.contains_key(&root));
+
+        // Without a parked callback it draws when it next asks for one.
+        assert!(!windows.start_redraw(root.clone()));
     }
 }
