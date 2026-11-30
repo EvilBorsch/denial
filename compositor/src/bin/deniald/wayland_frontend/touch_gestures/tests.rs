@@ -850,6 +850,28 @@ fn three_fingers_on_the_tablet_stay_the_apps() {
 }
 
 #[test]
+fn a_finger_lifted_before_the_pinch_closes_nothing() {
+    let mut gestures = TouchGestureState::default();
+    for (slot, position) in TABLET_FINGERS.into_iter().enumerate() {
+        gestures.down_on_phone(slot as i32, Point::from(position));
+    }
+    assert!(gestures.up(3).consume);
+    // The three left pinch in: still held from the app, and nothing closes.
+    for (slot, (x, y)) in TABLET_FINGERS.into_iter().enumerate().take(3) {
+        let update = gestures.motion(
+            slot as i32,
+            Point::from((250.0 + (x - 250.0) * 0.3, 400.0 + (y - 400.0) * 0.3)),
+        );
+        assert!(update.consume);
+        assert!(update.actions.is_empty());
+    }
+    for slot in 0..3 {
+        assert!(gestures.up(slot).consume);
+    }
+    assert!(gestures.gesture.is_none());
+}
+
+#[test]
 fn four_fingers_moved_together_on_the_tablet_close_nothing() {
     let mut gestures = TouchGestureState::default();
     for (slot, position) in TABLET_FINGERS.into_iter().enumerate() {

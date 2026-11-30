@@ -6,6 +6,7 @@ import 'package:denial_desktop/src/widgets/overview/app_deck_layer.dart';
 import 'package:denial_flutter_sdk/applications.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/models.dart';
+import 'package:denial_flutter_sdk/motion.dart' show ShellSprings;
 import 'package:denial_flutter_sdk/platform.dart' show DenialBridge;
 import 'package:denial_flutter_sdk/rendering.dart'
     show PosedWindow, WindowPose, WindowSurface;
@@ -328,13 +329,7 @@ void main() {
   });
 
   test('the grid grows to hold every app, and they stay in it', () {
-    final geometry = DeckGeometry(
-      size: tabletView,
-      padding: EdgeInsets.zero,
-      windowRadius: 20,
-      switchRadius: 18,
-      ltr: true,
-    );
+    final geometry = tabletDeckGeometry;
     expect(geometry.gridShape(1), (columns: 3, rows: 2));
     expect(geometry.gridShape(6), (columns: 3, rows: 2));
     expect(geometry.gridShape(7), (columns: 3, rows: 3));
@@ -342,7 +337,7 @@ void main() {
     for (final count in [1, 4, 7, 12, 20]) {
       final cards = [
         for (var slot = 0; slot < count; slot++)
-          geometry.cardRect(slot.toDouble(), count),
+          geometry.cardRect(slot.toDouble(), count.toDouble()),
       ];
       for (final (i, a) in cards.indexed) {
         expect(geometry.grid.contains(a.center), isTrue);
@@ -351,6 +346,65 @@ void main() {
         }
       }
     }
+  });
+
+  test('right to left the grid mirrors within itself', () {
+    // More room on the left than on the right.
+    final geometry = DeckGeometry(
+      size: tabletView,
+      padding: const EdgeInsets.only(left: 60),
+      windowRadius: 20,
+      switchRadius: 18,
+      ltr: false,
+    );
+    final oldest = geometry.cardRect(0, 3);
+    expect(oldest.left, greaterThan(geometry.cardRect(1, 3).left));
+    expect(geometry.grid.expandToInclude(oldest), geometry.grid);
+    expect(
+      geometry.grid.expandToInclude(geometry.cardRect(2, 3)),
+      geometry.grid,
+    );
+  });
+
+  testWidgets('as a card leaves, the grid re-forms in motion, not at once', (
+    tester,
+  ) async {
+    final files = phoneWindow(4, 'org.gnome.Nautilus', texture: false);
+    final shown = await recents(tester, windows: [term, github, inbox, files]);
+    final before = {
+      for (final id in [1, 2, 3]) id: cardOf(shown.deck, id),
+    };
+    // Files, alone in the second row, is thrown away: the three left share
+    // one row in the middle of the grid, and they move there.
+    shown.deck.leave(4, ShellSprings.appStrip);
+    await tester.pump(const Duration(milliseconds: 16));
+    for (final id in [1, 2, 3]) {
+      final moved = cardOf(shown.deck, id).center - before[id]!.center;
+      expect(moved.distance, lessThan(24));
+    }
+    await tester.pumpAndSettle();
+    final after = [
+      for (final id in [1, 2, 3]) cardOf(shown.deck, id),
+    ];
+    expect(after.map((card) => card.top).toSet(), hasLength(1));
+    expect(after.first.top, greaterThan(before[1]!.top + 50));
+  });
+
+  testWidgets('a lifted card is drawn over the others', (tester) async {
+    final shown = await recents(tester);
+    List<int> drawn() => [
+      for (final card in tester.widgetList(
+        find.byWidgetPredicate((widget) => widget.key is ValueKey<int>),
+      ))
+        (card.key! as ValueKey<int>).value,
+    ];
+    expect(drawn(), [1, 2, 3]);
+    final gesture = await tester.startGesture(cardOf(shown.deck, 1).center);
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+    expect(drawn(), [2, 3, 1]);
+    await gesture.up();
+    await tester.pump();
+    expect(drawn(), [1, 2, 3]);
   });
 
   testWidgets('a card lifted onto another opens the two side by side', (
@@ -417,18 +471,24 @@ void main() {
     await tester.tap(unpair);
     await tester.pump();
     expect(shown.calls, ['unpair 4']);
-    // A pair takes no third app: over the terminal's card nothing lights.
+    // A pair takes no third app: over the terminal's card nothing lights,
+    // and let go there it stays a pair.
     final pair = cardOf(shown.deck, 4);
-    final gesture = await tester.startGesture(pair.center);
+    var gesture = await tester.startGesture(pair.center);
     await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
     await gesture.moveTo(cardOf(shown.deck, 1).center);
     await tester.pump(const Duration(milliseconds: 16));
     expect(find.text(l10n.recentsSplitWith('Terminal')), findsNothing);
-    // Let go off both cards, it comes apart.
+    await gesture.up();
+    await tester.pump();
+    expect(shown.calls, ['unpair 4', 'lift']);
+    // Let go clear of every card, it comes apart.
+    gesture = await tester.startGesture(pair.center);
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
     await gesture.moveTo(Offset(pair.center.dx, pair.bottom + 40));
     await tester.pump(const Duration(milliseconds: 16));
     await gesture.up();
     await tester.pump();
-    expect(shown.calls, ['unpair 4', 'lift', 'unpair 4']);
+    expect(shown.calls, ['unpair 4', 'lift', 'lift', 'unpair 4']);
   });
 }

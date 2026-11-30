@@ -21,9 +21,15 @@ final appDeckProvider = Provider<AppDeck>((ref) {
   return deck;
 });
 
-/// An app leaving the deck for its home icon: where it is drawn and how fast
-/// that rectangle moves, as centre x and y, width and height per second.
-typedef DeckFlight = ({int objectId, Rect rect, List<double> velocity});
+/// An app leaving the deck for its home icon: where it is drawn, how fast
+/// that rectangle moves, as centre x and y, width and height per second,
+/// and whether the app closes once it has landed.
+typedef DeckFlight = ({
+  int objectId,
+  Rect rect,
+  List<double> velocity,
+  bool closes,
+});
 
 /// The open apps on screen, side by side in one row, from the moment the
 /// bottom gesture or recents moves them until they rest again. Launcher3
@@ -57,6 +63,20 @@ class AppDeck extends ChangeNotifier {
   late final homeward = DeckAxis._(this, 0);
   late final attached = DeckAxis._(this, 1);
 
+  /// How many apps the recents grid is laid out for: the number in the row,
+  /// moving to it as apps leave or join, so the grid re-forms in motion
+  /// rather than at once.
+  late final gridCount = DeckAxis._(this, 0);
+
+  List<DeckAxis> get _axes => [
+    open,
+    row,
+    homeward,
+    attached,
+    gridCount,
+    ..._slots.values,
+  ];
+
   List<int> _order = const <int>[];
   final _slots = <int, DeckAxis>{};
 
@@ -85,7 +105,7 @@ class AppDeck extends ChangeNotifier {
   /// once it rests, or when the flight is recalled.
   int? get hidden => _hidden;
   int? _hidden;
-  ({int objectId, double openRate})? _pendingFlight;
+  ({int objectId, double openRate, bool closes})? _pendingFlight;
 
   /// Tells the flight of [recalled] to end where it is: a gesture took the
   /// deck back from home before the app reached its icon.
@@ -118,12 +138,7 @@ class AppDeck extends ChangeNotifier {
   double slotOf(int objectId) =>
       _slots[objectId]?.value ?? (indexOf(objectId) ?? 0).toDouble();
 
-  bool get _moving =>
-      open.moving ||
-      row.moving ||
-      homeward.moving ||
-      attached.moving ||
-      _slots.values.any((slot) => slot.moving);
+  bool get _moving => _axes.any((axis) => axis.moving);
 
   bool get _held => open.held || row.held;
 
@@ -152,6 +167,7 @@ class AppDeck extends ChangeNotifier {
           for (final (index, id) in order.indexed)
             MapEntry(id, DeckAxis._(this, index.toDouble())),
         ]);
+      gridCount._set(order.length.toDouble());
     }
     row._set(rowAt);
     homeward._set(0);
@@ -196,6 +212,7 @@ class AppDeck extends ChangeNotifier {
       slot.shift(shift);
       if (slot.target != index) slot.settle(index.toDouble(), motion);
     }
+    gridCount.settle(order.length.toDouble(), motion);
     // The row comes to rest on an app, never on the gap a closed one left
     // at either end; home past the newest app counts only outside recents.
     final home = homeInRow && open.target == 0;
@@ -224,10 +241,11 @@ class AppDeck extends ChangeNotifier {
 
   /// The app in front leaves for its home icon. [openRate] is how fast
   /// recents was opening as it left, in progress per second: the finger's
-  /// speed when a swipe sends it.
-  void sendHome(int objectId, {double openRate = 0}) {
+  /// speed when a swipe sends it. An app that [closes] does so once its
+  /// flight has landed, not when a gesture takes it back.
+  void sendHome(int objectId, {double openRate = 0, bool closes = false}) {
     if (indexOf(objectId) == null) return;
-    _pendingFlight = (objectId: objectId, openRate: openRate);
+    _pendingFlight = (objectId: objectId, openRate: openRate, closes: closes);
   }
 
   /// The app [sendHome] named, as it is now, for the flight that takes it.
@@ -244,7 +262,7 @@ class AppDeck extends ChangeNotifier {
     final next = geometry
         .pose(
           slot,
-          count: length,
+          count: gridCount.value + gridCount.velocity * step,
           open: open.value + openRate * step,
           row: row.value + row.velocity * step,
           homeward: homeward.value + homeward.velocity * step,
@@ -262,6 +280,7 @@ class AppDeck extends ChangeNotifier {
         (next.width - now.width) / step,
         (next.height - now.height) / step,
       ],
+      closes: pending.closes,
     );
   }
 
@@ -270,7 +289,7 @@ class AppDeck extends ChangeNotifier {
       _leaving[objectId] ??
       geometry.pose(
         slotOf(objectId),
-        count: length,
+        count: gridCount.value,
         open: open.value,
         row: row.value,
         homeward: homeward.value,
@@ -297,7 +316,7 @@ class AppDeck extends ChangeNotifier {
   /// and every value nearer its target than a pixel or two.
   bool get nearRest {
     if (_held || open.target != 0) return false;
-    for (final axis in [open, row, homeward, attached, ..._slots.values]) {
+    for (final axis in _axes) {
       if ((axis.value - axis.target).abs() > 0.005) return false;
     }
     return true;
@@ -305,7 +324,7 @@ class AppDeck extends ChangeNotifier {
 
   /// Puts every value at its target at once, where it was about to rest.
   void finish() {
-    for (final axis in [open, row, homeward, attached, ..._slots.values]) {
+    for (final axis in _axes) {
       axis._set(axis.target);
     }
     _changed();
@@ -313,7 +332,7 @@ class AppDeck extends ChangeNotifier {
 
   /// Stops everything where it is, as the lock screen does.
   void halt() {
-    for (final axis in [open, row, homeward, attached, ..._slots.values]) {
+    for (final axis in _axes) {
       axis._stop();
       axis.held = false;
     }
@@ -352,7 +371,7 @@ class AppDeck extends ChangeNotifier {
     }
     _lastTick = now;
     var moving = false;
-    for (final axis in [open, row, homeward, attached, ..._slots.values]) {
+    for (final axis in _axes) {
       if (axis._step(dt)) moving = true;
     }
     if (!moving) {
@@ -564,6 +583,10 @@ class _Glide extends Simulation {
   bool isDone(double time) => time >= _duration;
 }
 
+/// The recents grid for some number of apps: its columns and rows, each
+/// cell with its label, and the card in it.
+typedef _GridLayout = ({int columns, int rows, Size cell, Size card});
+
 /// Where the deck draws each app, from the deck's four values: side by side
 /// filling the screen at 0 open, in the recents grid at 1.
 @immutable
@@ -634,57 +657,61 @@ class DeckGeometry {
     );
   }
 
+  /// The grid for each number of apps, worked out once.
+  final _layouts = <int, _GridLayout>{};
+
   /// Columns and rows of the grid for [count] apps: three by two in
   /// landscape (two by three upright), and as many more as all apps need,
   /// each added where it keeps the cells nearest the screen's shape.
   ({int columns, int rows}) gridShape(int count) {
-    var columns = _landscape ? 3 : 2;
-    var rows = _landscape ? 2 : 3;
+    final layout = _layout(count);
+    return (columns: layout.columns, rows: layout.rows);
+  }
+
+  /// A recents card with [count] apps in the grid: the screen's shape, as
+  /// large as its cell allows under its label.
+  Size cardSize(int count) => _layout(count).card;
+
+  _GridLayout _layout(int count) {
+    final known = _layouts[count];
+    if (known != null) return known;
     final area = grid;
     final aspect = viewAspectFor(size);
+    var columns = _landscape ? 3 : 2;
+    var rows = _landscape ? 2 : 3;
     while (columns * rows < count) {
-      final cell = (area.width / columns) / (area.height / rows);
-      if (cell > aspect) {
+      if ((area.width / columns) / (area.height / rows) > aspect) {
         columns++;
       } else {
         rows++;
       }
     }
-    return (columns: columns, rows: rows);
-  }
-
-  Size _cellSize(({int columns, int rows}) shape) {
-    final area = grid;
-    return Size(
-      math.max(0.0, (area.width - (shape.columns - 1) * gridGap) / shape.columns),
-      math.max(0.0, (area.height - (shape.rows - 1) * gridGap) / shape.rows),
+    final cell = Size(
+      math.max(0.0, (area.width - (columns - 1) * gridGap) / columns),
+      math.max(0.0, (area.height - (rows - 1) * gridGap) / rows),
     );
-  }
-
-  /// A recents card with [count] apps in the grid: the screen's shape, as
-  /// large as its cell allows under its label.
-  Size cardSize(int count) {
-    final cell = _cellSize(gridShape(count));
-    final aspect = viewAspectFor(size);
     final width = math.min(
       cell.width,
       math.max(0.0, cell.height - labelBand) * aspect,
     );
-    return Size(width, width / aspect);
+    return _layouts[count] = (
+      columns: columns,
+      rows: rows,
+      cell: cell,
+      card: Size(width, width / aspect),
+    );
   }
 
   /// The card of the app at [index] among [count], oldest first in reading
   /// order. The rows the apps fill sit in the middle of the grid, and the
   /// last one, if short, in the middle of its width.
   Rect _cell(int index, int count) {
-    final shape = gridShape(count);
-    final cell = _cellSize(shape);
-    final card = cardSize(count);
+    final (:columns, rows: _, :cell, :card) = _layout(count);
     final area = grid;
-    final rows = (count / shape.columns).ceil().clamp(1, shape.rows);
-    final row = index ~/ shape.columns;
-    final column = index % shape.columns;
-    final inRow = row == rows - 1 ? count - row * shape.columns : shape.columns;
+    final rows = (count / columns).ceil();
+    final row = index ~/ columns;
+    final column = index % columns;
+    final inRow = row == rows - 1 ? count - row * columns : columns;
     final rowWidth = inRow * cell.width + (inRow - 1) * gridGap;
     final blockHeight = rows * cell.height + (rows - 1) * gridGap;
     var left =
@@ -692,7 +719,7 @@ class DeckGeometry {
         (area.width - rowWidth) / 2 +
         column * (cell.width + gridGap) +
         (cell.width - card.width) / 2;
-    if (!ltr) left = size.width - left - card.width;
+    if (!ltr) left = area.left + area.right - left - card.width;
     final top =
         area.top +
         (area.height - blockHeight) / 2 +
@@ -703,13 +730,20 @@ class DeckGeometry {
   }
 
   /// The grid card at [slot] among [count] apps. A slot between two, as
-  /// the row closes a gap, lies between their cards.
-  Rect cardRect(double slot, int count) {
-    final apps = math.max(1, count);
-    final before = slot.floor().clamp(0, apps - 1);
-    final after = slot.ceil().clamp(0, apps - 1);
-    final between = (slot - slot.floorToDouble()).clamp(0.0, 1.0);
-    return Rect.lerp(_cell(before, apps), _cell(after, apps), between)!;
+  /// the row closes a gap, lies between their cards; a count between two,
+  /// as apps leave or join, between the grids for both.
+  Rect cardRect(double slot, double count) {
+    Rect inGridOf(int apps) => Rect.lerp(
+      _cell(slot.floor().clamp(0, apps - 1), apps),
+      _cell(slot.ceil().clamp(0, apps - 1), apps),
+      slot - slot.floorToDouble(),
+    )!;
+    final fewer = math.max(1, count.floor());
+    final more = math.max(1, count.ceil());
+    final rect = inGridOf(fewer);
+    return more == fewer
+        ? rect
+        : Rect.lerp(rect, inGridOf(more), count - fewer)!;
   }
 
   /// One app's width plus the gap to the next, in logical pixels, with
@@ -745,7 +779,7 @@ class DeckGeometry {
   /// further out.
   WindowPose pose(
     double slot, {
-    required int count,
+    required double count,
     required double open,
     required double row,
     required double homeward,
@@ -762,7 +796,8 @@ class DeckGeometry {
         size.width *
         _sign;
     final inRow = screen.shift(Offset(along * _sign * strideAt(0), 0));
-    final app = Rect.lerp(inRow, cardRect(slot, count), p)!;
+    // Closed, as the apps switch side by side, the grid plays no part.
+    final app = p == 0 ? inRow : Rect.lerp(inRow, cardRect(slot, count), p)!;
     // Sliding apps round their corners as soon as they leave the screen's
     // edges, and square them again as they come to rest.
     final apart = ((row - row.roundToDouble()).abs() * 8).clamp(0.0, 1.0);

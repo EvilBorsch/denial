@@ -389,12 +389,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   StreamSubscription<DenialTextInputState>? _textInputStateSubscription;
   StreamSubscription<DenialShellActionEvent>? _shellActionSubscription;
 
-  /// The app a four-finger pinch sent home, closed once it lands there.
-  int? _closeAfterHome;
-
   void _resetBuildFields() {
     _lastTextInput = null;
-    _closeAfterHome = null;
     unawaited(_shellActionSubscription?.cancel());
     _shellActionSubscription = null;
     _edgePanelDismissalSerial = null;
@@ -766,9 +762,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   }
 
   /// Opens recents, continuing [releaseVelocity] (logical pixels per second,
-  /// negative upward). Out of an app, the app settles into its card and the
-  /// previous app comes to the centre; from home, the cards slide in from
-  /// beside the screen.
+  /// negative upward). Out of an app, the app shrinks into its card in the
+  /// grid as the others come in around it; from home, the cards slide in
+  /// from beside the screen.
   void openOverview({double releaseVelocity = 0}) {
     _releaseAppSwitchOrder();
     if (state.overviewVisible) {
@@ -805,13 +801,12 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
         groupedByApp(_deck.order, deckAppKeyOf),
         ShellSprings.recentsOpen,
       );
-      // Out of an app the app used before it comes to the middle; otherwise
-      // the row settles on the card nearest, never on home.
+      // Out of an app the row stays on it, so it shrinks straight into its
+      // card; otherwise the row settles on the card nearest, never on home.
       final last = _deck.length - 1;
       final row = _deck.row;
-      final frontApp = state.deckAppOf(state.foregroundObjectId);
       final target = front != null && !caught
-          ? _deck.indexOf(_appBefore(frontApp)) ?? _deck.indexOf(frontApp) ?? 0
+          ? _deck.indexOf(state.deckAppOf(state.foregroundObjectId)) ?? 0
           : row.target.round().clamp(0, math.max(0, last));
       if (last >= 0 && row.target != target) {
         row.settle(target.toDouble(), ShellSprings.recentsOpen);
@@ -834,8 +829,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   /// deck has it into its home icon, continuing [releaseVelocity] (logical
   /// pixels per second, negative upward), and the flight then calls
   /// [completeHomeTransition]. A launch still in progress shrinks back into
-  /// its icon instead.
-  void goHome({double releaseVelocity = 0}) {
+  /// its icon instead. An app sent home [closing] closes once it has landed
+  /// ([closeLanded]).
+  void goHome({double releaseVelocity = 0, bool closing = false}) {
     if (state.homeTransitionActive) {
       resetGestureDrag(releaseVelocity: releaseVelocity);
       return;
@@ -871,7 +867,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     // The app in front flies into its icon from wherever the deck has it,
     // with any window riding on its card; the rest of the deck settles away.
     final front = state.deckAppOf(state.foregroundObjectId);
-    if (front != null) _deck.sendHome(front, openRate: rate);
+    if (front != null) {
+      _deck.sendHome(front, openRate: rate, closes: closing);
+    }
     _deck.open.settle(
       0,
       ShellSprings.recentsClose,
@@ -898,29 +896,30 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       return;
     }
     state = state.copyWith(homeTransitionActive: false);
-    // A pinched app closes once it has landed, unless it came back to the
-    // front meanwhile.
-    final closing = state.deckAppsByObjectId[_closeAfterHome];
-    _closeAfterHome = null;
-    if (closing != null &&
-        state.deckAppOf(state.foregroundObjectId) != closing.objectId) {
-      _closeCard(closing, state.deckWindowsOver(closing.objectId));
-    }
   }
 
   /// Four fingers pinched in on the tablet's screen
   /// ([DenialShellAction.closeApp]): the app in front flies home as for the
-  /// home gesture and closes once it has landed, as one closed from
-  /// Recents. Nothing closes without an app in front or with Recents open.
+  /// home gesture and closes once it has landed. Nothing closes without an
+  /// app in front, with Recents open or under the lock screen.
   void closeFrontApp() {
-    final front = state.deckAppsByObjectId[state.deckAppOf(
-      state.foregroundObjectId,
-    )];
-    if (front == null || state.overviewVisible || state.launchRequest != null) {
+    if (state.deckAppOf(state.foregroundObjectId) == null ||
+        state.overviewVisible ||
+        state.launchRequest != null ||
+        state.lockLayerVisible) {
       return;
     }
-    goHome();
-    if (state.homeTransitionActive) _closeAfterHome = front.objectId;
+    goHome(closing: true);
+  }
+
+  /// The app [closeFrontApp] sent home has landed in its icon: it closes as
+  /// one closed from Recents, with the windows riding on its card.
+  void closeLanded(int objectId) {
+    final app = state.deckAppsByObjectId[objectId];
+    if (app == null) return;
+    _dismissedIds.add(objectId);
+    _arrangeDeck();
+    _closeCard(app, state.deckWindowsOver(objectId));
   }
 
   /// Closes recents for home: the cards slide out beside the screen.
@@ -973,9 +972,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _platform.closeWindow(window);
   }
 
-  /// A card thrown away in recents, still on its way out: the row closes
-  /// its gap at once, so the next app comes to the centre while the card
-  /// leaves. [dismissFromRecents] follows once the card is gone.
+  /// A card thrown away in recents, still on its way out: the others close
+  /// its gap at once while the card leaves. [dismissFromRecents] follows
+  /// once the card is gone.
   void leaveRecents(DenialWindow window) {
     _dismissedIds.add(window.objectId);
     _deck.leave(window.objectId, ShellSprings.appStrip);
@@ -1128,9 +1127,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _toAnswer.clear();
   }
 
-  /// A card tapped in recents: recents closes around it as the row brings it
-  /// to the centre, each continuing whatever motion it has. A swipe up takes
-  /// it back.
+  /// A card tapped in recents: it grows to fill the screen as recents closes
+  /// around it, continuing whatever motion it has. A swipe up takes it back.
   void openFromRecents(DenialWindow window) {
     final index = _deck.indexOf(window.objectId);
     if (index == null || !window.isUserApp) return;
@@ -1168,9 +1166,15 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   void _activateWindowInShell(DenialWindow window) {
     _endFingerGesture();
     // A deck in motion brings the app to fill the screen from where it is.
+    // Recents at rest shows the grid wherever the row is: the row moves to
+    // the app at once, and the app grows straight out of its card.
     final index = _deck.indexOf(state.deckAppOf(window.objectId));
     if (_deck.presenting.value && index != null) {
-      _deck.row.settle(index.toDouble(), ShellSprings.appStrip);
+      if (_deck.open.value == 1 && !_deck.open.moving) {
+        _deck.row.jump(index.toDouble());
+      } else {
+        _deck.row.settle(index.toDouble(), ShellSprings.appStrip);
+      }
       _deck.open.settle(0, ShellSprings.recentsClose);
       _deck.homeward.settle(0, ShellSprings.appStrip);
     }
@@ -1423,15 +1427,6 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       current.deckAppOf(current.foregroundObjectId) ?? -1,
     );
     _deck.arrange(order, rowAt: (front < 0 ? order.length : front).toDouble());
-  }
-
-  /// The app in front most recently before [front], or null without one.
-  int? _appBefore(int? front) {
-    final order = _recencyOrder();
-    for (final id in order.reversed) {
-      if (id != front) return id;
-    }
-    return null;
   }
 
   /// The app a deck window belongs to, as Recents groups them: the window's

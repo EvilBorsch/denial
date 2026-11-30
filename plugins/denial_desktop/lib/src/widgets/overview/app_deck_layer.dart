@@ -138,6 +138,9 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
   final _pairTarget =
       ValueNotifier<({DenialWindow window, Rect rect, bool onLeft})?>(null);
 
+  /// The card a long press lifted, drawn over the others until let go.
+  int? _lifted;
+
   /// The apps drawn, back to front.
   List<int> _drawn = const <int>[];
   bool _presenting = false;
@@ -195,53 +198,74 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
     return box is RenderBox && box.hasSize ? box.globalToLocal(global) : global;
   }
 
-  /// The card under [position] that lifted [window] would pair with, the
-  /// newest drawn first, and the half it is over; none over no card, over
-  /// its own, or over one it cannot pair with.
-  ({DenialWindow window, Rect rect, bool onLeft})? _pairTargetAt(
+  /// The card under [position] other than lifted [window]'s, the newest
+  /// drawn first, with where it is drawn.
+  ({DenialWindow window, Rect rect})? _cardAt(
     DenialWindow window,
     Offset position,
   ) {
     for (final id in _drawn.reversed) {
       final rect = _poses[id]?.value.rect;
-      if (id == window.objectId || rect == null || !rect.contains(position)) {
-        continue;
+      final card = _windows[id];
+      if (id != window.objectId &&
+          card != null &&
+          rect != null &&
+          rect.contains(position)) {
+        return (window: card, rect: rect);
       }
-      final target = _windows[id];
-      if (target == null || !(widget.canPair?.call(window, target) ?? false)) {
-        return null;
-      }
-      return (
-        window: target,
-        rect: rect,
-        onLeft: position.dx < rect.center.dx,
-      );
     }
     return null;
+  }
+
+  /// The card under [position] that lifted [window] would pair with, and
+  /// the half it is over; none over no card, over its own, or over one it
+  /// cannot pair with.
+  ({DenialWindow window, Rect rect, bool onLeft})? _pairTargetAt(
+    DenialWindow window,
+    Offset position,
+  ) {
+    final card = _cardAt(window, position);
+    if (card == null || !(widget.canPair?.call(window, card.window) ?? false)) {
+      return null;
+    }
+    return (
+      window: card.window,
+      rect: card.rect,
+      onLeft: position.dx < card.rect.center.dx,
+    );
   }
 
   /// A card was lifted (`started`) or its finger moved, or it was let go
   /// elsewhere (null).
   void _liftMoved(DenialWindow window, Offset? global, {bool started = false}) {
-    if (started) widget.onLift?.call();
+    if (started) {
+      widget.onLift?.call();
+      setState(() => _lifted = window.objectId);
+    } else if (global == null) {
+      setState(() => _lifted = null);
+    }
     _pairTarget.value = global == null
         ? null
         : _pairTargetAt(window, _local(global));
   }
 
   void _liftDropped(DenialWindow window, Offset global) {
+    setState(() => _lifted = null);
+    _pairTarget.value = null;
+    // Recents left under the finger: nothing pairs or parts behind it.
+    if (!widget.recents) return;
     final position = _local(global);
     final target = _pairTargetAt(window, position);
-    _pairTarget.value = null;
     if (target != null) {
       widget.onPair?.call(window, target.window, onLeft: target.onLeft);
       return;
     }
-    // A pair dropped off its own card comes apart.
+    // A pair dropped clear of every card, its own too, comes apart.
     final own = _poses[window.objectId]?.value.rect;
     if (window.splitViewPartnerObjectId != null &&
         own != null &&
-        !own.contains(position)) {
+        !own.contains(position) &&
+        _cardAt(window, position) == null) {
       widget.onUnpair?.call(window);
     }
   }
@@ -398,7 +422,11 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
                     ),
                   ),
                 ),
-              for (final id in _drawn)
+              for (final id in [
+                for (final id in _drawn)
+                  if (id != _lifted) id,
+                if (_drawn.contains(_lifted)) ?_lifted,
+              ])
                 if ((_windows[id], _poses[id]) case (
                   final window?,
                   final pose?,
@@ -704,7 +732,9 @@ class _DeckCardState extends State<_DeckCard>
     final onUnpair = _splitPartner == null ? null : widget.onUnpair;
     final buttons = [
       if (onUnpair != null)
-        _UnpairButton(
+        _RoundButton(
+          icon: Icons.link_off_rounded,
+          label: context.l10n.recentsUnpair,
           onTap: () {
             if (!_leaving) onUnpair(widget.window);
           },
@@ -718,17 +748,19 @@ class _DeckCardState extends State<_DeckCard>
           },
         ),
       if (onMoveToDesk != null)
-        _MoveToDeskButton(
+        _RoundButton(
+          icon: Icons.desktop_windows_rounded,
+          label: context.l10n.moveToMonitor,
           onTap: () {
             if (!_leaving) onMoveToDesk(widget.window);
           },
         ),
     ];
     final buttonsWidth =
-        (onUnpair == null ? 0.0 : _UnpairButton.size) +
+        (onUnpair == null ? 0.0 : _RoundButton.size) +
         (onCloseApp == null ? 0.0 : _CloseAppButton.width) +
-        (onMoveToDesk == null ? 0.0 : _MoveToDeskButton.size) +
-        (buttons.length - 1).clamp(0, 2) * OverviewCardLabel.gap;
+        (onMoveToDesk == null ? 0.0 : _RoundButton.size) +
+        (buttons.length - 1) * OverviewCardLabel.gap;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -1023,41 +1055,6 @@ class _PairTarget extends ConsumerWidget {
   }
 }
 
-/// Separates the two apps of a pair card into two cards.
-class _UnpairButton extends StatelessWidget {
-  const _UnpairButton({required this.onTap});
-
-  static const double size = 44;
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = ShellTheme.of(context).brightness == Brightness.dark;
-    final ink = dark ? const Color(0xFFF5F5F7) : const Color(0xFF1C1C1E);
-    return Semantics(
-      button: true,
-      label: context.l10n.recentsUnpair,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: dark ? const Color(0x73000000) : const Color(0x8CFFFFFF),
-            border: Border.all(
-              color: dark ? const Color(0x24FFFFFF) : const Color(0x1F000000),
-            ),
-          ),
-          child: Icon(Icons.link_off_rounded, size: 22, color: ink),
-        ),
-      ),
-    );
-  }
-}
-
 /// Closes every window of a card's app: a × and how many.
 class _CloseAppButton extends ConsumerWidget {
   const _CloseAppButton({
@@ -1246,12 +1243,19 @@ class _RecentsCloseAllButtonState extends State<RecentsCloseAllButton> {
   }
 }
 
-/// Sends a card's app to the monitor beside the phone.
-class _MoveToDeskButton extends StatelessWidget {
-  const _MoveToDeskButton({required this.onTap});
+/// A round button beside a card's label: [icon], named [label] for
+/// assistive technology.
+class _RoundButton extends StatelessWidget {
+  const _RoundButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
 
   static const double size = 40;
 
+  final IconData icon;
+  final String label;
   final VoidCallback onTap;
 
   @override
@@ -1260,7 +1264,7 @@ class _MoveToDeskButton extends StatelessWidget {
     final ink = dark ? const Color(0xFFF5F5F7) : const Color(0xFF1C1C1E);
     return Semantics(
       button: true,
-      label: context.l10n.moveToMonitor,
+      label: label,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
@@ -1274,7 +1278,7 @@ class _MoveToDeskButton extends StatelessWidget {
               color: dark ? const Color(0x24FFFFFF) : const Color(0x1F000000),
             ),
           ),
-          child: Icon(Icons.desktop_windows_rounded, size: 20, color: ink),
+          child: Icon(icon, size: 20, color: ink),
         ),
       ),
     );

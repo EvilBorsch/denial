@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:denial_desktop/src/state/app_deck.dart' show DeckGeometry;
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_flutter_sdk/applications.dart';
 import 'package:denial_flutter_sdk/environment.dart';
@@ -16,6 +17,15 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// The tablet's landscape panel at the shell's scale, in logical pixels.
 const tabletView = Size(1357, 960);
+
+/// The deck on [tabletView], as the deck's layer lays it out there.
+final tabletDeckGeometry = DeckGeometry(
+  size: tabletView,
+  padding: EdgeInsets.zero,
+  windowRadius: 20,
+  switchRadius: 18,
+  ltr: true,
+);
 
 /// A phone window filling the panel below the status bar, as deniald
 /// configures one in the mobile presentation. Without [texture] it has no

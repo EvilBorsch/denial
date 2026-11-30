@@ -16,6 +16,7 @@ void main() {
       await tester.pump();
     }
     await shell.settle(tester);
+    shell.controller.deck.geometry = tabletDeckGeometry;
     shell.bridge.requests.clear();
     return shell;
   }
@@ -23,32 +24,47 @@ void main() {
   Iterable<String> closes(MobileShellHarness shell) =>
       shell.bridge.requests.where((request) => request.startsWith('close '));
 
-  testWidgets('four fingers pinched in send the app home and then close it', (
-    tester,
-  ) async {
+  testWidgets('four fingers pinched in send the app home, and it closes '
+      'once it has landed', (tester) async {
     final shell = await withFirefoxInFront(tester);
     shell.bridge.pinchClose();
     await tester.pump();
-    // Home shows at once beneath the app flying into its icon; the app
-    // closes once it has landed.
+    // Home shows at once beneath the app flying into its icon.
     expect(shell.controller.state.foregroundObjectId, isNull);
     expect(shell.controller.state.homeTransitionActive, isTrue);
-    expect(closes(shell), isEmpty);
+    // The flight takes the app, and the close with it.
+    final flight = shell.controller.deck.takeFlight()!;
+    expect(flight.objectId, firefox.objectId);
+    expect(flight.closes, isTrue);
     shell.controller.completeHomeTransition();
+    expect(closes(shell), isEmpty);
+    shell.controller.closeLanded(flight.objectId);
     expect(closes(shell), ['close ${firefox.objectId}']);
-    expect(shell.controller.state.foregroundObjectId, isNull);
+    // Closing, it is off the home pill's row at once.
+    expect(shell.controller.deck.order, [term.objectId]);
     await shell.finish(tester);
   });
 
-  testWidgets('an app brought back before landing is not closed', (
+  testWidgets('the swipe home after a pinch taken back closes nothing', (
     tester,
   ) async {
     final shell = await withFirefoxInFront(tester);
     shell.bridge.pinchClose();
     await tester.pump();
-    shell.controller.focusWindow(firefox);
+    expect(shell.controller.deck.takeFlight()!.closes, isTrue);
+    // Recents takes the app back before it lands, and it is opened again.
+    shell.controller.openOverview();
     await tester.pump();
+    await shell.settle(tester);
+    shell.controller.openFromRecents(firefox);
+    await tester.pump();
+    await shell.settle(tester);
+    // An ordinary swipe home only sends it home.
+    shell.controller.goHome();
+    await tester.pump();
+    expect(shell.controller.deck.takeFlight()!.closes, isFalse);
     shell.controller.completeHomeTransition();
+    await shell.settle(tester);
     expect(closes(shell), isEmpty);
     await shell.finish(tester);
   });
@@ -66,7 +82,8 @@ void main() {
     await shell.settle(tester);
     shell.bridge.pinchClose();
     await tester.pump();
-    shell.controller.completeHomeTransition();
+    expect(shell.controller.state.homeTransitionActive, isFalse);
+    expect(shell.controller.deck.takeFlight(), isNull);
     expect(closes(shell), isEmpty);
     await shell.finish(tester);
   });
