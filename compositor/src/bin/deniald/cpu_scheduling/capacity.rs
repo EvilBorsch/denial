@@ -111,6 +111,14 @@ pub(super) fn request_minimum(tid: libc::pid_t, minimum: u32) -> io::Result<()> 
     }
 }
 
+/// Whether the kernel clamps utilization (CONFIG_UCLAMP_TASK), which it
+/// shows with this sysctl. Without it, as in WSL, sched_setattr refuses
+/// every clamp with EOPNOTSUPP.
+#[cfg(test)]
+pub(super) fn kernel_clamps_utilization() -> bool {
+    std::path::Path::new("/proc/sys/kernel/sched_util_clamp_min").exists()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,7 +166,23 @@ mod tests {
                 panic!("could not install the test scheduling policy: {error}");
             }
             let before = attributes();
-            request_minimum(0, 512).expect("kernel must support the tested utilization-clamp API");
+            match request_minimum(0, 512) {
+                Ok(()) => {}
+                // A kernel without clamping refuses the hint and leaves the
+                // thread as it was.
+                Err(error)
+                    if !kernel_clamps_utilization()
+                        && error.raw_os_error() == Some(libc::EOPNOTSUPP) =>
+                {
+                    let after = attributes();
+                    assert_eq!(after.sched_policy, before.sched_policy);
+                    assert_eq!(after.sched_flags, before.sched_flags);
+                    return;
+                }
+                Err(error) => {
+                    panic!("kernel must support the tested utilization-clamp API: {error}")
+                }
+            }
             let after = attributes();
             assert_eq!(after.sched_util_min, 512);
             assert_eq!(after.sched_util_max, before.sched_util_max);

@@ -1304,6 +1304,19 @@ mod tests {
                 worker.join().unwrap();
                 return;
             }
+            // A kernel without clamping refuses the floor and leaves the
+            // thread its policy and reset-on-fork state.
+            Err(error)
+                if !super::super::capacity::kernel_clamps_utilization()
+                    && error.raw_os_error() == Some(libc::EOPNOTSUPP) =>
+            {
+                let after = get_attr(tid).unwrap();
+                assert_eq!(after.sched_policy, before.sched_policy);
+                assert_eq!(after.sched_flags, before.sched_flags);
+                finish();
+                worker.join().unwrap();
+                return;
+            }
             Err(error) => panic!("kernel must accept a utilization floor: {error}"),
         }
         let after = get_attr(tid).unwrap();
