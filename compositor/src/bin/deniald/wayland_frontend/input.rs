@@ -544,12 +544,51 @@ fn inject_unplanned_shell_text(
     true
 }
 
-/// Whether `text` types wholly in the active layout.
+/// Printable ASCII on a US keyboard: each row from its first evdev key,
+/// plain and with Shift.
 #[cfg(feature = "flutter")]
-fn types_on_active_layout(active: u32, planned: &[(char, Option<PlannedShellStroke>)]) -> bool {
-    planned
-        .iter()
-        .all(|(_, planned)| planned.is_some_and(|planned| planned.layout == active))
+const US_KEY_ROWS: [(u32, &str, &str); 4] = [
+    (2, "1234567890-=", "!@#$%^&*()_+"),
+    (16, "qwertyuiop[]", "QWERTYUIOP{}"),
+    (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
+    (43, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
+];
+
+/// The key a US keyboard types `character` on.
+#[cfg(feature = "flutter")]
+fn us_key_stroke(character: char) -> Option<ShellKeyStroke> {
+    if character == ' ' {
+        return Some(ShellKeyStroke {
+            evdev_keycode: 57,
+            shift: false,
+            level3: None,
+        });
+    }
+    US_KEY_ROWS.iter().find_map(|&(first, plain, shifted)| {
+        [(plain, false), (shifted, true)]
+            .into_iter()
+            .find_map(|(row, shift)| {
+                row.chars()
+                    .position(|key| key == character)
+                    .map(|offset| ShellKeyStroke {
+                        evdev_keycode: first + offset as u32,
+                        shift,
+                        level3: None,
+                    })
+            })
+    })
+}
+
+/// Whether `text` types on the keys a US keyboard has it on, in the active
+/// layout: as every client reads keys, also one that reads only keycodes
+/// through a US map of its own, as Droidloom's Android apps do.
+#[cfg(feature = "flutter")]
+fn types_on_us_keys(active: u32, planned: &[(char, Option<PlannedShellStroke>)]) -> bool {
+    planned.iter().all(|(character, planned)| {
+        planned.is_some_and(|planned| {
+            planned.layout == active && Some(planned.stroke) == us_key_stroke(*character)
+        })
+    })
 }
 
 /// Shell-keyboard text. On the keys a US keyboard has it on, in the active
@@ -570,7 +609,7 @@ fn type_or_commit_shell_text(
     let active = keyboard.with_xkb_state(state, |context| {
         context.xkb().lock().unwrap().active_layout().0
     });
-    if !types_on_active_layout(active, &planned) {
+    if !types_on_us_keys(active, &planned) {
         let frontend = state.frontend_mut();
         if let Some(delivered) = frontend.commit_shell_keyboard_text(None, text) {
             return delivered;
@@ -4661,10 +4700,9 @@ mod shell_text_stroke_tests {
     #[test]
     fn a_us_keymap_types_ascii_with_the_keys_it_always_did() {
         let us = keymap("us");
-        let mut keys = ShellLayoutKeys::new(&us, 0);
         let mut covered = 0;
         for character in ' '..='~' {
-            let Some(stroke) = keys.stroke(character) else {
+            let Some(stroke) = us_key_stroke(character) else {
                 continue;
             };
             covered += 1;
@@ -4811,7 +4849,7 @@ mod shell_text_stroke_tests {
                 .chars()
                 .map(|character| (character, plan_shell_text_stroke(keymap, active, character)))
                 .collect::<Vec<_>>();
-            types_on_active_layout(active, &planned)
+            types_on_us_keys(active, &planned)
         };
         let us = keymap("us");
         assert!(on_us_keys(&us, 0, "Hello, world? 1+1=2"));
