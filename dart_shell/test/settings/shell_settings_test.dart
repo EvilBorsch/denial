@@ -197,31 +197,31 @@ void main() {
 
   test('windows are square and frameless by default, in older documents '
       'too, and the shell keeps its roundness', () {
-    // A new user, and the tablet's owner on eb19: his shell roundness 1.6,
-    // the focused-window border off, no window setting yet.
-    for (final document in <Map<String, dynamic>>[
-      <String, dynamic>{},
-      <String, dynamic>{
-        'appearance': <String, dynamic>{
-          'cornerRadiusScale': 1.6,
-          'focusedWindowBorderEnabled': false,
-        },
-      },
-    ]) {
-      final appearance = ShellSettings.fromJson(document).appearance;
-      expect(appearance.roundedWindowFrame, isFalse);
-      expect(appearance.windowCornerRadiusScale, 0.5);
+    // A new user, the tablet's owner on eb19 (the focused-window border off;
+    // its single roundness is no longer read since 0.6.10) and a user of
+    // upstream Denial with an interface roundness: no window setting yet.
+    const eb19 = <String, dynamic>{
+      'cornerRadiusScale': 1.6,
+      'focusedWindowBorderEnabled': false,
+    };
+    const upstream = <String, dynamic>{'interfaceCornerRadiusScale': 1.6};
+    for (final appearance in [<String, dynamic>{}, eb19, upstream]) {
+      final read = ShellSettings.fromJson(<String, dynamic>{
+        'appearance': appearance,
+      }).appearance;
+      expect(read.roundedWindowFrame, isFalse);
+      expect(read.windowCornerRadiusScale, 0.5);
     }
-    final owner = ShellSettings.fromJson(<String, dynamic>{
-      'appearance': <String, dynamic>{
-        'cornerRadiusScale': 1.6,
-        'focusedWindowBorderEnabled': false,
-      },
-    });
-    final written = owner.toJson()['appearance']! as Map<String, Object>;
-    expect(written['cornerRadiusScale'], 1.6);
-    expect(written['focusedWindowBorderEnabled'], isFalse);
-    expect(written['roundedWindowFrame'], isFalse);
+
+    // Written back, the switch is off and their own choices stay.
+    Map<String, Object> written(Map<String, dynamic> appearance) =>
+        ShellSettings.fromJson(<String, dynamic>{'appearance': appearance})
+                .toJson()['appearance']!
+            as Map<String, Object>;
+    expect(written(eb19)['focusedWindowBorderEnabled'], isFalse);
+    expect(written(eb19)['roundedWindowFrame'], isFalse);
+    expect(written(upstream)['interfaceCornerRadiusScale'], 1.6);
+    expect(written(upstream)['roundedWindowFrame'], isFalse);
   });
 
   test('rounded windows have their own roundness, apart from the shell', () {
