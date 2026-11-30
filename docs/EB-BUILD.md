@@ -345,8 +345,8 @@ $F/bin/flutter test --local-engine-src-path=$W/test-view \
   --local-engine=denial_host_debug --local-engine-host=denial_host_debug test
 ```
 
-On v0.6.8 this passes 188 tests and fails 12 that need Denial's engine
-(`left_app_test`, `session_power_test`, one of `phone_desk_test`, two of
+On v0.6.8 this passes 188 tests and fails 12, counted until eb20 as needing
+Denial's engine (they did not; see below) (`left_app_test`, `session_power_test`, one of `phone_desk_test`, two of
 `mobile_connectivity_marks_test`); `eb/lockscreen-keyboard` passes 193 and
 `eb/compositor-inhibit-keyboard` 196, with the same 12 failing; `eb/mode-follow`
 223 with the same 12 failing, and `packages/denial_flutter_sdk` all 111;
@@ -356,6 +356,14 @@ On v0.6.8 this passes 188 tests and fails 12 that need Denial's engine
 with the same 12 failing, and the SDK all 111; `eb/screens-layout` at
 `2faae0b` (eb18) 413 with the same 12 failing, and the SDK all 135; at `6807c15` (eb19) 501 with the same 12 failing, and the SDK all 144;
 `eb/window-corners` (eb20) 510 with the same 12 failing, and the SDK all 144.
+
+After the merge of upstream v0.6.10, `eb/main` at `21b2bd84` passed 518 and
+failed 16, the same on this runner and on `19f954a5`. None needed Denial's
+engine: they were stale tests and test setup (records compared by identity,
+a bridge built before the binding, cellular hidden without a modem since
+upstream `c3894a6e`, the Dart window goldens of upstream's 17-field
+`WindowRequest`, and roundness assertions of the models before the merge).
+`eb/shell-test-fixes` passes all 534.
 
 ## Build the Flutter engine
 

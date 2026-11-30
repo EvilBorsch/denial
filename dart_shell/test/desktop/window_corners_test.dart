@@ -83,7 +83,11 @@ void main() {
 
     expect(theme.windowRadius, 14);
     expect(theme.scaledWindowRadius(18), 9);
-    expect(theme.panelRadius, closeTo(28 * 1.6, 1e-9));
+    // Panels share the windows' outer corners; their insides and the cards
+    // previewing windows keep the shell's roundness.
+    expect(theme.panelRadius, theme.windowRadius);
+    expect(theme.tileRadius, closeTo(24 * 1.6, 1e-9));
+    expect(theme.windowCardRadius, closeTo(28 * 1.6, 1e-9));
     expect(borderOf(theme, active: true), theme.accent);
     expect(
       borderOf(theme, active: false),

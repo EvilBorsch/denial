@@ -50,7 +50,6 @@ void main() {
       tester,
     ) async {
       final semantics = tester.ensureSemantics();
-      addTearDown(semantics.dispose);
       final updates = StreamController<MobileNetworkSnapshot>();
       addTearDown(updates.close);
       final l10n = AppLocalizationsEn();
@@ -99,28 +98,41 @@ void main() {
         await tester.pump();
       }
 
-      unavailable(); // Loading is unknown, not confirmed absence.
+      void wifiOnly() {
+        expect(find.byType(SignalGlyph), findsNothing);
+        expect(find.byIcon(Icons.priority_high_rounded), findsNothing);
+        expect(find.bySemanticsLabel(l10n.mobileDisconnected), findsNothing);
+        expect(find.bySemanticsLabel(l10n.mobileConnected), findsNothing);
+        expect(find.bySemanticsLabel(l10n.mobileUnavailable), findsNothing);
+        expect(
+          tester.getSize(find.byType(MobileConnectivityMarks)).width,
+          closeTo(20 * scale, 0.001),
+        ); // No cellular gap remains.
+        expect(find.byIcon(Icons.wifi_rounded), findsOneWidget);
+      }
+
+      // Cellular shows once a modem is seen: while discovery loads or fails
+      // before that, as on a tablet without a modem, only Wi-Fi shows.
+      wifiOnly();
       updates.addError(StateError('Discovery unavailable'));
       await tester.pump();
       await tester.pump();
+      wifiOnly();
+
+      // A modem whose SIM is not known yet is unavailable, not absent.
+      await emit(const MobileNetworkSnapshot(modemPath: '/modem/0'));
       unavailable();
 
+      // A confirmed absent SIM hides it beside a modem too.
       await emit(
-        const MobileNetworkSnapshot(simPresence: MobileSimPresence.absent),
+        const MobileNetworkSnapshot(
+          modemPath: '/modem/0',
+          simPresence: MobileSimPresence.absent,
+        ),
       );
-      expect(find.byType(SignalGlyph), findsNothing);
-      expect(find.byIcon(Icons.priority_high_rounded), findsNothing);
-      expect(find.bySemanticsLabel(l10n.mobileDisconnected), findsNothing);
-      expect(find.bySemanticsLabel(l10n.mobileConnected), findsNothing);
-      expect(find.bySemanticsLabel(l10n.mobileUnavailable), findsNothing);
-      expect(
-        tester.getSize(find.byType(MobileConnectivityMarks)).width,
-        closeTo(20 * scale, 0.001),
-      ); // No cellular gap remains.
-      expect(find.byIcon(Icons.wifi_rounded), findsOneWidget);
+      wifiOnly();
 
       for (final snapshot in const [
-        MobileNetworkSnapshot(simPresence: MobileSimPresence.unknown),
         MobileNetworkSnapshot(
           simPresence: MobileSimPresence.present,
           unlockRequired: 2,
@@ -229,7 +241,12 @@ void main() {
         ),
       );
       expect(find.text('4G'), findsOneWidget);
-      expect(find.bySemanticsLabel(l10n.mobileConnected), findsOneWidget);
+      // The technology is read after the state, from the same node.
+      expect(
+        find.bySemanticsLabel('${l10n.mobileConnected}\n4G'),
+        findsOneWidget,
+      );
+      semantics.dispose();
     });
   }
 }

@@ -41,6 +41,11 @@ List<int> _windowPlace() {
       monitorId: 7,
       workspaceId: 1,
       windowDeltas: false,
+      // The codec writes the screen and Split View fields into every request.
+      targetWindowId: 0,
+      screenSide: 0,
+      before: false,
+      splitRatio: 0,
       placeKind: wire.WindowPlaceKind.Area,
       placeShare: wire.WireRectObjectBuilder(
         x: 0.5,
@@ -66,6 +71,11 @@ List<int> _windowFrame() {
       monitorId: -1,
       workspaceId: 1,
       windowDeltas: false,
+      // The codec writes the screen and Split View fields into every request.
+      targetWindowId: 0,
+      screenSide: 0,
+      before: false,
+      splitRatio: 0,
       frameMargins: wire.WireInsetsObjectBuilder(
         left: 1,
         top: 34,
