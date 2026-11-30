@@ -19,6 +19,11 @@
 //! timeout, the power button, the shell's Screen off, the cover, a client),
 //! and any input restarts it. The policy sees the screen dark when every
 //! output it is given is off.
+//!
+//! On line power the system may refuse to sleep every time it is asked: a
+//! kernel can keep it awake while a charger charges it. A suspend that did
+//! not sleep there is not asked for again until input or the end of line
+//! power ([`IdlePolicy::note_resume`]).
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -184,6 +189,10 @@ pub(super) struct IdlePolicyActions {
     /// The suspend timeout passed while a sleep inhibitor holds suspend off.
     /// Reported once per idle interval.
     pub(super) suspend_withheld: bool,
+    /// Automatic suspend waited after the system did not sleep on line
+    /// power, and input, a new policy or the end of line power ended the
+    /// wait. Reported once.
+    pub(super) suspend_rearmed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -580,14 +589,23 @@ pub(super) struct IdlePolicy {
     sleep_inhibited: bool,
     /// Stay awake is on: the screen stays on and the session unlocked.
     stay_awake: bool,
-    /// When the last sleep inhibitor ended: the suspend timeout counts from
-    /// there if that came after the screen went dark.
-    sleep_released_at: Option<Instant>,
+    /// When the suspend timeout last started over without input: the last
+    /// sleep inhibitor ended, or line power ended while a refused suspend
+    /// waited. It counts from there if that came after the screen went dark.
+    suspend_restarted_at: Option<Instant>,
     /// Since when every output has been off, as [`Self::evaluate`] saw them,
     /// in this idle interval: the suspend timeout counts from there.
     dark_since: Option<Instant>,
     /// The withheld suspend was reported in this idle interval.
     suspend_withheld: bool,
+    /// The system runs on line power.
+    line_power: bool,
+    /// On line power the system did not sleep when it last tried in this
+    /// idle interval: automatic suspend waits for input or the end of line
+    /// power.
+    suspend_refused: bool,
+    /// That wait ended and is yet to be reported.
+    suspend_rearmed: bool,
     blanked_outputs: BTreeSet<OutputId>,
     manually_blanked: bool,
     /// When the dark screen locks, while `lock_after_screen_off` counts.
@@ -610,9 +628,12 @@ impl Default for IdlePolicy {
             sleep_preparing: false,
             sleep_inhibited: false,
             stay_awake: false,
-            sleep_released_at: None,
+            suspend_restarted_at: None,
             dark_since: None,
             suspend_withheld: false,
+            line_power: false,
+            suspend_refused: false,
+            suspend_rearmed: false,
             blanked_outputs: BTreeSet::new(),
             manually_blanked: false,
             screen_off_lock_at: None,
@@ -876,9 +897,34 @@ impl IdlePolicy {
     /// it, not the user, so a fresh interval starts and the next timeout
     /// suspends again. Dark screens stay dark: `Instant` stops during sleep,
     /// so without this the interval before the sleep would still count.
-    pub(super) fn note_resume(&mut self, now: Instant) {
+    ///
+    /// logind reports a sleep that did not happen alike; `slept` tells them
+    /// apart. On line power the system then waits: asked again, it would
+    /// refuse again, and each attempt takes the network down and freezes the
+    /// session for nothing. Input, a new policy or the end of line power
+    /// ([`Self::set_line_power`]) ends the wait. On battery it tries again
+    /// after the timeout, as after a sleep: something brief, such as a
+    /// wakeup event, may have stopped it. Returns whether it waits.
+    pub(super) fn note_resume(&mut self, slept: bool, now: Instant) -> bool {
         self.sleep_preparing = false;
         self.reset_idle_interval(now);
+        if !slept && self.line_power {
+            // A wait that goes on has not ended.
+            self.suspend_refused = true;
+            self.suspend_rearmed = false;
+        }
+        self.suspend_refused
+    }
+
+    /// Follows whether the system runs on line power. Its end lets a suspend
+    /// that did not sleep on line power try again, a full suspend timeout
+    /// later, as the end of a sleep inhibitor does.
+    pub(super) fn set_line_power(&mut self, on: bool, now: Instant) {
+        self.line_power = on;
+        if !on && std::mem::take(&mut self.suspend_refused) {
+            self.suspend_rearmed = true;
+            self.suspend_restarted_at = Some(now);
+        }
     }
 
     /// Follows logind's block inhibitors on `sleep`. While one is held,
@@ -891,9 +937,10 @@ impl IdlePolicy {
         if !std::mem::replace(&mut self.sleep_inhibited, inhibited) || inhibited {
             return;
         }
-        self.sleep_released_at = Some(now);
+        self.suspend_restarted_at = Some(now);
         // A suspend asked for before the hold, and refused or failed, counts
-        // anew too.
+        // anew too. One the system did not sleep on line power still waits:
+        // the inhibitor did not stop it.
         self.suspend_triggered = false;
         self.suspend_withheld = false;
     }
@@ -943,10 +990,14 @@ impl IdlePolicy {
         I: IntoIterator<Item = (OutputId, bool)>,
         I::IntoIter: Clone,
     {
+        let suspend_rearmed = std::mem::take(&mut self.suspend_rearmed);
         if self.stay_awake {
             // A screen the shell turned off stays dark until input lights
             // it. A full interval counts once Stay awake ends.
-            return IdlePolicyActions::default();
+            return IdlePolicyActions {
+                suspend_rearmed,
+                ..IdlePolicyActions::default()
+            };
         }
         // The dark screen locks on time even while playback holds idling
         // off: the user chose to turn it off.
@@ -970,6 +1021,7 @@ impl IdlePolicy {
                     self.wake_blanked_outputs()
                 },
                 lock: screen_off_lock,
+                suspend_rearmed,
                 ..IdlePolicyActions::default()
             };
         }
@@ -984,6 +1036,7 @@ impl IdlePolicy {
         let elapsed = now.saturating_duration_since(self.last_activity);
         let mut actions = IdlePolicyActions {
             lock: screen_off_lock,
+            suspend_rearmed,
             ..IdlePolicyActions::default()
         };
 
@@ -1026,6 +1079,7 @@ impl IdlePolicy {
         if actions.power_requests.is_empty()
             && dark
             && !self.suspend_triggered
+            && !self.suspend_refused
             && self
                 .suspend_deadline()
                 .is_some_and(|deadline| now >= deadline)
@@ -1080,9 +1134,10 @@ impl IdlePolicy {
             timeout = earlier(timeout, self.configuration.dpms_timeout);
         }
         let deadline = timeout.map(|timeout| self.last_activity + timeout);
-        // A held suspend waits for the inhibitor's end, which wakes the
-        // compositor by itself.
-        if self.suspend_triggered || self.sleep_inhibited {
+        // A held suspend waits for the inhibitor's end, a refused one for
+        // input or the end of line power; each wakes the compositor by
+        // itself.
+        if self.suspend_triggered || self.suspend_refused || self.sleep_inhibited {
             return deadline;
         }
         match (deadline, self.suspend_deadline()) {
@@ -1092,8 +1147,8 @@ impl IdlePolicy {
     }
 
     /// When inactivity suspends the system: the suspend timeout after the
-    /// screen went dark, or after the last sleep inhibitor ended if that came
-    /// later. None while the screen is lit.
+    /// screen went dark, or after it last started over if that came later.
+    /// None while the screen is lit.
     fn suspend_deadline(&self) -> Option<Instant> {
         if self.sleep_preparing {
             return None;
@@ -1101,8 +1156,8 @@ impl IdlePolicy {
         let timeout = self.configuration.suspend_timeout?;
         let dark = self.dark_since?;
         let start = self
-            .sleep_released_at
-            .map_or(dark, |released| released.max(dark));
+            .suspend_restarted_at
+            .map_or(dark, |restarted| restarted.max(dark));
         Some(start + timeout)
     }
 
@@ -1141,8 +1196,9 @@ impl IdlePolicy {
         self.lock_triggered = false;
         self.dpms_triggered = false;
         self.suspend_triggered = false;
-        self.sleep_released_at = None;
+        self.suspend_restarted_at = None;
         self.suspend_withheld = false;
+        self.suspend_rearmed |= std::mem::take(&mut self.suspend_refused);
         // Input, a resume or a new policy starts the suspend timeout again
         // on a screen that stays dark; one that lights up stops it.
         if self.dark_since.is_some() {

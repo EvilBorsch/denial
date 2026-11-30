@@ -107,14 +107,18 @@ pub(super) fn synchronize_sleep_transition(scanouts: &[Scanout], events: &mut Ru
             events.queue_idle_power_requests(requests);
             info!("queued display power-off before system sleep");
         }
-        system_controls::SleepTransition::Resumed => {
+        system_controls::SleepTransition::Resumed { slept } => {
             // PrepareForSleep(false) can also report a failed sleep. Remaining
             // locked is the fail-closed result when an unlock method exists.
             ensure_session_locked(events);
             // Opening the lid often ends the sleep, and some lid drivers report
             // no toggle on resume.
             events.lid.request_reading();
-            events.idle_policy.note_resume(Instant::now());
+            if events.idle_policy.note_resume(slept, Instant::now()) {
+                info!(
+                    "the system did not sleep on line power: automatic suspend waits for input or the end of line power"
+                );
+            }
             let mut requests = events.sleep_transition.resume();
             if events.lid.closed() && !events.idle_policy.stay_awake() {
                 requests.retain(|request| {
