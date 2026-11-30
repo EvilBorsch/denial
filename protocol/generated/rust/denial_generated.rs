@@ -1019,10 +1019,10 @@ impl flatbuffers::SimpleToVerifyInSlice for WindowActionKind {}
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 pub const ENUM_MIN_SHELL_ACTION_KIND: u8 = 0;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
-pub const ENUM_MAX_SHELL_ACTION_KIND: u8 = 29;
+pub const ENUM_MAX_SHELL_ACTION_KIND: u8 = 30;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 #[allow(non_camel_case_types)]
-pub const ENUM_VALUES_SHELL_ACTION_KIND: [ShellActionKind; 30] = [
+pub const ENUM_VALUES_SHELL_ACTION_KIND: [ShellActionKind; 31] = [
   ShellActionKind::Applications,
   ShellActionKind::Overview,
   ShellActionKind::WindowSwitcherNext,
@@ -1053,6 +1053,7 @@ pub const ENUM_VALUES_SHELL_ACTION_KIND: [ShellActionKind; 30] = [
   ShellActionKind::Search,
   ShellActionKind::ShellGesture,
   ShellActionKind::PresentationCover,
+  ShellActionKind::CloseApp,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -1090,9 +1091,10 @@ impl ShellActionKind {
   pub const Search: Self = Self(27);
   pub const ShellGesture: Self = Self(28);
   pub const PresentationCover: Self = Self(29);
+  pub const CloseApp: Self = Self(30);
 
   pub const ENUM_MIN: u8 = 0;
-  pub const ENUM_MAX: u8 = 29;
+  pub const ENUM_MAX: u8 = 30;
   pub const ENUM_VALUES: &'static [Self] = &[
     Self::Applications,
     Self::Overview,
@@ -1124,6 +1126,7 @@ impl ShellActionKind {
     Self::Search,
     Self::ShellGesture,
     Self::PresentationCover,
+    Self::CloseApp,
   ];
   /// Returns the variant's name or "" if unknown.
   pub fn variant_name(self) -> Option<&'static str> {
@@ -1158,6 +1161,7 @@ impl ShellActionKind {
       Self::Search => Some("Search"),
       Self::ShellGesture => Some("ShellGesture"),
       Self::PresentationCover => Some("PresentationCover"),
+      Self::CloseApp => Some("CloseApp"),
       _ => None,
     }
   }

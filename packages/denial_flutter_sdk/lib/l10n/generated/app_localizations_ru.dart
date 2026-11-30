@@ -5420,6 +5420,9 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
+  String get recentsUnpair => 'Разъединить приложения';
+
+  @override
   String get recentsCloseAll => 'Закрыть все';
 
   @override

@@ -9570,11 +9570,17 @@ abstract class AppLocalizations {
   /// **'Close all {count} windows of {app}'**
   String recentsCloseAppWindows(String app, int count);
 
-  /// Tablet recents: label of the screen sides a long-pressed card is dropped on to share the screen with the app in front (Split View).
+  /// Tablet recents: label on the half of a card a lifted card is dropped on to share the screen with that card's app (Split View).
   ///
   /// In en, this message translates to:
   /// **'Side by side with {app}'**
   String recentsSplitWith(String app);
+
+  /// Tablet recents: button on the card of two apps side by side (Split View) that separates them into a card each.
+  ///
+  /// In en, this message translates to:
+  /// **'Separate the apps'**
+  String get recentsUnpair;
 
   /// Tablet recents: the button at the bottom that closes every app in recents and goes home, as on Android and iPadOS app switchers.
   ///

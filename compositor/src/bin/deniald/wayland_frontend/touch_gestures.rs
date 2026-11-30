@@ -59,6 +59,9 @@ pub(super) enum TouchWindowAction {
         event: TouchpadGestureEvent,
         origin: Point<f64, Logical>,
     },
+    /// Four fingers pinched in on the tablet presentation's screen: the app
+    /// in front goes home and closes.
+    CloseFrontApp,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -76,6 +79,8 @@ struct Contact {
     app_drag: bool,
     target: Option<TouchWindowTarget>,
     desktop_background: bool,
+    /// On the tablet presentation's screen (the phone).
+    phone: bool,
     captured: bool,
 }
 
@@ -116,6 +121,15 @@ enum Gesture {
         last_center: Point<f64, Logical>,
         crush: Option<WindowCrush>,
     },
+    /// Four fingers on the tablet presentation's screen, which the system
+    /// holds as it does on an iPad: pinched in toward where they began,
+    /// they close the app in front.
+    PhonePinch {
+        slots: [i32; 4],
+        center: Point<f64, Logical>,
+        initial_distances: [f64; 4],
+        moved: [bool; 4],
+    },
     /// Keep every participant compositor-owned until all fingers are lifted.
     Blocked { window_id: Option<u64> },
 }
@@ -135,7 +149,7 @@ impl Gesture {
             | Self::PinchCandidate { window_id, .. }
             | Self::Pinch { window_id, .. }
             | Self::MinimizeSwipe { window_id, .. } => Some(window_id),
-            Self::Swipe { .. } => None,
+            Self::Swipe { .. } | Self::PhonePinch { .. } => None,
             Self::Blocked { window_id, .. } => window_id,
         }
     }
@@ -149,6 +163,7 @@ impl Gesture {
             | Self::Pinch { slots, .. }
             | Self::MinimizeSwipe { slots, .. } => slots.contains(&slot),
             Self::Swipe { slots, fingers, .. } => slots[..fingers].contains(&slot),
+            Self::PhonePinch { slots, .. } => slots.contains(&slot),
             Self::Blocked { .. } => true,
         }
     }
@@ -240,6 +255,66 @@ impl TouchGestureState {
         self.down_contact(slot, position, None, true)
     }
 
+    /// A contact on the tablet presentation's screen: the app or the shell
+    /// keeps it until a fourth finger joins, and then the system holds all
+    /// four (`Gesture::PhonePinch`) until they lift.
+    pub(super) fn down_on_phone(
+        &mut self,
+        slot: i32,
+        position: Point<f64, Logical>,
+    ) -> TouchGestureUpdate {
+        self.contacts.insert(
+            slot,
+            Contact {
+                origin: position,
+                position,
+                app_drag: false,
+                target: None,
+                desktop_background: false,
+                phone: true,
+                captured: false,
+            },
+        );
+        match self.gesture {
+            Some(Gesture::PhonePinch { .. } | Gesture::Blocked { window_id: None }) => {
+                return TouchGestureUpdate {
+                    consume: true,
+                    captured_slots: self.capture_slots(&[slot]),
+                    actions: Vec::new(),
+                };
+            }
+            Some(_) => return TouchGestureUpdate::default(),
+            None => {}
+        }
+        let mut slots = self
+            .contacts
+            .iter()
+            .filter_map(|(slot, contact)| contact.phone.then_some(*slot))
+            .collect::<Vec<_>>();
+        if slots.len() < 4 {
+            return TouchGestureUpdate::default();
+        }
+        slots.sort_unstable();
+        let slots = [slots[0], slots[1], slots[2], slots[3]];
+        let center = self
+            .swipe_center(&slots)
+            .expect("tablet contacts disappeared");
+        let initial_distances = self
+            .contact_distances(slots, center)
+            .expect("tablet contacts disappeared");
+        self.gesture = Some(Gesture::PhonePinch {
+            slots,
+            center,
+            initial_distances,
+            moved: [false; 4],
+        });
+        TouchGestureUpdate {
+            consume: true,
+            captured_slots: self.capture_slots(&slots),
+            actions: Vec::new(),
+        }
+    }
+
     fn down_contact(
         &mut self,
         slot: i32,
@@ -255,6 +330,7 @@ impl TouchGestureState {
                 app_drag: false,
                 target,
                 desktop_background,
+                phone: false,
                 captured: false,
             },
         );
@@ -631,6 +707,34 @@ impl TouchGestureState {
                     }
                 }
             }
+            Gesture::PhonePinch {
+                slots,
+                center,
+                initial_distances,
+                moved,
+            } if slots.contains(&slot) => {
+                let moved_slot = slots
+                    .iter()
+                    .position(|candidate| *candidate == slot)
+                    .expect("tablet pinch lost its moving contact");
+                moved[moved_slot] = true;
+                // The window crush's rule, about where the fingers began.
+                if moved.iter().all(|moved| *moved)
+                    && let Some(current_center) = self.swipe_center(&slots[..])
+                    && self
+                        .contact_distances(*slots, *center)
+                        .is_some_and(|distances| {
+                            inward_crush(
+                                *initial_distances,
+                                distances,
+                                point_distance(*center, current_center),
+                            )
+                        })
+                {
+                    update.actions.push(TouchWindowAction::CloseFrontApp);
+                    gesture = Gesture::Blocked { window_id: None };
+                }
+            }
             _ => {}
         }
         self.gesture = Some(gesture);
@@ -693,6 +797,7 @@ impl TouchGestureState {
                 Gesture::Pinch { .. }
                     | Gesture::MinimizeSwipe { .. }
                     | Gesture::Swipe { .. }
+                    | Gesture::PhonePinch { .. }
                     | Gesture::Blocked { .. }
             )
         {
@@ -1040,6 +1145,9 @@ pub(super) fn apply_actions(
             }
             TouchWindowAction::Swipe { event, origin } => {
                 super::input::dispatch_swipe_gesture(state, event, Some(origin));
+            }
+            TouchWindowAction::CloseFrontApp => {
+                state.queue_shell_action(super::super::wire::ShellAction::CloseApp, None);
             }
         }
     }
