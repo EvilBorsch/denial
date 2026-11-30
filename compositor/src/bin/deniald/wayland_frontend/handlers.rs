@@ -1018,11 +1018,14 @@ mod frame_deadline_source_tests {
             token: Some(token),
         };
         let handle_for_acquire = handle.clone();
+        // The fence signals at `now`, before the deadline, however late a
+        // busy host dispatches it: expired timers dispatch in deadline order,
+        // so even a deadline already due waits behind the acquire.
         handle
-            .insert_source(Timer::immediate(), move |_, _, events| {
+            .insert_source(Timer::from_deadline(now), move |_, _, events| {
                 events.push("acquire");
                 assert_eq!(
-                    pending.release_if_on_time(&handle_for_acquire, Instant::now()),
+                    pending.release_if_on_time(&handle_for_acquire, now),
                     Some(true)
                 );
                 TimeoutAction::Drop
