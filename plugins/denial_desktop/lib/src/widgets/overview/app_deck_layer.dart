@@ -27,12 +27,16 @@ import 'overview_chrome.dart';
 /// recents leaving for home. At rest with an app filling the screen it draws
 /// nothing, and the app's own stage shows the app.
 ///
-/// In recents a tap opens a card, a card swiped up closes its app, a
-/// sideways drag scrolls the row, and a tap beside the cards goes home.
-/// Cards of an app with several windows name their window under the app,
-/// and carry a button that closes them all. «Close all» under the cards
-/// closes every app in recents: every card leaves as a swiped one does, and
-/// recents goes home at once behind them.
+/// Recents is a grid of cards that holds every open app. A tap opens a card,
+/// a card swiped up closes its app, and a tap beside the cards goes home. A
+/// card lifted by a long press and dropped on another card opens the two
+/// side by side (Split View), on the half of the other card it was dropped
+/// on; the card of such a pair carries a button that separates them, as
+/// does lifting it and dropping it off itself. Cards of an app with several
+/// windows name their window under the app, and carry a button that closes
+/// them all. «Close all» under the cards closes every app in recents: every
+/// card leaves as a swiped one does, and recents goes home at once behind
+/// them.
 class AppDeckLayer extends StatefulWidget {
   const AppDeckLayer({
     super.key,
@@ -48,8 +52,9 @@ class AppDeckLayer extends StatefulWidget {
     required this.onDismissWindow,
     required this.onOpenWindow,
     this.onMoveWindowToDesk,
-    this.splitTargetOf,
-    this.onSplit,
+    this.canPair,
+    this.onPair,
+    this.onUnpair,
     this.onLift,
   });
 
@@ -83,14 +88,21 @@ class AppDeckLayer extends StatefulWidget {
   /// Moves an app to the monitor beside the phone; none without a monitor.
   final ValueChanged<DenialWindow>? onMoveWindowToDesk;
 
-  /// The app a card's window can share the screen with in Split View: the
-  /// app in front; null when there is none to share with.
-  final DenialWindow? Function(DenialWindow window)? splitTargetOf;
+  /// Whether [window]'s card dropped on [target]'s opens the two side by
+  /// side: two apps, neither already in a pair.
+  final bool Function(DenialWindow window, DenialWindow target)? canPair;
 
-  /// A card lifted by a long press was dropped on the left ([onLeft]) or
-  /// right side of the screen: its window shares the screen with
-  /// [splitTargetOf]'s.
-  final void Function(DenialWindow window, {required bool onLeft})? onSplit;
+  /// A lifted card was dropped on [target]'s card, on its left ([onLeft])
+  /// or right half: the two share the screen, [window] on that side.
+  final void Function(
+    DenialWindow window,
+    DenialWindow target, {
+    required bool onLeft,
+  })?
+  onPair;
+
+  /// The two apps of [window]'s pair card come apart into two cards.
+  final ValueChanged<DenialWindow>? onUnpair;
 
   /// A card was lifted by a long press, for a tap of the haptic motor.
   final VoidCallback? onLift;
@@ -100,20 +112,6 @@ class AppDeckLayer extends StatefulWidget {
 }
 
 class _AppDeckLayerState extends State<AppDeckLayer> {
-  /// How far a fling carries the recents row, in seconds of its speed.
-  static const double _rowFlingProjection = 0.35;
-
-  /// A fling coasts to its card for at least this long, in seconds; a card
-  /// nearer than that is passed for the next one. Slower than the longest,
-  /// a release springs to the nearest card instead.
-  static const double _shortestGlide = 0.3;
-  static const double _longestGlide = 1.1;
-
-  /// A release this fast, in logical pixels per second, is a flick and
-  /// reaches at least the next card it heads for: Launcher3's fling
-  /// threshold, 500 dp/s.
-  static const double _flickSpeed = 500;
-
   final _open = ValueNotifier(0.0);
   late final Animation<double> _openAnimation = Animation.fromValueListenable(
     _open,
@@ -135,26 +133,17 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
   /// The button fades out with recents and takes no second tap.
   bool _closingAll = false;
 
-  /// A card lifted to share the screen: its window, the app it would share
-  /// it with, and where the finger is, in this layer's coordinates.
-  final _lifted =
-      ValueNotifier<
-        ({DenialWindow window, DenialWindow target, Offset position})?
-      >(null);
+  /// The card the lifted one is over and would pair with: its window, where
+  /// it is drawn, and whether the lifted app would take its left half.
+  final _pairTarget =
+      ValueNotifier<({DenialWindow window, Rect rect, bool onLeft})?>(null);
 
-  /// The share of the width at each side of the screen that a lifted card
-  /// is dropped on to share the screen.
-  static const double _splitZone = 0.3;
+  /// The card a long press lifted, drawn over the others until let go.
+  int? _lifted;
 
   /// The apps drawn, back to front.
   List<int> _drawn = const <int>[];
   bool _presenting = false;
-
-  bool _rowDragging = false;
-  double _rowDrag = 0;
-
-  /// A touch stopped the recents row where it was.
-  bool _rowCaught = false;
 
   @override
   void initState() {
@@ -188,7 +177,6 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
       widget.deck.addListener(_update);
     }
     if (!identical(widget.windows, oldWidget.windows)) _indexWindows();
-    if (!widget.recents) _endRowDrag(null);
     // Recents opened again, even over cards still leaving: what is left in
     // it can be closed again.
     if (widget.recents && !oldWidget.recents) _closingAll = false;
@@ -201,7 +189,7 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
       pose.dispose();
     }
     _open.dispose();
-    _lifted.dispose();
+    _pairTarget.dispose();
     super.dispose();
   }
 
@@ -210,33 +198,76 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
     return box is RenderBox && box.hasSize ? box.globalToLocal(global) : global;
   }
 
-  /// The side of the screen a lifted card over [position] would take:
-  /// true left, false right, null neither.
-  bool? _splitSide(Offset position) {
-    final width = widget.deck.geometry.size.width;
-    if (width <= 0) return null;
-    if (position.dx < width * _splitZone) return true;
-    if (position.dx > width * (1 - _splitZone)) return false;
+  /// The card under [position] other than lifted [window]'s, the newest
+  /// drawn first, with where it is drawn.
+  ({DenialWindow window, Rect rect})? _cardAt(
+    DenialWindow window,
+    Offset position,
+  ) {
+    for (final id in _drawn.reversed) {
+      final rect = _poses[id]?.value.rect;
+      final card = _windows[id];
+      if (id != window.objectId &&
+          card != null &&
+          rect != null &&
+          rect.contains(position)) {
+        return (window: card, rect: rect);
+      }
+    }
     return null;
   }
 
-  void _liftMoved(DenialWindow window, Offset? global) {
-    if (global == null) {
-      _lifted.value = null;
-      return;
+  /// The card under [position] that lifted [window] would pair with, and
+  /// the half it is over; none over no card, over its own, or over one it
+  /// cannot pair with.
+  ({DenialWindow window, Rect rect, bool onLeft})? _pairTargetAt(
+    DenialWindow window,
+    Offset position,
+  ) {
+    final card = _cardAt(window, position);
+    if (card == null || !(widget.canPair?.call(window, card.window) ?? false)) {
+      return null;
     }
-    final target = _lifted.value?.target ?? widget.splitTargetOf?.call(window);
-    if (target == null) return;
-    if (_lifted.value == null) widget.onLift?.call();
-    _lifted.value = (window: window, target: target, position: _local(global));
+    return (
+      window: card.window,
+      rect: card.rect,
+      onLeft: position.dx < card.rect.center.dx,
+    );
+  }
+
+  /// A card was lifted (`started`) or its finger moved, or it was let go
+  /// elsewhere (null).
+  void _liftMoved(DenialWindow window, Offset? global, {bool started = false}) {
+    if (started) {
+      widget.onLift?.call();
+      setState(() => _lifted = window.objectId);
+    } else if (global == null) {
+      setState(() => _lifted = null);
+    }
+    _pairTarget.value = global == null
+        ? null
+        : _pairTargetAt(window, _local(global));
   }
 
   void _liftDropped(DenialWindow window, Offset global) {
-    final side = _splitSide(_local(global));
-    final lifted = _lifted.value;
-    _lifted.value = null;
-    if (side == null || lifted == null) return;
-    widget.onSplit?.call(window, onLeft: side);
+    setState(() => _lifted = null);
+    _pairTarget.value = null;
+    // Recents left under the finger: nothing pairs or parts behind it.
+    if (!widget.recents) return;
+    final position = _local(global);
+    final target = _pairTargetAt(window, position);
+    if (target != null) {
+      widget.onPair?.call(window, target.window, onLeft: target.onLeft);
+      return;
+    }
+    // A pair dropped clear of every card, its own too, comes apart.
+    final own = _poses[window.objectId]?.value.rect;
+    if (window.splitViewPartnerObjectId != null &&
+        own != null &&
+        !own.contains(position) &&
+        _cardAt(window, position) == null) {
+      widget.onUnpair?.call(window);
+    }
   }
 
   void _indexWindows() {
@@ -342,93 +373,6 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
     }
   }
 
-  // The recents row under the finger --------------------------------------
-
-  void _catchRow(PointerDownEvent event) {
-    final row = widget.deck.row;
-    if (!widget.recents || !row.moving || row.held) return;
-    row.grab();
-    _rowCaught = true;
-  }
-
-  void _releaseCatch(PointerEvent event) {
-    if (!_rowCaught || _rowDragging) return;
-    _rowCaught = false;
-    final row = widget.deck.row;
-    if (row.held) {
-      row.settle(_nearestCard(row.value), ShellSprings.appStrip);
-    }
-  }
-
-  void _startRowDrag(DragStartDetails details) {
-    final deck = widget.deck;
-    if (!widget.recents || deck.length == 0) {
-      return;
-    }
-    if (!deck.row.held) deck.row.grab();
-    _rowDragging = true;
-    _rowCaught = false;
-    _rowDrag = 0;
-  }
-
-  void _moveRow(DragUpdateDetails details) {
-    if (!_rowDragging) return;
-    final deck = widget.deck;
-    _rowDrag += details.delta.dx;
-    final position = deck.row.grabbedAt + deck.geometry.rowDelta(_rowDrag, 1);
-    deck.row.hold(_stretch(position));
-  }
-
-  /// A fling coasts on to the card nearest where it would come to rest, at
-  /// least the next one it heads for, or runs past the first or last card
-  /// and bounces back; a slow release springs to the nearest card.
-  void _endRowDrag(DragEndDetails? details) {
-    if (!_rowDragging) return;
-    _rowDragging = false;
-    final deck = widget.deck;
-    final row = deck.row;
-    final speed = details?.velocity.pixelsPerSecond.dx ?? 0;
-    final rate = deck.geometry.rowDelta(speed, 1);
-    final last = math.max(0, deck.length - 1).toDouble();
-    var target = (row.value + rate * _rowFlingProjection).roundToDouble();
-    if (speed.abs() >= _flickSpeed) {
-      target = rate > 0
-          ? math.max(target, row.value.floorToDouble() + 1)
-          : math.min(target, row.value.ceilToDouble() - 1);
-    }
-    if (row.glideTime(target, rate) < _shortestGlide) target += rate.sign;
-    if (target < 0 || target > last) {
-      // Already past the end, the stretch springs back on its own.
-      final outside = row.value < 0 || row.value > last;
-      row.settle(
-        target < 0 ? 0.0 : last,
-        ShellSprings.recentsEdge,
-        velocity: outside ? 0 : rate,
-      );
-    } else if (row.glideTime(target, rate) <= _longestGlide) {
-      row.glide(target, rate);
-    } else {
-      row.settle(target, ShellSprings.appStrip, velocity: rate);
-    }
-  }
-
-  double _nearestCard(double position) =>
-      position.roundToDouble().clamp(0.0, math.max(0, widget.deck.length - 1));
-
-  /// Past the first and last card the row stretches elastically.
-  double _stretch(double position) {
-    final deck = widget.deck;
-    final last = math.max(0, deck.length - 1).toDouble();
-    final edge = position.clamp(0.0, last).toDouble();
-    final stride = deck.geometry.strideAt(1);
-    final extent = deck.geometry.size.width;
-    final past = (position - edge) * stride;
-    if (past == 0 || stride <= 0 || extent <= 0) return edge;
-    const resistance = 0.55;
-    final stretch = 1 - 1 / (past.abs() * resistance / extent + 1);
-    return edge + past.sign * stretch * extent / stride;
-  }
-
   @override
   Widget build(BuildContext context) {
     if (!_presenting) return const SizedBox.shrink();
@@ -438,101 +382,90 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
     return Positioned.fill(
       child: IgnorePointer(
         ignoring: !interactive,
-        child: Listener(
-          onPointerDown: _catchRow,
-          onPointerUp: _releaseCatch,
-          onPointerCancel: _releaseCatch,
-          child: GestureDetector(
-            onHorizontalDragStart: _startRowDrag,
-            onHorizontalDragUpdate: _moveRow,
-            onHorizontalDragEnd: _endRowDrag,
-            onHorizontalDragCancel: () => _endRowDrag(null),
-            child: ValueListenableBuilder<FrostedBackdrop?>(
-              valueListenable:
-                  widget.backdrop ??
-                  const AlwaysStoppedAnimation<FrostedBackdrop?>(null),
-              builder: (context, backdrop, stack) => WindowBackdropCache(
-                backdrop: backdrop,
-                motion: deck,
-                overlayColor: OverviewScrim.colorOf(context),
-                overlayOpacity: _open,
-                child: stack!,
+        child: ValueListenableBuilder<FrostedBackdrop?>(
+          valueListenable:
+              widget.backdrop ??
+              const AlwaysStoppedAnimation<FrostedBackdrop?>(null),
+          builder: (context, backdrop, stack) => WindowBackdropCache(
+            backdrop: backdrop,
+            motion: deck,
+            overlayColor: OverviewScrim.colorOf(context),
+            overlayOpacity: _open,
+            child: stack!,
+          ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              OverviewScrim(
+                opacity: _openAnimation,
+                onTap: widget.onCloseRecents,
               ),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  OverviewScrim(
-                    opacity: _openAnimation,
-                    onTap: widget.onCloseRecents,
+              // Not while the last cards leave: recents goes home then.
+              if (deck.length == 0 &&
+                  deck.leaving.isEmpty &&
+                  widget.recents &&
+                  !_closingAll)
+                EmptyOverviewState(progress: _openAnimation),
+              if ((deck.length > 0 || _closingAll) && !geometry.isEmpty)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: recentsCloseAllTop(geometry),
+                  height: RecentsCloseAllButton.height,
+                  child: IgnorePointer(
+                    ignoring: _closingAll,
+                    child: FadeTransition(
+                      opacity: _labelOpacity,
+                      child: Center(
+                        child: RecentsCloseAllButton(onTap: _closeAll),
+                      ),
+                    ),
                   ),
-                  // Not while the last cards leave: recents goes home then.
-                  if (deck.length == 0 &&
-                      deck.leaving.isEmpty &&
-                      widget.recents &&
-                      !_closingAll)
-                    EmptyOverviewState(progress: _openAnimation),
-                  if ((deck.length > 0 || _closingAll) && !geometry.isEmpty)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      top: recentsCloseAllTop(geometry),
-                      height: RecentsCloseAllButton.height,
-                      child: IgnorePointer(
-                        ignoring: _closingAll,
-                        child: FadeTransition(
-                          opacity: _labelOpacity,
-                          child: Center(
-                            child: RecentsCloseAllButton(onTap: _closeAll),
+                ),
+              for (final id in [
+                for (final id in _drawn)
+                  if (id != _lifted) id,
+                if (_drawn.contains(_lifted)) ?_lifted,
+              ])
+                if ((_windows[id], _poses[id]) case (
+                  final window?,
+                  final pose?,
+                ))
+                  _DeckCard(
+                    key: ValueKey<int>(id),
+                    window: window,
+                    over: widget.windowsOver[id] ?? const <DenialWindow>[],
+                    pose: pose,
+                    labelWidth: geometry.cardSize(deck.length).width,
+                    labelOpacity: _labelOpacity,
+                    appWindowCount: _appWindows[id]?.length ?? 1,
+                    closing: _closing.contains(id),
+                    onLiftMove: widget.onPair == null ? null : _liftMoved,
+                    onLiftDrop: _liftDropped,
+                    onOpen: widget.onOpenWindow,
+                    onLeaving: widget.onLeaveWindow,
+                    onDismissed: widget.onDismissWindow,
+                    onCloseApp: _closeApp,
+                    onUnpair: widget.onUnpair,
+                    onMoveToDesk: widget.onMoveWindowToDesk,
+                  ),
+              // Over the cards, the lifted one too: where it would land.
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ValueListenableBuilder(
+                    valueListenable: _pairTarget,
+                    builder: (context, target, _) => target == null
+                        ? const SizedBox.shrink()
+                        : _PairTarget(
+                            target: target.window,
+                            rect: target.rect,
+                            onLeft: target.onLeft,
+                            radius: geometry.windowRadius,
                           ),
-                        ),
-                      ),
-                    ),
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: ValueListenableBuilder(
-                        valueListenable: _lifted,
-                        builder: (context, lifted, _) => lifted == null
-                            ? const SizedBox.shrink()
-                            : _SplitZones(
-                                target: lifted.target,
-                                side: _splitSide(lifted.position),
-                                zone: _splitZone,
-                              ),
-                      ),
-                    ),
                   ),
-                  for (final (index, id) in _drawn.indexed)
-                    if ((_windows[id], _poses[id]) case (
-                      final window?,
-                      final pose?,
-                    ))
-                      _DeckCard(
-                        key: ValueKey<int>(id),
-                        window: window,
-                        over: widget.windowsOver[id] ?? const <DenialWindow>[],
-                        pose: pose,
-                        coveredBy: index + 1 < _drawn.length
-                            ? _poses[_drawn[index + 1]]
-                            : null,
-                        labelWidth: geometry.card.width,
-                        labelOpacity: _labelOpacity,
-                        appWindowCount: _appWindows[id]?.length ?? 1,
-                        closing: _closing.contains(id),
-                        onLiftMove:
-                            widget.onSplit == null ||
-                                widget.splitTargetOf?.call(window) == null
-                            ? null
-                            : _liftMoved,
-                        onLiftDrop: _liftDropped,
-                        onOpen: widget.onOpenWindow,
-                        onLeaving: widget.onLeaveWindow,
-                        onDismissed: widget.onDismissWindow,
-                        onCloseApp: _closeApp,
-                        onMoveToDesk: widget.onMoveWindowToDesk,
-                      ),
-                ],
+                ),
               ),
-            ),
+            ],
           ),
         ),
       ),
@@ -548,7 +481,6 @@ class _DeckCard extends StatefulWidget {
     required this.window,
     required this.over,
     required this.pose,
-    this.coveredBy,
     required this.labelWidth,
     required this.labelOpacity,
     this.appWindowCount = 1,
@@ -559,6 +491,7 @@ class _DeckCard extends StatefulWidget {
     required this.onLeaving,
     required this.onDismissed,
     this.onCloseApp,
+    this.onUnpair,
     this.onMoveToDesk,
   });
 
@@ -567,11 +500,6 @@ class _DeckCard extends StatefulWidget {
   /// Windows opened over the app, such as its dialog, drawn over it.
   final List<DenialWindow> over;
   final ValueListenable<WindowPose> pose;
-
-  /// The pose of the card drawn over this one, the newer app beside it: in
-  /// landscape Recents it overlaps this card and its label row, so this
-  /// card's buttons keep to the part of the row left uncovered.
-  final ValueListenable<WindowPose>? coveredBy;
   final double labelWidth;
 
   /// The app's icon and name above the card; none without it.
@@ -584,10 +512,11 @@ class _DeckCard extends StatefulWidget {
   /// A close-all of the app sends the card away.
   final bool closing;
 
-  /// A long press lifts the card, and it follows the finger, which this
-  /// hears of (null once it is let go); none when the card cannot share
-  /// the screen with the app in front.
-  final void Function(DenialWindow window, Offset? global)? onLiftMove;
+  /// A long press lifts the card (`started`), and it follows the finger,
+  /// which this hears of (null once it is let go elsewhere); none when
+  /// cards cannot pair.
+  final void Function(DenialWindow window, Offset? global, {bool started})?
+  onLiftMove;
 
   /// The lifted card was let go at this global position.
   final void Function(DenialWindow window, Offset global)? onLiftDrop;
@@ -601,6 +530,9 @@ class _DeckCard extends StatefulWidget {
 
   /// Closes every window of the card's app.
   final ValueChanged<DenialWindow>? onCloseApp;
+
+  /// Separates the two apps of a pair card.
+  final ValueChanged<DenialWindow>? onUnpair;
   final ValueChanged<DenialWindow>? onMoveToDesk;
 
   @override
@@ -649,7 +581,7 @@ class _DeckCardState extends State<_DeckCard>
     if (_leaving || move == null) return;
     _lifted = true;
     _pose.lift(Offset.zero);
-    move(widget.window, details.globalPosition);
+    move(widget.window, details.globalPosition, started: true);
   }
 
   void _liftMove(LongPressMoveUpdateDetails details) {
@@ -797,7 +729,16 @@ class _DeckCardState extends State<_DeckCard>
     final labelOpacity = widget.labelOpacity;
     final onMoveToDesk = widget.onMoveToDesk;
     final onCloseApp = widget.appWindowCount > 1 ? widget.onCloseApp : null;
+    final onUnpair = _splitPartner == null ? null : widget.onUnpair;
     final buttons = [
+      if (onUnpair != null)
+        _RoundButton(
+          icon: Icons.link_off_rounded,
+          label: context.l10n.recentsUnpair,
+          onTap: () {
+            if (!_leaving) onUnpair(widget.window);
+          },
+        ),
       if (onCloseApp != null)
         _CloseAppButton(
           window: widget.window,
@@ -807,16 +748,19 @@ class _DeckCardState extends State<_DeckCard>
           },
         ),
       if (onMoveToDesk != null)
-        _MoveToDeskButton(
+        _RoundButton(
+          icon: Icons.desktop_windows_rounded,
+          label: context.l10n.moveToMonitor,
           onTap: () {
             if (!_leaving) onMoveToDesk(widget.window);
           },
         ),
     ];
     final buttonsWidth =
+        (onUnpair == null ? 0.0 : _RoundButton.size) +
         (onCloseApp == null ? 0.0 : _CloseAppButton.width) +
-        (onMoveToDesk == null ? 0.0 : _MoveToDeskButton.size) +
-        (buttons.length > 1 ? OverviewCardLabel.gap : 0.0);
+        (onMoveToDesk == null ? 0.0 : _RoundButton.size) +
+        (buttons.length - 1) * OverviewCardLabel.gap;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -884,54 +828,31 @@ class _DeckCardState extends State<_DeckCard>
             child: CompositedTranslation(
               translation: _pose.label,
               devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
-              child: ListenableBuilder(
-                listenable: Listenable.merge([_pose, ?widget.coveredBy]),
-                builder: (context, row) {
-                  final visible = uncoveredLabelWidth(
-                    card: _pose.value.rect,
-                    cover: widget.coveredBy?.value,
-                    labelWidth: widget.labelWidth,
-                    ltr: Directionality.of(context) == TextDirection.ltr,
-                  );
-                  // Too little of the row shows: the buttons would sit
-                  // beside another app's label.
-                  final shown =
-                      visible >=
-                      OverviewCardLabel.iconSize +
-                          OverviewCardLabel.gap +
-                          buttonsWidth;
-                  return Stack(
-                    children: [
-                      Positioned(
-                        left: 0,
-                        top: 0,
-                        width: visible,
-                        height: OverviewCardLabel.height,
-                        child: Visibility(
-                          visible: shown,
-                          maintainState: true,
-                          child: row!,
+              child: Stack(
+                children: [
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    width: widget.labelWidth,
+                    height: OverviewCardLabel.height,
+                    child: FadeTransition(
+                      opacity: labelOpacity,
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final (index, button) in buttons.indexed) ...[
+                              if (index > 0)
+                                const SizedBox(width: OverviewCardLabel.gap),
+                              button,
+                            ],
+                          ],
                         ),
                       ),
-                    ],
-                  );
-                },
-                child: FadeTransition(
-                  opacity: labelOpacity,
-                  child: Align(
-                    alignment: AlignmentDirectional.centerEnd,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final (index, button) in buttons.indexed) ...[
-                          if (index > 0)
-                            const SizedBox(width: OverviewCardLabel.gap),
-                          button,
-                        ],
-                      ],
                     ),
                   ),
-                ),
+                ],
               ),
             ),
           ),
@@ -1067,79 +988,69 @@ class _RenderPoseHitRegion extends RenderProxyBox {
   }
 }
 
-/// The sides of the screen a lifted card is dropped on to share the screen
-/// with [target], the app in front; the one under the finger ([side], true
-/// for the left) lights up.
-class _SplitZones extends StatelessWidget {
-  const _SplitZones({
+/// Where a lifted card would land on [target]'s card at [rect]: the half it
+/// would take lights up, and the card says whom it would share the screen
+/// with. Drawn over the cards, the lifted one too.
+class _PairTarget extends ConsumerWidget {
+  const _PairTarget({
     required this.target,
-    required this.side,
-    required this.zone,
+    required this.rect,
+    required this.onLeft,
+    required this.radius,
   });
 
   final DenialWindow target;
-  final bool? side;
-  final double zone;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth * zone;
-        return Stack(
-          children: [
-            for (final left in [true, false])
-              Positioned(
-                left: left ? 16 : null,
-                right: left ? null : 16,
-                top: 64,
-                bottom: 64,
-                width: width - 24,
-                child: _SplitZone(target: target, lit: side == left),
-              ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _SplitZone extends ConsumerWidget {
-  const _SplitZone({required this.target, required this.lit});
-
-  final DenialWindow target;
-  final bool lit;
+  final Rect rect;
+  final bool onLeft;
+  final double radius;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final application = ref.watch(windowApplicationProvider(target.appId));
     final name = application.name ?? localizedWindowTitle(context, target);
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 160),
-      decoration: BoxDecoration(
-        color: lit ? const Color(0x59ffffff) : const Color(0x26ffffff),
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(
-          color: lit ? const Color(0xccffffff) : const Color(0x4dffffff),
-          width: 2,
-        ),
-      ),
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text(
-            context.l10n.recentsSplitWith(name),
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: Color(0xfff7f7f8),
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0,
-              decoration: TextDecoration.none,
+    final half = Rect.fromLTWH(
+      onLeft ? rect.left : rect.center.dx,
+      rect.top,
+      rect.width / 2,
+      rect.height,
+    );
+    return Stack(
+      children: [
+        Positioned.fromRect(
+          rect: rect,
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(radius),
+              border: Border.all(color: const Color(0xccffffff), width: 3),
             ),
           ),
         ),
-      ),
+        Positioned.fromRect(
+          rect: half,
+          child: Container(
+            decoration: BoxDecoration(
+              color: const Color(0x59ffffff),
+              borderRadius: BorderRadius.horizontal(
+                left: onLeft ? Radius.circular(radius) : Radius.zero,
+                right: onLeft ? Radius.zero : Radius.circular(radius),
+              ),
+            ),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              context.l10n.recentsSplitWith(name),
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Color(0xfff7f7f8),
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0,
+                decoration: TextDecoration.none,
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1215,7 +1126,7 @@ double recentsCloseAllTop(DeckGeometry geometry) {
   const clearance = RecentsCloseAllButton.gestureClearance;
   final gesture = ReferenceShellMetrics.gestureRect(geometry.size).top;
   final lowest = gesture - clearance - height;
-  final centred = (geometry.card.bottom + gesture - clearance - height) / 2;
+  final centred = (geometry.grid.bottom + gesture - clearance - height) / 2;
   return math.max(0.0, math.min(centred, lowest));
 }
 
@@ -1332,12 +1243,19 @@ class _RecentsCloseAllButtonState extends State<RecentsCloseAllButton> {
   }
 }
 
-/// Sends a card's app to the monitor beside the phone.
-class _MoveToDeskButton extends StatelessWidget {
-  const _MoveToDeskButton({required this.onTap});
+/// A round button beside a card's label: [icon], named [label] for
+/// assistive technology.
+class _RoundButton extends StatelessWidget {
+  const _RoundButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
 
   static const double size = 40;
 
+  final IconData icon;
+  final String label;
   final VoidCallback onTap;
 
   @override
@@ -1346,7 +1264,7 @@ class _MoveToDeskButton extends StatelessWidget {
     final ink = dark ? const Color(0xFFF5F5F7) : const Color(0xFF1C1C1E);
     return Semantics(
       button: true,
-      label: context.l10n.moveToMonitor,
+      label: label,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
@@ -1360,31 +1278,9 @@ class _MoveToDeskButton extends StatelessWidget {
               color: dark ? const Color(0x24FFFFFF) : const Color(0x1F000000),
             ),
           ),
-          child: Icon(Icons.desktop_windows_rounded, size: 20, color: ink),
+          child: Icon(icon, size: 20, color: ink),
         ),
       ),
     );
   }
-}
-
-/// How much of a recents card's label row, [labelWidth] wide from the
-/// card's leading edge, is not under the card drawn over it ([cover]): the
-/// newer card beside it overlaps it in landscape. The whole row without a
-/// cover, or with one that does not reach into the row.
-@visibleForTesting
-double uncoveredLabelWidth({
-  required Rect card,
-  required WindowPose? cover,
-  required double labelWidth,
-  required bool ltr,
-}) {
-  final over = cover?.rect;
-  if (over == null || over.isEmpty || (cover?.opacity ?? 0) <= 0) {
-    return labelWidth;
-  }
-  final start = ltr ? card.left : card.right;
-  final reach = ltr ? over.left - start : start - over.right;
-  final behind = ltr ? over.right > start : over.left < start;
-  if (!behind) return labelWidth;
-  return (reach - OverviewCardLabel.gap).clamp(0.0, labelWidth);
 }

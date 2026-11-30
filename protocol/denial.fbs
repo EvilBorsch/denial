@@ -188,7 +188,10 @@ enum ShellActionKind : ubyte {
   // shell shows over a switch between the tablet and desktop presentations
   // until it releases it (command 8). texture_id 0: no frozen frame (busy
   // with a screenshot, or the output went away); the shell switches without.
-  PresentationCover = 29
+  PresentationCover = 29,
+  // Appended. Four fingers pinched in on the tablet presentation's screen:
+  // the app in front goes home and closes, as one closed from Recents.
+  CloseApp = 30
 }
 
 // The direction of a ShellGesture: three fingers (or a middle-button drag)

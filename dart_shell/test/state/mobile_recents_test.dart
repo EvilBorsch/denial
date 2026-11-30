@@ -41,10 +41,35 @@ void main() {
     // Files, the terminal, then both Firefox windows, the one in front
     // last.
     expect(shell.controller.deck.order, [4, 1, 2, 3]);
-    // The card in the middle is the app used before Firefox: the terminal.
-    expect(shell.controller.deck.row.target, 1);
+    // The row stays on Firefox's window in front, so it shrinks straight
+    // into its card.
+    expect(shell.controller.deck.row.target, 3);
     await shell.settle(tester);
     expect(shell.controller.deck.order, [4, 1, 2, 3]);
+    await shell.finish(tester);
+  });
+
+  testWidgets('a card opened from Recents grows straight out of its place '
+      'in the grid', (tester) async {
+    final shell = await shellWith(tester);
+    final deck = shell.controller.deck..geometry = tabletDeckGeometry;
+    shell.controller.openOverview();
+    await tester.pump();
+    await shell.settle(tester);
+    // Files, the oldest card, top left, far along the row from Firefox in
+    // front.
+    final card = deck.poseOf(files.objectId).rect;
+    shell.controller.openFromRecents(files);
+    await tester.pump();
+    for (var frame = 0; deck.presenting.value; frame++) {
+      expect(frame, lessThan(120));
+      // Between its card and the screen all the way, never out sideways.
+      final rect = deck.poseOf(files.objectId).rect;
+      expect(rect.left, inInclusiveRange(-10, card.left + 10));
+      expect(rect.top, inInclusiveRange(-10, card.top + 10));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(deck.poseOf(files.objectId).rect, Offset.zero & tabletView);
     await shell.finish(tester);
   });
 

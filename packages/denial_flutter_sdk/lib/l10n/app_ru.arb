@@ -7216,13 +7216,15 @@
   },
   "recentsSplitWith": "Рядом с приложением {app}",
   "@recentsSplitWith": {
-    "description": "Tablet recents: label of the screen sides a long-pressed card is dropped on to share the screen with the app in front (Split View).",
+    "description": "Tablet recents: label on the half of a card a lifted card is dropped on to share the screen with that card's app (Split View).",
     "placeholders": {
       "app": {
         "type": "String"
       }
     }
   },
+  "recentsUnpair": "Разъединить приложения",
+  "@recentsUnpair": {"description": "Tablet recents: button on the card of two apps side by side (Split View) that separates them into a card each."},
   "recentsCloseAll": "Закрыть все",
   "@recentsCloseAll": {
     "description": "Tablet recents: the button at the bottom that closes every app in recents and goes home, as on Android and iPadOS app switchers."

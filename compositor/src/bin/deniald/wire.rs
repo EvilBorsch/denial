@@ -565,6 +565,9 @@ pub enum ShellAction {
     /// The answer to the shell's presentation cover request: the frame on
     /// screen frozen in a texture, or none.
     PresentationCover,
+    /// Four fingers pinched in on the tablet presentation's screen: the app
+    /// in front goes home and closes.
+    CloseApp,
 }
 
 /// The direction of a [`ShellGesture`].
@@ -650,6 +653,7 @@ impl ShellAction {
             Self::Search => fb::ShellActionKind::Search,
             Self::ShellGesture => fb::ShellActionKind::ShellGesture,
             Self::PresentationCover => fb::ShellActionKind::PresentationCover,
+            Self::CloseApp => fb::ShellActionKind::CloseApp,
         }
     }
 }

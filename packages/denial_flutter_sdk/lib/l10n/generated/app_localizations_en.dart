@@ -5367,6 +5367,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get recentsUnpair => 'Separate the apps';
+
+  @override
   String get recentsCloseAll => 'Close all';
 
   @override

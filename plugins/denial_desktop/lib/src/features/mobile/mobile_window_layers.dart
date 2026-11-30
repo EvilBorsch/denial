@@ -145,8 +145,9 @@ class MobileAppDeckLayer extends ConsumerWidget {
       onOpenWindow: controller.openFromRecents,
       onMoveWindowToDesk: deskBeside ? controller.moveToDesk : null,
       // Split View is the phone's alone: beside a desk apps go there.
-      splitTargetOf: deskBeside ? null : controller.splitTargetFor,
-      onSplit: deskBeside ? null : controller.splitWithFront,
+      canPair: controller.canPair,
+      onPair: deskBeside ? null : controller.pairFromRecents,
+      onUnpair: controller.unpairFromRecents,
       onLift: () => ref.read(hapticsServiceProvider).pulse(),
     );
   }

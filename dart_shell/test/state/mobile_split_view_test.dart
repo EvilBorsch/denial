@@ -43,18 +43,20 @@ void main() {
   }
 
   group('entering from Recents', () {
-    testWidgets('a card dropped on a side shares the screen with the app in '
-        'front', (tester) async {
+    testWidgets('a card dropped on another opens the two side by side', (
+      tester,
+    ) async {
       final shell = await shellWith(tester);
       final controller = shell.controller;
       controller.openOverview();
       await tester.pump();
-      // The editor is in front; a long press on the files' card offers it.
-      expect(controller.splitTargetFor(files)?.objectId, 2);
-      // Its own card has none to share with.
-      expect(controller.splitTargetFor(editor), isNull);
+      // Any two cards pair, not a card with itself.
+      expect(controller.canPair(files, editor), isTrue);
+      expect(controller.canPair(terminal, files), isTrue);
+      expect(controller.canPair(files, files), isFalse);
       shell.bridge.requests.clear();
-      expect(controller.splitWithFront(files, onLeft: true), isTrue);
+      // The files' card dropped on the left half of the editor's.
+      controller.pairFromRecents(files, editor, onLeft: true);
       expect(shell.bridge.requests, ['split 1 2 left 0.500']);
       // Recents waits for deniald's pair, then opens on it.
       expect(
@@ -84,7 +86,7 @@ void main() {
       final controller = shell.controller;
       controller.openOverview();
       await tester.pump();
-      controller.splitWithFront(terminal, onLeft: false);
+      controller.pairFromRecents(terminal, editor, onLeft: false);
       await tester.pump(const Duration(milliseconds: 1100));
       final state = shell.container.read(referenceShellProvider);
       expect(state.overviewVisible, isFalse);
@@ -94,17 +96,70 @@ void main() {
       await shell.finish(tester);
     });
 
-    testWidgets('from home there is no app to share the screen with', (
-      tester,
-    ) async {
+    testWidgets('from home two cards pair too', (tester) async {
       final shell = await shellWith(tester);
       shell.controller.goHome();
       await tester.pump();
       await shell.settle(tester);
       shell.controller.openOverview();
       await tester.pump();
-      expect(shell.controller.splitTargetFor(files), isNull);
-      expect(shell.controller.splitWithFront(files, onLeft: true), isFalse);
+      shell.bridge.requests.clear();
+      shell.controller.pairFromRecents(terminal, files, onLeft: false);
+      expect(shell.bridge.requests, ['split 3 1 right 0.500']);
+      await pairUp(
+        shell,
+        tester,
+        (1, 'org.gnome.Nautilus'),
+        (3, 'org.gnome.Console'),
+        others: [2],
+      );
+      final state = shell.container.read(referenceShellProvider);
+      expect(state.overviewVisible, isFalse);
+      expect(state.primarySplit?.right.objectId, 3);
+      await shell.settle(tester);
+      await shell.finish(tester);
+    });
+
+    testWidgets('a card already in a pair takes no third app', (tester) async {
+      final shell = await shellWith(tester);
+      await pairUp(
+        shell,
+        tester,
+        (1, 'org.gnome.Nautilus'),
+        (2, 'org.gnome.TextEditor'),
+        others: [3],
+      );
+      final open = shell.controller.state.openAppWindowsByObjectId;
+      expect(shell.controller.canPair(open[3]!, open[1]!), isFalse);
+      expect(shell.controller.canPair(open[2]!, open[3]!), isFalse);
+      await shell.settle(tester);
+      await shell.finish(tester);
+    });
+
+    testWidgets('a pair comes apart into two cards from Recents', (
+      tester,
+    ) async {
+      final shell = await shellWith(tester);
+      await pairUp(
+        shell,
+        tester,
+        (1, 'org.gnome.Nautilus'),
+        (2, 'org.gnome.TextEditor'),
+        others: [3],
+      );
+      shell.controller.openOverview();
+      await tester.pump();
+      shell.bridge.requests.clear();
+      shell.controller.unpairFromRecents(
+        shell.controller.state.openAppWindowsByObjectId[1]!,
+      );
+      // Both fill the screen again; the right one leaves it, and Recents
+      // stays open on the cards.
+      expect(shell.bridge.requests, ['leave split 1', 'minimize 2']);
+      await shell.publish(tester, [files, editor, terminal]);
+      final state = shell.container.read(referenceShellProvider);
+      expect(state.overviewVisible, isTrue);
+      expect({for (final window in state.deckApps) window.objectId}, {1, 2, 3});
       await shell.settle(tester);
       await shell.finish(tester);
     });

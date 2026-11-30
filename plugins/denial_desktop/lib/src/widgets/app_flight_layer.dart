@@ -75,7 +75,7 @@ class _AppFlightLayerState extends ConsumerState<AppFlightLayer>
 
   Rect get _full => Offset.zero & _size;
 
-  /// The foreground app's recents card, where a held launch shrinks to.
+  /// Where a held launch shrinks to: a card in the middle of the screen.
   Rect get _card => centerPreviewRectFor(
     _size,
     cardSizeFor(
@@ -263,7 +263,7 @@ class _AppFlightLayerState extends ConsumerState<AppFlightLayer>
         ? null
         : ref.read(referenceShellProvider).windowByObjectId(hero.objectId);
     if (hero != null && window != null) {
-      _flyHome(window, hero.rect, hero.velocity);
+      _flyHome(window, hero.rect, hero.velocity, closes: hero.closes);
     } else if (hero != null) {
       _shell.deck.flightLanded(hero.objectId);
     }
@@ -274,8 +274,14 @@ class _AppFlightLayerState extends ConsumerState<AppFlightLayer>
   }
 
   /// The deck hands over [window] where it draws it, at [rect], moving at
-  /// [velocity] (centre x and y, width and height per second).
-  void _flyHome(DenialWindow window, Rect rect, List<double> velocity) {
+  /// [velocity] (centre x and y, width and height per second); one that
+  /// [closes] does so once it lands.
+  void _flyHome(
+    DenialWindow window,
+    Rect rect,
+    List<double> velocity, {
+    required bool closes,
+  }) {
     for (final flight in [..._flights]) {
       if (flight.window?.objectId == window.objectId) {
         _land(flight, notify: false);
@@ -296,17 +302,20 @@ class _AppFlightLayerState extends ConsumerState<AppFlightLayer>
           : HomeItemIcon(item: target.item, rasterize: true),
       from: rect,
       window: window,
-    )..homeOf = window.objectId;
+    );
+    flight
+      ..homeOf = window.objectId
+      ..closes = closes;
     _add(flight);
     _head(flight, _Heading.home, velocity: velocity);
   }
 
   /// A gesture took the deck back from home: the app's flight ends where
-  /// it is, and its icon shows.
+  /// it is, and its icon shows. Taken back, it no longer closes.
   void _recalled() {
     final id = _shell.deck.recalled;
     for (final flight in [..._flights]) {
-      if (flight.homeOf == id) _land(flight);
+      if (flight.homeOf == id) _land(flight..closes = false);
     }
   }
 
@@ -321,10 +330,10 @@ class _AppFlightLayerState extends ConsumerState<AppFlightLayer>
 
   // Holding a launch -----------------------------------------------------------
 
-  /// The bottom gesture holds the opening card: it shrinks toward its
-  /// recents card with its bottom edge under the finger, as a running app
-  /// does, set straight from the finger. The release decides, and the card
-  /// leaves with the finger's speed; a withdrawn launch heads home on its own.
+  /// The bottom gesture holds the opening card: it shrinks toward a
+  /// centred card with its bottom edge under the finger, set straight from
+  /// the finger. The release decides, and the card leaves with the finger's
+  /// speed; a withdrawn launch heads home on its own.
   void _dragged() {
     final flight = _flightFor(_request?.requestId);
     if (flight == null ||
@@ -396,6 +405,7 @@ class _AppFlightLayerState extends ConsumerState<AppFlightLayer>
     flight.landed = true;
     if (flight.homeOf case final id? when notify) {
       _shell.deck.flightLanded(id);
+      if (flight.closes) _shell.closeLanded(id);
     }
     if (flight.itemId case final id?) _locator.reveal(id);
     flight.rect.stop(canceled: true);
@@ -711,6 +721,10 @@ class _Flight {
 
   /// The app the deck handed over to fly home, until it lands.
   int? homeOf;
+
+  /// The app flying home closes once it has landed: four fingers pinched
+  /// it in.
+  bool closes = false;
 
   /// The app's name while it opens, for assistive technology.
   String? label;

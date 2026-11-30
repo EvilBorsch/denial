@@ -291,6 +291,9 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
       case DenialShellAction.presentationCover:
         // The presentation switch takes it (presentationSwitchProvider).
         break;
+      case DenialShellAction.closeApp:
+        // The tablet presentation's (ReferenceShellController).
+        break;
     }
   }
 

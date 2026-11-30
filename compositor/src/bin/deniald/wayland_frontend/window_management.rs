@@ -439,7 +439,7 @@ pub(super) fn activate_window(
 /// Restores the Split View partner of `window` from minimized, without
 /// taking the focus from `window`.
 #[cfg(feature = "flutter")]
-fn restore_split_view_partner(frontend: &mut WaylandFrontend, window: &Window) {
+pub(super) fn restore_split_view_partner(frontend: &mut WaylandFrontend, window: &Window) {
     let Some(partner) = frontend
         .split_view_pair(window)
         .and_then(|pair| {

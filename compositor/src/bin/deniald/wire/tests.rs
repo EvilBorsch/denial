@@ -2917,6 +2917,7 @@ fn eb18_shell_actions_reach_the_wire() {
             fb::ShellActionKind::AppSwitcherCancel,
         ),
         (ShellAction::Search, fb::ShellActionKind::Search),
+        (ShellAction::CloseApp, fb::ShellActionKind::CloseApp),
     ] {
         let bytes = bridge.encode_shell_action(action, None, None).unwrap();
         let envelope = fb::root_as_envelope(bytes).unwrap();

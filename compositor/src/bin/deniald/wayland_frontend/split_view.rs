@@ -18,11 +18,13 @@
 //! and restored as one: what the user left, or brings back, is the pair.
 
 use smithay::desktop::Window;
+use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Rectangle};
 use tracing::{info, warn};
 
 use super::super::window_layout::{LayoutAxis, split_geometry_on_axis};
 use super::WaylandFrontend;
+use super::window_management::restore_split_view_partner;
 
 /// The divider between two rounded windows, in logical pixels. The shell
 /// draws it in this gap.
@@ -246,6 +248,18 @@ impl WaylandFrontend {
             target_window_id, window_on_left, ratio, "Split View on the phone"
         );
         self.configure_split_view_windows(&changed);
+        // A pair is shown as one: made with a window on screen, such as the
+        // app Recents was opened from, it brings its minimized partner back
+        // beside it. Two minimized windows come back together when one is
+        // activated.
+        for shown in [&window, &target] {
+            let minimized = self
+                .window_root_surface(shown)
+                .is_some_and(|root| self.surface_is_minimized(&root.id()));
+            if !minimized {
+                restore_split_view_partner(self, shown);
+            }
+        }
         true
     }
 
