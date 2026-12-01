@@ -18,6 +18,7 @@ final class BridgeSessionClient {
   static const String _hapticsChannel = 'denial/haptics';
   static const String _idlePolicyChannel = 'denial/idle_policy';
   static const String displayPowerChannel = 'denial/display_power';
+  static const String _mediaPlaybackChannel = 'denial/media_playback';
   static const int _powerMenuRequest = 3;
   static const String _systemCommandChannel = 'denial/system_command';
   static const String ambientDisplayChannel = 'denial/ambient_display';
@@ -112,6 +113,15 @@ final class BridgeSessionClient {
   /// Lights the dark outputs as an input would; the idle timeout starts
   /// again.
   void requestDisplayOn() => _sendDisplayPower(2);
+
+  /// Tells deniald whether a media player plays: while one does, the
+  /// system does not suspend by itself under a dark screen.
+  void publishMediaPlaying(bool playing) {
+    final data = ByteData(1)..setUint8(0, playing ? 1 : 0);
+    _context.platform
+        .send(_mediaPlaybackChannel, data)
+        ?.catchError((Object _) => null);
+  }
 
   void _sendDisplayPower(int command) {
     final data = ByteData(1)..setUint8(0, command);

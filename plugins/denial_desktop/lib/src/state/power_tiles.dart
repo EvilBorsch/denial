@@ -59,7 +59,8 @@ class PowerTilesController extends Notifier<PowerTilesState> {
   /// shade closes first; once it is shut, deniald darkens the screen and
   /// locks as it does for the button (at once, or after the screen-off
   /// delay). Under Stay awake it darkens the screen without locking. Nothing
-  /// suspends: the idle timeout does, later, as usual.
+  /// suspends now; the idle timeout does later, once no media player plays
+  /// (deniald holds it off during playback, unlike after the button).
   Future<void> screenOff() async {
     if (state.screenOffPending) return;
     state = state.copyWith(screenOffPending: true);

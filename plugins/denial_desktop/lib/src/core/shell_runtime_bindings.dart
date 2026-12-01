@@ -17,6 +17,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:denial_flutter_sdk/state.dart';
+import 'package:denial_flutter_sdk/system_services.dart'
+    show mediaPlaybackProvider;
 import 'package:denial_flutter_sdk/wallpaper.dart';
 
 typedef DenialPairingSurfaceBuilder = Widget Function(
@@ -90,6 +92,14 @@ class _ShellRuntimeBindingsState extends ConsumerState<ShellRuntimeBindings> {
     ref.listenManual(
       shellSettingsProvider.select((settings) => settings.power),
       (_, power) => _schedulePowerSync(power),
+      fireImmediately: true,
+    );
+    ref.listenManual(
+      mediaPlaybackProvider.select(
+        (playback) => playback.value?.playing ?? false,
+      ),
+      (_, playing) =>
+          ref.read(denialBridgeProvider).publishMediaPlaying(playing),
       fireImmediately: true,
     );
     ref.listenManual(

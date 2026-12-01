@@ -204,6 +204,10 @@ impl FlutterRuntime {
         self.pending_display_power.take()
     }
 
+    pub fn take_media_playing(&mut self) -> Option<bool> {
+        self.pending_media_playing.take()
+    }
+
     pub fn take_ambient_display_ready(&mut self) -> bool {
         std::mem::take(&mut self.pending_ambient_display_ready)
     }

@@ -176,10 +176,13 @@ pub(super) fn synchronize_cover(scanouts: &[Scanout], events: &mut RuntimeState)
                 .iter()
                 .any(|scanout| !output_policy::is_internal_panel(&scanout.output.name));
             if events.idle_policy.stay_awake() || docked {
+                // Экран под чехлом не гаснет, но закрытый чехол всё равно
+                // значит «на сон»: играющий плеер его потом не сдержит.
+                events.idle_policy.blank_now([], Instant::now());
                 return;
             }
             let outputs = button_outputs(scanouts, events);
-            let requests = events.idle_policy.blank_now(outputs);
+            let requests = events.idle_policy.blank_now(outputs, Instant::now());
             if !requests.is_empty() {
                 info!("the cover closed: turned the screen off");
             }
@@ -527,6 +530,22 @@ pub(super) fn synchronize_requested_display_power(
             events.queue_idle_power_requests(requests);
             info!("requested compositor-owned display power-on");
         }
+    }
+}
+
+/// Follows whether a media player plays, as the shell reports it: while one
+/// does, the system does not suspend by itself under a dark screen.
+#[cfg(feature = "flutter")]
+pub(super) fn synchronize_media_playback(
+    runtime: &mut flutter_runtime::FlutterRuntime,
+    events: &mut RuntimeState,
+) {
+    if let Some(playing) = runtime.take_media_playing() {
+        events.idle_policy.set_media_playing(playing, Instant::now());
+        info!(
+            playing,
+            "media playback changed; while it plays, a dark screen does not suspend by itself"
+        );
     }
 }
 
