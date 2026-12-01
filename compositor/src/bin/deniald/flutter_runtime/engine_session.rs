@@ -311,6 +311,7 @@ impl FlutterRuntime {
             input_deck_snapshot: None,
             pending_idle_policy: None,
             pending_display_power: None,
+            pending_media_playing: None,
             pending_ambient_display_ready: false,
             pending_user_verification: VecDeque::new(),
             pending_vm_service_uri: None,

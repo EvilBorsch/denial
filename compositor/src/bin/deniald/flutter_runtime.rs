@@ -566,6 +566,7 @@ pub struct FlutterRuntime {
     pub(super) input_deck_snapshot: Option<super::input_deck::Snapshot>,
     pending_idle_policy: Option<idle_policy::IdlePolicyConfiguration>,
     pending_display_power: Option<idle_policy::DisplayPowerRequest>,
+    pending_media_playing: Option<bool>,
     pending_ambient_display_ready: bool,
     pending_user_verification: VecDeque<Vec<u8>>,
     pending_vm_service_uri: Option<String>,

@@ -20,6 +20,11 @@
 //! and any input restarts it. The policy sees the screen dark when every
 //! output it is given is off.
 //!
+//! While a media player plays (MPRIS, as the shell reports it), the system
+//! does not suspend by itself: a video or music goes on under a dark screen,
+//! and the suspend timeout counts from the end of playback. The power button
+//! and the cover still put it to sleep ([`IdlePolicy::set_media_playing`]).
+//!
 //! On line power the system may refuse to sleep every time it is asked: a
 //! kernel can keep it awake while a charger charges it. A suspend that did
 //! not sleep there is not asked for again until input or the end of line
@@ -35,6 +40,8 @@ use denial_core::topology::OutputId;
 
 pub(super) const CHANNEL: &CStr = c"denial/idle_policy";
 pub(super) const DISPLAY_POWER_CHANNEL: &CStr = c"denial/display_power";
+/// From the shell: one byte, 1 while a media player plays, else 0.
+pub(super) const MEDIA_PLAYBACK_CHANNEL: &CStr = c"denial/media_playback";
 
 const LEGACY_PACKET_BYTES: usize = size_of::<u64>();
 const PACKET_BYTES: usize = 32;
@@ -288,6 +295,15 @@ pub(super) enum DisplayPowerRequest {
     /// The dark displays light up, as an input would light them: a
     /// notification arrived.
     On,
+}
+
+/// Whether a media player plays, from the shell's one-byte packet.
+pub(super) fn decode_media_playback(packet: &[u8]) -> Option<bool> {
+    match packet {
+        [0] => Some(false),
+        [1] => Some(true),
+        _ => None,
+    }
 }
 
 pub(super) fn decode_display_power(
@@ -608,6 +624,11 @@ pub(super) struct IdlePolicy {
     suspend_rearmed: bool,
     blanked_outputs: BTreeSet<OutputId>,
     manually_blanked: bool,
+    /// Плеер играет: сам по себе сон не наступает.
+    media_playing: bool,
+    /// Экран погасили кнопкой питания или чехлом: играющий плеер сон не
+    /// сдерживает.
+    darkened_for_sleep: bool,
     /// When the dark screen locks, while `lock_after_screen_off` counts.
     screen_off_lock_at: Option<Instant>,
     phone: Option<PhoneScreen>,
@@ -636,6 +657,8 @@ impl Default for IdlePolicy {
             suspend_rearmed: false,
             blanked_outputs: BTreeSet::new(),
             manually_blanked: false,
+            media_playing: false,
+            darkened_for_sleep: false,
             screen_off_lock_at: None,
             phone: None,
         }
@@ -741,7 +764,7 @@ impl IdlePolicy {
         }
         if outputs.iter().any(|(_, powered)| *powered) {
             IdlePolicyActions {
-                power_requests: self.blank_now(outputs),
+                power_requests: self.blank_now(outputs, now),
                 lock: self
                     .screen_went_off(now)
                     .unwrap_or(self.configuration.lock_timeout.is_some()),
@@ -750,6 +773,7 @@ impl IdlePolicy {
         } else {
             self.blanked_outputs.clear();
             self.manually_blanked = false;
+            self.darkened_for_sleep = false;
             self.screen_off_lock_at = None;
             IdlePolicyActions {
                 power_requests: outputs
@@ -772,6 +796,9 @@ impl IdlePolicy {
     /// after the screen-off delay, and input or the power button lights the
     /// screen again without the lock screen. Beside a desk the request
     /// concerns the phone's panel alone, as the button does.
+    ///
+    /// Unlike the button, it does not put the system to sleep while a media
+    /// player plays: the user darkens the screen to go on listening.
     pub(super) fn screen_off_now(
         &mut self,
         outputs: impl IntoIterator<Item = (OutputId, bool)>,
@@ -781,17 +808,20 @@ impl IdlePolicy {
         if !self.button_screen_lit(&outputs) {
             return IdlePolicyActions::default();
         }
-        if !self.stay_awake {
-            return self.toggle_now(outputs, now);
-        }
-        self.reset_idle_interval(now);
-        if let Some(actions) = self.toggle_phone(&outputs, now) {
-            return actions;
-        }
-        IdlePolicyActions {
-            power_requests: self.blank_now(outputs),
-            ..IdlePolicyActions::default()
-        }
+        let actions = if self.stay_awake {
+            self.reset_idle_interval(now);
+            match self.toggle_phone(&outputs, now) {
+                Some(actions) => actions,
+                None => IdlePolicyActions {
+                    power_requests: self.blank_now(outputs, now),
+                    ..IdlePolicyActions::default()
+                },
+            }
+        } else {
+            self.toggle_now(outputs, now)
+        };
+        self.darkened_for_sleep = false;
+        actions
     }
 
     /// Whether the screen the power button turns off is lit: beside a desk,
@@ -834,10 +864,19 @@ impl IdlePolicy {
 
     /// Blanks every powered output explicitly while retaining native
     /// input-to-wake semantics independently of the configured idle timeout.
+    /// The power button and the cover darken the screen so: the system
+    /// sleeps after the suspend timeout even while a media player plays, and
+    /// also after a resume that left the screen dark.
     pub(super) fn blank_now(
         &mut self,
         outputs: impl IntoIterator<Item = (OutputId, bool)>,
+        now: Instant,
     ) -> Vec<IdlePowerRequest> {
+        // Чехол поверх экрана, который не спал из-за плеера: полный срок сна
+        // от закрытия, а не от давнего погашения.
+        if !std::mem::replace(&mut self.darkened_for_sleep, true) && self.media_playing {
+            self.suspend_restarted_at = Some(now);
+        }
         let mut requests = Vec::new();
         for (output, powered) in outputs {
             if powered && self.blanked_outputs.insert(output) {
@@ -877,6 +916,7 @@ impl IdlePolicy {
         }
         self.blanked_outputs.remove(&output);
         self.manually_blanked &= !self.blanked_outputs.is_empty();
+        self.darkened_for_sleep = false;
         self.screen_off_lock_at = None;
         IdlePowerRequest {
             output,
@@ -973,6 +1013,19 @@ impl IdlePolicy {
 
     pub(super) fn stay_awake(&self) -> bool {
         self.stay_awake
+    }
+
+    /// Follows whether a media player plays. While one does, a dark screen
+    /// does not suspend the system, unless the power button or the cover
+    /// turned it off; when playback ends, the full suspend timeout counts
+    /// from there.
+    pub(super) fn set_media_playing(&mut self, playing: bool, now: Instant) {
+        if std::mem::replace(&mut self.media_playing, playing)
+            && !playing
+            && !self.darkened_for_sleep
+        {
+            self.suspend_restarted_at = Some(now);
+        }
     }
 
     pub(super) fn note_activity(&mut self, now: Instant) -> Vec<IdlePowerRequest> {
@@ -1150,7 +1203,7 @@ impl IdlePolicy {
     /// screen went dark, or after it last started over if that came later.
     /// None while the screen is lit.
     fn suspend_deadline(&self) -> Option<Instant> {
-        if self.sleep_preparing {
+        if self.sleep_preparing || (self.media_playing && !self.darkened_for_sleep) {
             return None;
         }
         let timeout = self.configuration.suspend_timeout?;
@@ -1179,10 +1232,11 @@ impl IdlePolicy {
         })
     }
 
-    pub(super) fn note_external_power_request(&mut self, output: OutputId, _powered: bool) {
+    pub(super) fn note_external_power_request(&mut self, output: OutputId, powered: bool) {
         // Explicit clients own their choice. In particular, an output which
         // wlopm leaves off must not be revived by the next activity edge.
         self.blanked_outputs.remove(&output);
+        self.darkened_for_sleep &= !powered;
     }
 
     pub(super) fn note_power_failure(&mut self, output: OutputId, _now: Instant) {
@@ -1232,6 +1286,7 @@ impl IdlePolicy {
     /// button, the wake key or a touch on it light it.
     fn wake_blanked_outputs(&mut self) -> Vec<IdlePowerRequest> {
         self.manually_blanked = false;
+        self.darkened_for_sleep = false;
         self.screen_off_lock_at = None;
         let mut blanked = std::mem::take(&mut self.blanked_outputs);
         if let Some(phone) = self.phone_output()

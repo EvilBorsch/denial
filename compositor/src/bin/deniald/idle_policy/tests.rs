@@ -207,6 +207,15 @@ fn held_power_button_is_a_long_press_only_while_its_toggle_waits() {
 }
 
 #[test]
+fn media_playback_packet_is_one_known_byte() {
+    assert_eq!(decode_media_playback(&[0]), Some(false));
+    assert_eq!(decode_media_playback(&[1]), Some(true));
+    for packet in [&[][..], &[2], &[1, 0]] {
+        assert_eq!(decode_media_playback(packet), None);
+    }
+}
+
+#[test]
 fn display_power_packet_is_one_known_byte() {
     assert_eq!(decode_display_power(&[1]), Ok(DisplayPowerRequest::Off));
     assert_eq!(decode_display_power(&[2]), Ok(DisplayPowerRequest::On));
@@ -353,7 +362,7 @@ fn power_alone_toggles_on_release_with_chords_and_volume_stays_volume() {
 fn power_button_wakes_double_tap_and_external_blank_and_resets_idle() {
     let now = Instant::now();
     let mut policy = IdlePolicy::default();
-    policy.blank_now([(output(1), true)]);
+    policy.blank_now([(output(1), true)], now);
     assert_eq!(
         policy.toggle_now([(output(1), false)], now).power_requests,
         [IdlePowerRequest {
@@ -435,7 +444,7 @@ fn explicit_blank_uses_native_input_to_wake_without_an_idle_timeout() {
     let started = Instant::now();
     let mut policy = IdlePolicy::default();
     assert_eq!(
-        policy.blank_now([(output(1), true), (output(2), false)]),
+        policy.blank_now([(output(1), true), (output(2), false)], started),
         [IdlePowerRequest {
             output: output(1),
             powered: false,
@@ -865,7 +874,7 @@ fn hardware_wake_is_one_way_targets_one_output_and_resets_idle() {
     let now = Instant::now();
     let mut policy = IdlePolicy::default();
     policy.configure(configuration(None, Some(Duration::from_secs(1)), None), now);
-    policy.blank_now([(output(1), true), (output(2), true)]);
+    policy.blank_now([(output(1), true), (output(2), true)], now);
     policy.note_external_power_request(output(1), false);
     let request = policy.wake_output_now(output(1), now + Duration::from_secs(2));
     assert_eq!(
@@ -1787,7 +1796,7 @@ fn every_way_the_screen_goes_dark_starts_the_suspend_timeout() {
                     .screen_off_now([(output(1), true)], dark)
                     .power_requests
             }
-            "cover" => policy.blank_now([(output(1), true)]),
+            "cover" => policy.blank_now([(output(1), true)], dark),
             _ => Vec::new(),
         };
         assert!(requests.iter().all(|request| !request.powered), "{path}");
@@ -1805,6 +1814,130 @@ fn every_way_the_screen_goes_dark_starts_the_suspend_timeout() {
             "{path}"
         );
     }
+}
+
+/// Сон наступает ровно через 300 с после `dark`, не раньше.
+fn suspends_300_s_after(policy: &mut IdlePolicy, dark: Instant) -> bool {
+    policy.note_outputs_dark(true, dark);
+    !policy
+        .evaluate(dark + Duration::from_secs(299), false, [(output(1), false)])
+        .suspend
+        && policy
+            .evaluate(dark + Duration::from_secs(300), false, [(output(1), false)])
+            .suspend
+}
+
+#[test]
+fn playback_keeps_the_system_awake_under_a_dark_screen_until_it_ends() {
+    let now = Instant::now();
+    let ended = now + Duration::from_secs(3600);
+
+    // Видео в Zen, плитка «Погасить экран»: экран гаснет и блокируется, звук
+    // идёт, пока видео не кончится; сон — через полный срок после конца.
+    // Так же после таймера экрана.
+    for path in ["Screen off", "display timeout"] {
+        let mut policy = phone_policy(now);
+        policy.set_media_playing(true, now);
+        let dark = match path {
+            "Screen off" => {
+                assert!(policy.screen_off_now([(output(1), true)], now).lock);
+                now
+            }
+            _ => {
+                idle_screen_off(&mut policy, now + Duration::from_secs(30));
+                now + Duration::from_secs(30)
+            }
+        };
+        policy.note_outputs_dark(true, dark);
+        for elapsed in [300, 1800, 3599] {
+            assert!(
+                !policy
+                    .evaluate(
+                        now + Duration::from_secs(elapsed),
+                        false,
+                        [(output(1), false)]
+                    )
+                    .suspend,
+                "{path}"
+            );
+        }
+        policy.set_media_playing(false, ended);
+        assert!(suspends_300_s_after(&mut policy, ended), "{path}");
+    }
+
+    // Ничего не играет: плитка усыпляет через срок, как кнопка.
+    let mut policy = phone_policy(now);
+    policy.screen_off_now([(output(1), true)], now);
+    assert!(suspends_300_s_after(&mut policy, now));
+
+    // Кнопка питания усыпляет и под музыку, и конец музыки сон не отодвигает.
+    let mut policy = phone_policy(now);
+    policy.set_media_playing(true, now);
+    policy.toggle_now([(output(1), true)], now);
+    policy.note_outputs_dark(true, now);
+    policy.set_media_playing(false, now + Duration::from_secs(100));
+    assert!(suspends_300_s_after(&mut policy, now));
+
+    // Чехол, закрытый через час после плитки под музыку, усыпляет через
+    // полный срок от закрытия.
+    let mut policy = phone_policy(now);
+    policy.set_media_playing(true, now);
+    policy.screen_off_now([(output(1), true)], now);
+    policy.note_outputs_dark(true, now);
+    assert!(policy.blank_now([(output(1), false)], ended).is_empty());
+    assert!(suspends_300_s_after(&mut policy, ended));
+
+    // Кнопка под видео, сон, пробуждение без касания (будильник, зарядка):
+    // видео всё ещё играет, а планшет снова засыпает через срок.
+    let mut policy = phone_policy(now);
+    policy.set_media_playing(true, now);
+    policy.toggle_now([(output(1), true)], now);
+    assert!(suspends_300_s_after(&mut policy, now));
+    policy.note_sleep_preparing();
+    let resumed = now + Duration::from_secs(1000);
+    assert!(!policy.note_resume(true, resumed));
+    assert!(suspends_300_s_after(&mut policy, resumed));
+
+    // На зарядке система отказалась спать; кабель вынули — сон через срок,
+    // хотя видео играет.
+    let mut policy = phone_policy(now);
+    policy.set_line_power(true, now);
+    policy.set_media_playing(true, now);
+    policy.toggle_now([(output(1), true)], now);
+    assert!(suspends_300_s_after(&mut policy, now));
+    policy.note_sleep_preparing();
+    assert!(policy.note_resume(false, resumed));
+    let unplugged = now + Duration::from_secs(2000);
+    policy.set_line_power(false, unplugged);
+    assert!(suspends_300_s_after(&mut policy, unplugged));
+
+    // Чехол закрыли под «Не засыпать» (экран не гаснет), потом её выключили:
+    // таймер экрана гасит его, и сон идёт через срок, хотя видео играет.
+    let mut policy = phone_policy(now);
+    policy.set_stay_awake(true, now);
+    policy.set_media_playing(true, now);
+    assert!(policy.blank_now([], now).is_empty());
+    let released = now + Duration::from_secs(100);
+    policy.set_stay_awake(false, released);
+    idle_screen_off(&mut policy, released + Duration::from_secs(30));
+    assert!(suspends_300_s_after(&mut policy, released + Duration::from_secs(30)));
+
+    // После кнопки касание зажигает экран, а плитка снова гасит его без сна.
+    let mut policy = phone_policy(now);
+    policy.set_media_playing(true, now);
+    policy.toggle_now([(output(1), true)], now);
+    policy.note_outputs_dark(true, now);
+    let touched = now + Duration::from_secs(100);
+    policy.note_activity(touched);
+    policy.note_outputs_dark(false, touched);
+    policy.screen_off_now([(output(1), true)], touched);
+    policy.note_outputs_dark(true, touched);
+    assert!(
+        !policy
+            .evaluate(ended, false, [(output(1), false)])
+            .suspend
+    );
+    assert_eq!(policy.next_deadline(), None);
 }
 
 #[test]
