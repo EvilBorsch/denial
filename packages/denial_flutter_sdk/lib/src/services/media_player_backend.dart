@@ -46,6 +46,7 @@ class MediaPlayerService {
 
   StreamSubscription<DBusNameOwnerChangedEvent>? _ownerSubscription;
   StreamSubscription<DBusPropertiesChangedSignal>? _propertiesSubscription;
+  StreamSubscription<DBusPropertiesChangedSignal>? _statusSubscription;
   Timer? _refreshTimer;
   Timer? _signalTimer;
   Timer? _unavailableTimer;
@@ -69,6 +70,24 @@ class MediaPlayerService {
     _ownerSubscription = _client.nameOwnerChanged
         .where((event) => event.name.startsWith(_servicePrefix))
         .listen((_) => _scheduleRefresh(immediate: true));
+    // Статус любого плеера, а не только выбранного: плеер, появившийся на
+    // шине остановленным, или второй плеер начинают играть без смены имени,
+    // и без этого их заметил бы только опрос раз в минуту.
+    _statusSubscription =
+        DBusSignalStream(
+              _client,
+              interface: 'org.freedesktop.DBus.Properties',
+              name: 'PropertiesChanged',
+              path: DBusObjectPath(_objectPath),
+              signature: DBusSignature('sa{sv}as'),
+            )
+            .map(DBusPropertiesChangedSignal.new)
+            .where(
+              (signal) =>
+                  signal.propertiesInterface == _playerInterface &&
+                  signal.changedProperties.containsKey('PlaybackStatus'),
+            )
+            .listen((_) => _scheduleRefresh(), onError: (_) {});
     _refreshTimer = Timer.periodic(
       _recoveryInterval,
       (_) => _scheduleRefresh(immediate: true),
@@ -296,6 +315,7 @@ class MediaPlayerService {
     _signalTimer?.cancel();
     _unavailableTimer?.cancel();
     await _ownerSubscription?.cancel();
+    await _statusSubscription?.cancel();
     await _propertiesSubscription?.cancel();
     await _snapshots.close();
     await _client.close();

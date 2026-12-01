@@ -632,6 +632,11 @@ class DenialBridge {
   /// again.
   void requestDisplayOn() => _session.requestDisplayOn();
 
+  /// Tells deniald whether a media player plays: while one does, the
+  /// system does not suspend by itself under a dark screen.
+  void publishMediaPlaying(bool playing) =>
+      _session.publishMediaPlaying(playing);
+
   /// True when the panel is about to keep only the always-on picture lit:
   /// the lock screen fades everything else to black, then calls
   /// [ambientDisplayReady]. False when the panel lights up again.

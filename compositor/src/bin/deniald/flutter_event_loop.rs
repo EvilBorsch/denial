@@ -201,6 +201,7 @@ fn synchronize_periodic_power_configuration(
     }
     synchronize_idle_dpms_configuration(runtime, events);
     synchronize_requested_display_power(runtime, scanouts, events);
+    synchronize_media_playback(runtime, events);
     Ok(())
 }
 

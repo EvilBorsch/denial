@@ -282,7 +282,7 @@ const DEFAULT_QT_QPA_PLATFORMTHEME: &str = "xdgdesktopportal";
 #[cfg(feature = "flutter")]
 use dpms::{
     apply_output_power_requests, collect_output_power_requests, synchronize_idle_dpms,
-    synchronize_idle_dpms_configuration, synchronize_power_button,
+    synchronize_idle_dpms_configuration, synchronize_media_playback, synchronize_power_button,
     synchronize_requested_display_power,
 };
 #[cfg(feature = "flutter")]
