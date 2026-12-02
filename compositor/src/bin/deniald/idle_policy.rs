@@ -33,7 +33,9 @@
 //! Система проснулась сама (будильник Android, таймер), экран остался тёмным
 //! и ввода не было: никто пробуждения не видел, и сон снова наступает через
 //! короткую паузу от выхода из сна, а не через полный срок. Ввод, зажжённый
-//! экран и всё, что начинает срок заново, возвращают полный срок.
+//! экран и всё, что начинает срок заново, возвращают полный срок. Экран,
+//! горевший до сна, после настоящего сна сам не зажигается
+//! ([`IdlePolicy::restore_after_resume`]).
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -970,6 +972,40 @@ impl IdlePolicy {
             self.suspend_rearmed = false;
         }
         self.suspend_refused
+    }
+
+    /// Экраны, которые горели до подготовки ко сну, и горят ли они сейчас
+    /// (кнопка питания могла зажечь их раньше, чем logind сообщил о выходе из
+    /// сна). После настоящего сна тёмные из них остаются тёмными: проснуться
+    /// мог и будильник, а экран зажигает пользователь — кнопкой, вводом,
+    /// чехлом, как после кнопки питания. Если сна не было (система отказала)
+    /// или включено «Не засыпать», они зажигаются, как раньше. Возвращает,
+    /// что зажечь.
+    pub(super) fn restore_after_resume(
+        &mut self,
+        slept: bool,
+        outputs: impl IntoIterator<Item = (OutputId, bool)>,
+    ) -> Vec<IdlePowerRequest> {
+        let dark = outputs
+            .into_iter()
+            .filter_map(|(output, powered)| (!powered).then_some(output));
+        if !slept || self.stay_awake {
+            return dark
+                .map(|output| IdlePowerRequest {
+                    output,
+                    powered: true,
+                })
+                .collect();
+        }
+        let blanked = self.blanked_outputs.len();
+        self.blanked_outputs.extend(dark);
+        if self.blanked_outputs.len() > blanked {
+            // Экран погасили «на сон»: ни запрет простоя, ни играющий плеер
+            // его не зажигают и сон не держат.
+            self.manually_blanked = true;
+            self.darkened_for_sleep = true;
+        }
+        Vec::new()
     }
 
     /// Follows whether the system runs on line power. Its end lets a suspend
