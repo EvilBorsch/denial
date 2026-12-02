@@ -1887,8 +1887,8 @@ fn playback_keeps_the_system_awake_under_a_dark_screen_until_it_ends() {
     assert!(policy.blank_now([(output(1), false)], ended).is_empty());
     assert!(suspends_300_s_after(&mut policy, ended));
 
-    // Кнопка под видео, сон, пробуждение без касания (будильник, зарядка):
-    // видео всё ещё играет, а планшет снова засыпает через срок.
+    // Кнопка под видео, сон, пробуждение без касания (будильник): видео всё
+    // ещё играет, а планшет снова засыпает, через паузу после пробуждения.
     let mut policy = phone_policy(now);
     policy.set_media_playing(true, now);
     policy.toggle_now([(output(1), true)], now);
@@ -1896,7 +1896,11 @@ fn playback_keeps_the_system_awake_under_a_dark_screen_until_it_ends() {
     policy.note_sleep_preparing();
     let resumed = now + Duration::from_secs(1000);
     assert!(!policy.note_resume(true, resumed));
-    assert!(suspends_300_s_after(&mut policy, resumed));
+    assert!(dark_suspends_after(
+        &mut policy,
+        resumed,
+        UNATTENDED_WAKE_SUSPEND
+    ));
 
     // На зарядке система отказалась спать; кабель вынули — сон через срок,
     // хотя видео играет.
@@ -1920,7 +1924,10 @@ fn playback_keeps_the_system_awake_under_a_dark_screen_until_it_ends() {
     let released = now + Duration::from_secs(100);
     policy.set_stay_awake(false, released);
     idle_screen_off(&mut policy, released + Duration::from_secs(30));
-    assert!(suspends_300_s_after(&mut policy, released + Duration::from_secs(30)));
+    assert!(suspends_300_s_after(
+        &mut policy,
+        released + Duration::from_secs(30)
+    ));
 
     // После кнопки касание зажигает экран, а плитка снова гасит его без сна.
     let mut policy = phone_policy(now);
@@ -1932,11 +1939,7 @@ fn playback_keeps_the_system_awake_under_a_dark_screen_until_it_ends() {
     policy.note_outputs_dark(false, touched);
     policy.screen_off_now([(output(1), true)], touched);
     policy.note_outputs_dark(true, touched);
-    assert!(
-        !policy
-            .evaluate(ended, false, [(output(1), false)])
-            .suspend
-    );
+    assert!(!policy.evaluate(ended, false, [(output(1), false)]).suspend);
     assert_eq!(policy.next_deadline(), None);
 }
 
@@ -2127,4 +2130,422 @@ fn a_visible_idle_inhibitor_holds_the_suspend_off_and_its_end_starts_it_again() 
             )
             .suspend
     );
+}
+
+/// Как у владельца: экран гаснет через 30 с, сон — через 30 с после этого.
+fn owner_policy(now: Instant) -> IdlePolicy {
+    let mut policy = IdlePolicy::default();
+    policy.configure(
+        IdlePolicyConfiguration {
+            lock_after_screen_off: Some(Duration::ZERO),
+            ..configuration(
+                None,
+                Some(Duration::from_secs(30)),
+                Some(Duration::from_secs(30)),
+            )
+        },
+        now,
+    );
+    policy
+}
+
+/// Кнопка питания гасит экран в `now`, через срок система засыпает. Возвращает
+/// момент, когда ядро начало сон: `Instant` во сне стоит, так что выход из сна
+/// приходится на него же.
+fn power_button_sleep(policy: &mut IdlePolicy, now: Instant) -> Instant {
+    policy.toggle_now([(output(1), true)], now);
+    policy.note_outputs_dark(true, now);
+    let asleep = now + Duration::from_secs(30);
+    assert!(policy.evaluate(asleep, false, [(output(1), false)]).suspend);
+    policy.note_sleep_preparing();
+    asleep
+}
+
+/// Под тёмным экраном система просит сон ровно через `after` от `from`.
+fn dark_suspends_after(policy: &mut IdlePolicy, from: Instant, after: Duration) -> bool {
+    let dark = [(output(1), false)];
+    !policy
+        .evaluate(from + after - Duration::from_millis(1), false, dark)
+        .suspend
+        && policy.evaluate(from + after, false, dark).suspend
+}
+
+/// Зажжённый экран снова гаснет через 30 с после `lit`, а сон — через полные
+/// 30 с после этого.
+fn lit_then_full_interval(policy: &mut IdlePolicy, lit: Instant) -> bool {
+    policy.note_outputs_dark(false, lit);
+    let screen_on = [(output(1), true)];
+    let early = policy.evaluate(lit + UNATTENDED_WAKE_SUSPEND, false, screen_on);
+    if early.suspend || !early.power_requests.is_empty() {
+        return false;
+    }
+    let off = lit + Duration::from_secs(30);
+    let dpms = policy.evaluate(off, false, screen_on);
+    policy.note_outputs_dark(true, off);
+    dpms.power_requests
+        == [IdlePowerRequest {
+            output: output(1),
+            powered: false,
+        }]
+        && dark_suspends_after(policy, off, Duration::from_secs(30))
+}
+
+#[test]
+fn a_wake_nobody_saw_sleeps_again_after_a_short_pause() {
+    let now = Instant::now();
+    let mut policy = owner_policy(now);
+    // Будильник Android будит планшет каждый час: экран тёмный, никто его не
+    // трогал. Сон — через короткую паузу от выхода из сна, а не через 30 с.
+    let resumed = power_button_sleep(&mut policy, now);
+    assert!(!policy.note_resume(true, resumed));
+    assert_eq!(
+        policy.next_deadline(),
+        Some(resumed + UNATTENDED_WAKE_SUSPEND)
+    );
+    assert!(dark_suspends_after(
+        &mut policy,
+        resumed,
+        UNATTENDED_WAKE_SUSPEND
+    ));
+
+    // И при каждом следующем таком пробуждении.
+    policy.note_sleep_preparing();
+    let again = resumed + UNATTENDED_WAKE_SUSPEND;
+    assert!(!policy.note_resume(true, again));
+    assert!(dark_suspends_after(
+        &mut policy,
+        again,
+        UNATTENDED_WAKE_SUSPEND
+    ));
+
+    // Срок сна короче паузы: засыпает по сроку.
+    let mut policy = IdlePolicy::default();
+    policy.configure(configuration(None, None, Some(Duration::from_secs(5))), now);
+    policy.note_outputs_dark(true, now);
+    assert!(
+        policy
+            .evaluate(now + Duration::from_secs(5), false, [(output(1), false)])
+            .suspend
+    );
+    policy.note_sleep_preparing();
+    let resumed = now + Duration::from_secs(5);
+    policy.note_resume(true, resumed);
+    assert!(dark_suspends_after(
+        &mut policy,
+        resumed,
+        Duration::from_secs(5)
+    ));
+
+    // Сна не было (на батарее его прервало что-то короткое): полный срок, как
+    // раньше, а не пауза.
+    let mut policy = owner_policy(now);
+    let resumed = power_button_sleep(&mut policy, now);
+    assert!(!policy.note_resume(false, resumed));
+    assert!(dark_suspends_after(
+        &mut policy,
+        resumed,
+        Duration::from_secs(30)
+    ));
+}
+
+#[test]
+fn a_wake_by_the_user_keeps_the_full_interval() {
+    let now = Instant::now();
+    let lit = [IdlePowerRequest {
+        output: output(1),
+        powered: true,
+    }];
+
+    // Кнопка питания будит планшет и зажигает экран.
+    let mut policy = owner_policy(now);
+    let resumed = power_button_sleep(&mut policy, now);
+    policy.note_resume(true, resumed);
+    let pressed = resumed + Duration::from_millis(200);
+    assert_eq!(
+        policy
+            .toggle_now([(output(1), false)], pressed)
+            .power_requests,
+        lit
+    );
+    assert!(lit_then_full_interval(&mut policy, pressed));
+
+    // Нажатие пришло раньше, чем logind сообщил о выходе из сна.
+    let mut policy = owner_policy(now);
+    let resumed = power_button_sleep(&mut policy, now);
+    assert_eq!(
+        policy
+            .toggle_now([(output(1), false)], resumed)
+            .power_requests,
+        lit
+    );
+    policy.note_resume(true, resumed);
+    assert!(lit_then_full_interval(&mut policy, resumed));
+
+    // Касание, клавиша или открытый чехол во время паузы: всё это ввод.
+    let mut policy = owner_policy(now);
+    let resumed = power_button_sleep(&mut policy, now);
+    policy.note_resume(true, resumed);
+    let touched = resumed + Duration::from_secs(10);
+    assert_eq!(policy.note_activity(touched), lit);
+    assert!(lit_then_full_interval(&mut policy, touched));
+
+    // Система уснула с зажжённым экраном (плитка «Сон») и после сна вернула
+    // его: полный срок.
+    let mut policy = owner_policy(now);
+    policy.note_sleep_preparing();
+    let resumed = now + Duration::from_secs(1);
+    policy.note_resume(true, resumed);
+    assert!(lit_then_full_interval(&mut policy, resumed));
+
+    // Ввод, после которого экран остался тёмным (его погасил клиент вроде
+    // wlopm): сон через полный срок от ввода.
+    let mut policy = owner_policy(now);
+    policy.note_external_power_request(output(1), false);
+    policy.note_outputs_dark(true, now);
+    assert!(
+        policy
+            .evaluate(now + Duration::from_secs(30), false, [(output(1), false)])
+            .suspend
+    );
+    policy.note_sleep_preparing();
+    let resumed = now + Duration::from_secs(30);
+    policy.note_resume(true, resumed);
+    let typed = resumed + Duration::from_secs(2);
+    assert!(policy.note_activity(typed).is_empty());
+    assert!(dark_suspends_after(
+        &mut policy,
+        typed,
+        Duration::from_secs(30)
+    ));
+}
+
+#[test]
+fn stay_awake_holds_off_the_sleep_after_a_wake_nobody_saw() {
+    let now = Instant::now();
+    let mut policy = owner_policy(now);
+    policy.set_stay_awake(true, now);
+    // «Погасить экран» под «Не засыпать», система уснула по явной просьбе.
+    policy.screen_off_now([(output(1), true)], now);
+    policy.note_outputs_dark(true, now);
+    policy.note_sleep_preparing();
+    let resumed = now + Duration::from_secs(60);
+    policy.note_resume(true, resumed);
+    assert_eq!(policy.next_deadline(), None);
+    for after in [UNATTENDED_WAKE_SUSPEND, Duration::from_secs(3600)] {
+        assert!(
+            !policy
+                .evaluate(resumed + after, false, [(output(1), false)])
+                .suspend
+        );
+    }
+
+    // «Не засыпать» выключили: полный срок от этого, экран остался тёмным.
+    let released = resumed + Duration::from_secs(4000);
+    assert!(policy.set_stay_awake(false, released).is_empty());
+    assert!(dark_suspends_after(
+        &mut policy,
+        released,
+        Duration::from_secs(30)
+    ));
+}
+
+#[test]
+fn a_wake_nobody_saw_under_playback() {
+    let now = Instant::now();
+    let dark = [(output(1), false)];
+
+    // Видео под плиткой «Погасить экран», система уснула по явной просьбе и
+    // проснулась сама: пока видео играет, сна нет, после конца — полный срок.
+    let mut policy = owner_policy(now);
+    policy.set_media_playing(true, now);
+    policy.screen_off_now([(output(1), true)], now);
+    policy.note_outputs_dark(true, now);
+    policy.note_sleep_preparing();
+    let resumed = now + Duration::from_secs(10);
+    policy.note_resume(true, resumed);
+    for after in [UNATTENDED_WAKE_SUSPEND, Duration::from_secs(600)] {
+        assert!(!policy.evaluate(resumed + after, false, dark).suspend);
+    }
+    let ended = resumed + Duration::from_secs(600);
+    policy.set_media_playing(false, ended);
+    assert!(dark_suspends_after(
+        &mut policy,
+        ended,
+        Duration::from_secs(30)
+    ));
+
+    // Кнопка питания под музыку усыпляет, и после пробуждения без касания
+    // сон снова через паузу.
+    let mut policy = owner_policy(now);
+    policy.set_media_playing(true, now);
+    let resumed = power_button_sleep(&mut policy, now);
+    policy.note_resume(true, resumed);
+    assert!(dark_suspends_after(
+        &mut policy,
+        resumed,
+        UNATTENDED_WAKE_SUSPEND
+    ));
+
+    // Музыка под плиткой кончилась во время паузы: полный срок от конца.
+    let mut policy = owner_policy(now);
+    policy.set_media_playing(true, now);
+    policy.screen_off_now([(output(1), true)], now);
+    policy.note_outputs_dark(true, now);
+    policy.note_sleep_preparing();
+    policy.note_resume(true, resumed);
+    let ended = resumed + Duration::from_secs(5);
+    policy.set_media_playing(false, ended);
+    assert!(dark_suspends_after(
+        &mut policy,
+        ended,
+        Duration::from_secs(30)
+    ));
+}
+
+#[test]
+fn after_a_wake_nobody_saw_a_refused_suspend_on_the_charger_is_not_repeated() {
+    let now = Instant::now();
+    let dark = [(output(1), false)];
+    let mut policy = owner_policy(now);
+    policy.set_line_power(true, now);
+    let resumed = power_button_sleep(&mut policy, now);
+    policy.note_resume(true, resumed);
+    assert!(dark_suspends_after(
+        &mut policy,
+        resumed,
+        UNATTENDED_WAKE_SUSPEND
+    ));
+    // Ядро на зарядке отказало: больше не просим, ни через паузу, ни через час.
+    policy.note_sleep_preparing();
+    let refused = resumed + UNATTENDED_WAKE_SUSPEND;
+    assert!(policy.note_resume(false, refused));
+    for after in [UNATTENDED_WAKE_SUSPEND, Duration::from_secs(3600)] {
+        assert!(!policy.evaluate(refused + after, false, dark).suspend);
+    }
+    assert_eq!(policy.next_deadline(), None);
+}
+
+#[test]
+fn a_sleep_inhibitor_during_the_pause_gives_a_full_interval_when_it_ends() {
+    let now = Instant::now();
+    let dark = [(output(1), false)];
+    let mut policy = owner_policy(now);
+    let resumed = power_button_sleep(&mut policy, now);
+    policy.note_resume(true, resumed);
+    policy.set_sleep_inhibited(true, resumed + Duration::from_secs(2));
+    let held = policy.evaluate(resumed + UNATTENDED_WAKE_SUSPEND, false, dark);
+    assert!(!held.suspend);
+    assert!(held.suspend_withheld);
+    let ended = resumed + Duration::from_secs(100);
+    policy.set_sleep_inhibited(false, ended);
+    assert!(dark_suspends_after(
+        &mut policy,
+        ended,
+        Duration::from_secs(30)
+    ));
+}
+
+/// Экран, который горел перед сном, после сна ещё тёмный.
+const LIT_BEFORE_SLEEP: [(OutputId, bool); 1] = [(OutputId(1), false)];
+
+/// Кнопка питания «Сон» на зажжённом экране: система засыпает сразу, экран
+/// гасит подготовка ко сну. Возвращает момент выхода из сна.
+fn power_button_suspend(policy: &mut IdlePolicy, now: Instant) -> Instant {
+    policy.note_sleep_preparing();
+    policy.note_outputs_dark(true, now);
+    now
+}
+
+#[test]
+fn a_wake_nobody_saw_after_the_power_button_suspend_leaves_the_screen_dark() {
+    let now = Instant::now();
+    let lit = [IdlePowerRequest {
+        output: output(1),
+        powered: true,
+    }];
+
+    // Будильник после сна по кнопке: экран не зажигается, сон через паузу.
+    let mut policy = owner_policy(now);
+    let resumed = power_button_suspend(&mut policy, now);
+    assert!(!policy.note_resume(true, resumed));
+    assert!(
+        policy
+            .restore_after_resume(true, LIT_BEFORE_SLEEP)
+            .is_empty()
+    );
+    assert!(dark_suspends_after(
+        &mut policy,
+        resumed,
+        UNATTENDED_WAKE_SUSPEND
+    ));
+
+    // Видимый запрет простоя (видео в окне) экран после такого сна не
+    // зажигает.
+    let mut policy = owner_policy(now);
+    let resumed = power_button_suspend(&mut policy, now);
+    policy.note_resume(true, resumed);
+    policy.restore_after_resume(true, LIT_BEFORE_SLEEP);
+    assert!(
+        policy
+            .evaluate(resumed + Duration::from_secs(1), true, [(output(1), false)])
+            .power_requests
+            .is_empty()
+    );
+
+    // Пользователь будит планшет: кнопка питания, касание или клавиша,
+    // открытый чехол — экран зажигается, срок полный.
+    for path in ["power button", "input"] {
+        let mut policy = owner_policy(now);
+        let resumed = power_button_suspend(&mut policy, now);
+        policy.note_resume(true, resumed);
+        policy.restore_after_resume(true, LIT_BEFORE_SLEEP);
+        let woke = resumed + Duration::from_secs(1);
+        let requests = match path {
+            "power button" => policy.toggle_now([(output(1), false)], woke).power_requests,
+            _ => policy.note_activity(woke),
+        };
+        assert_eq!(requests, lit, "{path}");
+        assert!(lit_then_full_interval(&mut policy, woke), "{path}");
+    }
+
+    // Нажатие пришло раньше, чем logind сообщил о выходе из сна: экран уже
+    // горит, его не трогают, и он гаснет по таймеру как обычно.
+    let mut policy = owner_policy(now);
+    let resumed = power_button_suspend(&mut policy, now);
+    assert_eq!(
+        policy
+            .toggle_now([(output(1), false)], resumed)
+            .power_requests,
+        lit
+    );
+    policy.note_resume(true, resumed);
+    assert!(
+        policy
+            .restore_after_resume(true, [(output(1), true)])
+            .is_empty()
+    );
+    assert!(lit_then_full_interval(&mut policy, resumed));
+}
+
+#[test]
+fn a_refused_sleep_or_stay_awake_brings_the_screen_back_as_before() {
+    let now = Instant::now();
+    let lit = [IdlePowerRequest {
+        output: output(1),
+        powered: true,
+    }];
+
+    // На зарядке ядро отказало: сна не было, экран возвращается, как раньше.
+    let mut policy = owner_policy(now);
+    policy.set_line_power(true, now);
+    let resumed = power_button_suspend(&mut policy, now);
+    assert!(policy.note_resume(false, resumed));
+    assert_eq!(policy.restore_after_resume(false, LIT_BEFORE_SLEEP), lit);
+
+    // «Не засыпать»: экран после сна (по явной просьбе) снова горит.
+    let mut policy = owner_policy(now);
+    policy.set_stay_awake(true, now);
+    let resumed = power_button_suspend(&mut policy, now);
+    policy.note_resume(true, resumed);
+    assert_eq!(policy.restore_after_resume(true, LIT_BEFORE_SLEEP), lit);
 }
