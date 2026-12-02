@@ -125,6 +125,9 @@ class MobileShellBridge extends DenialBridge {
   final _shellActions = StreamController<DenialShellActionEvent>.broadcast(
     sync: true,
   );
+  final _windowEvents = StreamController<DenialWindowEvent>.broadcast(
+    sync: true,
+  );
 
   List<DenialWindow> windows = const [];
   int _sequence = 0;
@@ -140,6 +143,17 @@ class MobileShellBridge extends DenialBridge {
 
   /// The compositor activates [window], as on a touch.
   void activate(DenialWindow window) => _activations.add(window.windowId);
+
+  /// deniald minimized [window] itself: Alt+M, or the app asked to be.
+  void minimizeNatively(DenialWindow window) => _windowEvents.add(
+    DenialWindowActionEvent(
+      windowId: window.windowId,
+      action: DenialWindowAction.minimize,
+    ),
+  );
+
+  @override
+  Stream<DenialWindowEvent> get windowEvents => _windowEvents.stream;
 
   @override
   Stream<DenialWindowSnapshot> get windowSnapshots => _snapshots.stream;
@@ -244,6 +258,7 @@ class MobileShellBridge extends DenialBridge {
   void dispose() {
     unawaited(_snapshots.close());
     unawaited(_shellActions.close());
+    unawaited(_windowEvents.close());
     unawaited(_activations.close());
     unawaited(_editors.close());
     unawaited(_devices.close());
