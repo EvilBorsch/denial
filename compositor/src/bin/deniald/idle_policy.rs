@@ -29,6 +29,11 @@
 //! kernel can keep it awake while a charger charges it. A suspend that did
 //! not sleep there is not asked for again until input or the end of line
 //! power ([`IdlePolicy::note_resume`]).
+//!
+//! Система проснулась сама (будильник Android, таймер), экран остался тёмным
+//! и ввода не было: никто пробуждения не видел, и сон снова наступает через
+//! короткую паузу от выхода из сна, а не через полный срок. Ввод, зажжённый
+//! экран и всё, что начинает срок заново, возвращают полный срок.
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -65,6 +70,11 @@ pub(super) const DISPLAY_POWER_MENU: u8 = 3;
 const LONG_PRESS: Duration = Duration::from_millis(500);
 const MAX_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const LOCK_AFTER_DPMS_DELAY: Duration = Duration::from_secs(5);
+/// Сколько система бодрствует после пробуждения, которого никто не видел
+/// (будильник, таймер), прежде чем снова попросить сон. Wi‑Fi после выхода из
+/// сна подключается примерно через 8 с, ещё несколько секунд — сети и
+/// пуш-клиентам, чтобы доставить ожидающие сообщения.
+const UNATTENDED_WAKE_SUSPEND: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct IdlePowerRequest {
@@ -632,6 +642,9 @@ pub(super) struct IdlePolicy {
     /// When the dark screen locks, while `lock_after_screen_off` counts.
     screen_off_lock_at: Option<Instant>,
     phone: Option<PhoneScreen>,
+    /// Пробуждение, которого никто не видел: после настоящего сна экран так и
+    /// не зажёгся и ввода не было. Сон — через [`UNATTENDED_WAKE_SUSPEND`].
+    unattended_wake: bool,
 }
 
 impl Default for IdlePolicy {
@@ -661,6 +674,7 @@ impl Default for IdlePolicy {
             darkened_for_sleep: false,
             screen_off_lock_at: None,
             phone: None,
+            unattended_wake: false,
         }
     }
 }
@@ -948,6 +962,8 @@ impl IdlePolicy {
     pub(super) fn note_resume(&mut self, slept: bool, now: Instant) -> bool {
         self.sleep_preparing = false;
         self.reset_idle_interval(now);
+        // Пока экран тёмный и ввода нет, пробуждение считается невиденным.
+        self.unattended_wake = slept;
         if !slept && self.line_power {
             // A wait that goes on has not ended.
             self.suspend_refused = true;
@@ -1208,10 +1224,12 @@ impl IdlePolicy {
         }
         let timeout = self.configuration.suspend_timeout?;
         let dark = self.dark_since?;
-        let start = self
-            .suspend_restarted_at
-            .map_or(dark, |restarted| restarted.max(dark));
-        Some(start + timeout)
+        match self.suspend_restarted_at {
+            Some(restarted) => Some(restarted.max(dark) + timeout),
+            // Тёмный экран с выхода из сна: пауза считается от него.
+            None if self.unattended_wake => Some(dark + timeout.min(UNATTENDED_WAKE_SUSPEND)),
+            None => Some(dark + timeout),
+        }
     }
 
     /// Follows whether every output is off, as the compositor commits them:
@@ -1221,6 +1239,7 @@ impl IdlePolicy {
     pub(super) fn note_outputs_dark(&mut self, dark: bool, now: Instant) {
         if !dark {
             self.dark_since = None;
+            self.unattended_wake = false;
         } else if self.dark_since.is_none() {
             self.dark_since = Some(now);
         }
@@ -1253,6 +1272,7 @@ impl IdlePolicy {
         self.suspend_restarted_at = None;
         self.suspend_withheld = false;
         self.suspend_rearmed |= std::mem::take(&mut self.suspend_refused);
+        self.unattended_wake = false;
         // Input, a resume or a new policy starts the suspend timeout again
         // on a screen that stays dark; one that lights up stops it.
         if self.dark_since.is_some() {
