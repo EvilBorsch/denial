@@ -119,7 +119,25 @@ pub(super) fn synchronize_sleep_transition(scanouts: &[Scanout], events: &mut Ru
                     "the system did not sleep on line power: automatic suspend waits for input or the end of line power"
                 );
             }
-            let mut requests = events.sleep_transition.resume();
+            let restore = events
+                .sleep_transition
+                .resume()
+                .into_iter()
+                .map(|request| {
+                    let powered = scanouts
+                        .iter()
+                        .find(|scanout| scanout.output.id == request.output)
+                        .is_some_and(|scanout| {
+                            events
+                                .output_power_requests
+                                .get(&request.output)
+                                .copied()
+                                .unwrap_or(scanout.powered)
+                        });
+                    (request.output, powered)
+                })
+                .collect::<Vec<_>>();
+            let mut requests = events.idle_policy.restore_after_resume(slept, restore);
             if events.lid.closed() && !events.idle_policy.stay_awake() {
                 requests.retain(|request| {
                     !scanouts.iter().any(|scanout| {
