@@ -212,6 +212,13 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
         closeFrontApp();
       }
     });
+    _windowEventSubscription = _bridge.windowEvents.listen((event) {
+      if (isBuildGenerationActive(generation) &&
+          event is DenialWindowActionEvent &&
+          event.action == DenialWindowAction.minimize) {
+        _followNativeMinimize(event.windowId);
+      }
+    });
     ref.onDispose(() {
       _deck.presenting.removeListener(_deckPresentingChanged);
       _automaticSoftwareKeyboardCloseTimer?.cancel();
@@ -227,6 +234,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       _textInputStateSubscription = null;
       unawaited(_shellActionSubscription?.cancel());
       _shellActionSubscription = null;
+      unawaited(_windowEventSubscription?.cancel());
+      _windowEventSubscription = null;
     });
     final initial = ReferenceShellState.initial(platform);
     final (phone, desk) = _splitByScreen(
@@ -388,11 +397,14 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   Timer? _automaticSoftwareKeyboardCloseTimer;
   StreamSubscription<DenialTextInputState>? _textInputStateSubscription;
   StreamSubscription<DenialShellActionEvent>? _shellActionSubscription;
+  StreamSubscription<DenialWindowEvent>? _windowEventSubscription;
 
   void _resetBuildFields() {
     _lastTextInput = null;
     unawaited(_shellActionSubscription?.cancel());
     _shellActionSubscription = null;
+    unawaited(_windowEventSubscription?.cancel());
+    _windowEventSubscription = null;
     _edgePanelDismissalSerial = null;
     _lockScreenOwnsKeyboard = false;
     _automaticSoftwareKeyboardCloseTimer?.cancel();
@@ -1151,6 +1163,22 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _releaseAppSwitchOrder();
     _activateWindowInShell(window);
     _platform.focusWindow(window);
+  }
+
+  /// deniald свернул окно сам — по Alt+M или по просьбе приложения. На
+  /// планшете приложение впереди при этом уходит домой, как от жеста: иначе
+  /// планшет показывает застывший кадр приложения, которое deniald
+  /// приостановил, и показ его снова не восстанавливает. Окна, которые
+  /// оболочка свернула сама (приложение оставили ради другого, оно вышло из
+  /// Split View), уже не впереди.
+  void _followNativeMinimize(int windowId) {
+    if (ref.read(referenceShellPresentationProvider) !=
+        ReferenceShellProfile.mobile) {
+      return;
+    }
+    final window = state.platform.windowByWindowId(windowId);
+    if (window == null || window.objectId != state.foregroundObjectId) return;
+    goHome();
   }
 
   /// Mirrors the compositor dropping keyboard focus after this window is
