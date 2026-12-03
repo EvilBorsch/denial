@@ -102,6 +102,11 @@ if [[ -n "$SETTINGS" ]]; then
         || die 'the release package has no /usr/lib/denial-apps/settings'
     install -m755 -- "$SETTINGS" "$stage/denial/usr/lib/denial-apps/settings"
     replaced+=("$SETTINGS")
+    polkit="$(dirname -- "$SETTINGS")/polkit"
+    if [[ -f "$polkit" && -f "$stage/denial/usr/lib/denial-apps/polkit" ]]; then
+        install -m755 -- "$polkit" "$stage/denial/usr/lib/denial-apps/polkit"
+        replaced+=("$polkit")
+    fi
 fi
 if ((${#replaced[@]})); then
     # The newest glibc symbol version they need: built against another root

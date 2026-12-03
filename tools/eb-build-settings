@@ -79,13 +79,14 @@ case "$MODE" in
         release="$WORK/target/aarch64-unknown-linux-gnu/release"
         mkdir -p "$OUT"
         install -m755 "$release/settings" "$OUT/settings"
-        install -m755 "$release/wifi-country" "$OUT/wifi-country"
+        install -m755 "$release/polkit" "$OUT/polkit"
+        install -m755 "$release/denial-plugins" "$OUT/denial-plugins"
         {
             printf 'denial-apps: %s\n' "$(commit "$SOURCES/denial-apps")"
             printf 'gpui-touch: %s\n' "$(commit "$SOURCES/gpui-touch")"
             printf 'rustc: %s\n' "$(RUSTUP_TOOLCHAIN="$TOOLCHAIN" rustc --version)"
             printf 'sysroot: %s\n' "$SYSROOT"
-            for binary in settings wifi-country; do
+            for binary in settings polkit denial-plugins; do
                 printf '\n%s\n' "$binary"
                 printf '  sha256: %s\n' "$(sha256sum "$OUT/$binary" | cut -d' ' -f1)"
                 printf '  NEEDED:'
