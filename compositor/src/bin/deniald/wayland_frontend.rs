@@ -238,8 +238,6 @@ mod screens;
 mod split_view;
 #[cfg(feature = "flutter")]
 pub(crate) use dividers::{DividerHandle, DividerHit, DividerPress, TouchDivider, TouchDividers};
-// The layouts' own tests check the edge matching against real arrangements.
-#[cfg(all(test, feature = "flutter"))]
 #[path = "wayland_frontend/startup.rs"]
 mod startup;
 pub(crate) use startup::FrontendConfig;
