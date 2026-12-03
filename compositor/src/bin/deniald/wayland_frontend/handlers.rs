@@ -194,6 +194,7 @@ impl WaylandClientBudget {
             peer_pid: None,
             peer_uid: None,
             chromium_browser: false,
+            own_dialog: false,
         })
     }
 }
@@ -272,6 +273,8 @@ pub(super) struct DenialClientState {
     pub(super) peer_uid: Option<u32>,
     /// A Chromium-based browser: see `app_specific`.
     pub(super) chromium_browser: bool,
+    /// One of Denial's own dialogs: see `own_dialogs`.
+    pub(super) own_dialog: bool,
     compositor_state: CompositorClientState,
     /// `f64` bits of the scale this client draws apps at; see `app_scale`.
     apps_scale: AtomicU64,
@@ -291,6 +294,7 @@ impl Default for DenialClientState {
             peer_pid: None,
             peer_uid: None,
             chromium_browser: false,
+            own_dialog: false,
         }
     }
 }
@@ -577,6 +581,51 @@ fn install_frame_deadline_blocker(
     })
 }
 
+/// Counts a frame toward its window's CPU floor once the frame is ready: when
+/// its acquire fence signals. A game commits each frame while its GPU work
+/// still runs, and a surface on a plane is shown only once that fence
+/// signals, so the commit's own time would hide every late frame. False when
+/// there is no fence to watch; the frame is ready at commit then.
+#[cfg(feature = "flutter")]
+fn count_game_frame_when_ready(
+    loop_handle: &LoopHandle<'static, RuntimeState>,
+    surface: &WlSurface,
+    acquire_point: Option<&smithay::wayland::drm_syncobj::DrmSyncPoint>,
+    dmabuf: Option<&Dmabuf>,
+) -> bool {
+    let counted = surface.clone();
+    let count = move |state: &mut RuntimeState| {
+        if counted.is_alive() {
+            state.frontend_mut().count_game_frame(&counted);
+        }
+    };
+    let watched = if let Some(point) = acquire_point {
+        point.generate_blocker().ok().and_then(|(_, source)| {
+            loop_handle
+                .insert_source(source, move |_, _, state| {
+                    count(state);
+                    Ok(())
+                })
+                .ok()
+        })
+    } else if let Some(dmabuf) = dmabuf {
+        dmabuf
+            .generate_blocker(Interest::READ)
+            .ok()
+            .and_then(|(_, source)| {
+                loop_handle
+                    .insert_source(source, move |_, _, state| {
+                        count(state);
+                        Ok(())
+                    })
+                    .ok()
+            })
+    } else {
+        None
+    };
+    watched.is_some()
+}
+
 fn install_surface_readiness_hook(surface: &WlSurface) {
     add_pre_commit_hook::<RuntimeState, _>(surface, |state, _display, surface| {
         // LoopHandle is deliberately fetched at invocation time: Smithay's
@@ -622,9 +671,24 @@ fn install_surface_readiness_hook(surface: &WlSurface) {
             (acquire_point, dmabuf, has_new_buffer)
         });
         #[cfg(feature = "flutter")]
-        let frame_target = state
-            .frontend_mut()
-            .accept_frame_timeline_commit(surface, has_new_buffer);
+        if has_new_buffer
+            && state.frontend().counts_game_frames(surface)
+            && !count_game_frame_when_ready(
+                &loop_handle,
+                surface,
+                acquire_point.as_ref(),
+                dmabuf.as_ref(),
+            )
+        {
+            state.frontend_mut().count_game_frame(surface);
+        }
+        #[cfg(feature = "flutter")]
+        let on_plane = dmabuf.is_some() && crate::client_release::latches_unsignaled(surface);
+        #[cfg(feature = "flutter")]
+        let frame_target =
+            state
+                .frontend_mut()
+                .accept_frame_timeline_commit(surface, has_new_buffer, on_plane);
         let Some(dmabuf) = dmabuf else {
             #[cfg(feature = "flutter")]
             if let Some(target) = frame_target {
@@ -646,6 +710,17 @@ fn install_surface_readiness_hook(surface: &WlSurface) {
             return;
         };
 
+        // A surface on a plane latches unsignaled: the commit applies now and
+        // the flip waits for its acquire fence (`ScanoutLatch`).
+        #[cfg(feature = "flutter")]
+        if on_plane && acquire_point.is_some() {
+            if let Some(target) = frame_target {
+                state
+                    .frontend_mut()
+                    .frame_target_ready(target, surface.id());
+            }
+            return;
+        }
         if let Some(acquire_point) = acquire_point {
             let (blocker, source) = match acquire_point.generate_blocker() {
                 Ok(pair) => pair,
@@ -1311,6 +1386,11 @@ impl CompositorHandler for RuntimeState {
             }
         }
         let attached_release = crate::client_release::take_attached(surface);
+        // Read before the renderer state takes the commit's sync points.
+        #[cfg(feature = "flutter")]
+        if buffer_attached || buffer_removed {
+            crate::client_release::replace_acquire(surface);
+        }
         on_commit_buffer_handler::<Self>(surface);
         if buffer_attached || buffer_removed {
             crate::client_release::replace(surface, attached_release);
@@ -1692,6 +1772,7 @@ impl BufferHandler for RuntimeState {
         // surface keeps those contents, so it stays buffered. Republishing
         // the scene also drops the renderer's binding of a destroyed dma-buf.
         self.scene_sync.mark_dirty();
+        self.frontend_mut().buffer_destroyed();
     }
 }
 
@@ -1819,6 +1900,9 @@ impl SeatHandler for RuntimeState {
                 .map(|credentials| credentials.pid),
         };
         crate::cpu_scheduling::focus_changed(focused_process);
+        #[cfg(feature = "flutter")]
+        self.frontend_mut()
+            .cpu_floor_focus(focused_surface.as_ref(), focused_process);
         set_data_device_focus(&display_handle, seat, client);
         #[cfg(feature = "flutter")]
         {
@@ -2025,6 +2109,8 @@ impl XdgShellHandler for RuntimeState {
             .seat
             .get_keyboard()
             .expect("seat has no keyboard");
+        // Denial's own dialogs open pinned and without the keyboard.
+        let own_dialog = super::own_dialogs::from_dialog(&focus);
         let initial_activation = {
             let frontend = self.frontend_mut();
             frontend.register_window(&focus);
@@ -2047,24 +2133,32 @@ impl XdgShellHandler for RuntimeState {
             frontend.space.map_element(window.clone(), location, true);
             frontend.update_window_output_membership(&window);
             frontend.remember_layout_insertion_anchor(&window);
-            for candidate in frontend.space.elements() {
-                let changed = candidate.set_activated(candidate == &window);
-                if changed && let Some(toplevel) = candidate.toplevel() {
-                    toplevel.send_pending_configure();
+            #[cfg(feature = "flutter")]
+            if own_dialog && let Some(window_id) = frontend.surface_id(&focus) {
+                frontend.set_window_pinned(window_id, None, true, false);
+            }
+            if !own_dialog {
+                for candidate in frontend.space.elements() {
+                    let changed = candidate.set_activated(candidate == &window);
+                    if changed && let Some(toplevel) = candidate.toplevel() {
+                        toplevel.send_pending_configure();
+                    }
                 }
             }
             #[cfg(feature = "flutter")]
-            let initial_activation = frontend.surface_id(&focus);
+            let initial_activation = frontend.surface_id(&focus).filter(|_| !own_dialog);
             #[cfg(not(feature = "flutter"))]
             let initial_activation = None::<u64>;
             initial_activation
         };
-        request_keyboard_focus(
-            self,
-            &keyboard,
-            Some(KeyboardFocusTarget::Wayland(focus)),
-            SERIAL_COUNTER.next_serial(),
-        );
+        if !own_dialog {
+            request_keyboard_focus(
+                self,
+                &keyboard,
+                Some(KeyboardFocusTarget::Wayland(focus)),
+                SERIAL_COUNTER.next_serial(),
+            );
+        }
         #[cfg(feature = "flutter")]
         if let Some(window_id) = initial_activation {
             self.window_events

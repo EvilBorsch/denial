@@ -10,6 +10,7 @@ import 'package:denial_flutter_sdk/tokens.dart';
 
 import '../../search/shell_search_backend.dart';
 import '../../search/shell_search_view.dart';
+import '../../widgets/mobile_ui_metrics.dart';
 
 /// Every app, in a full-screen glass sheet that rises from the bottom as
 /// [openness] goes from 0 to 1: the shell's one search sized for fingers
@@ -202,7 +203,9 @@ class _HomeAppDrawerState extends ConsumerState<HomeAppDrawer> {
             borderRadius: BorderRadius.zero,
             // Dark like the wallpaper under home: the labels are white.
             child: ColoredBox(
-              color: ShellMediaColors.darkness.withValues(alpha: 0.55),
+              color: ShellMediaColors.darkness.withValues(
+                alpha: MobileUiMetrics.sheetDarkness,
+              ),
               child: Listener(
                 onPointerDown: _down,
                 onPointerMove: _move,

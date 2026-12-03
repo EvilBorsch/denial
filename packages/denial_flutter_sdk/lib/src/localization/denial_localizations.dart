@@ -235,6 +235,7 @@ String localizedBatteryState(
   'charging' => l10n.batteryCharging,
   'discharging' => l10n.batteryDischarging,
   'idle' => l10n.batteryIdle,
+  'not charging' => l10n.batteryNotCharging,
   _ => showUnknown ? l10n.statusUnknown : '',
 };
 

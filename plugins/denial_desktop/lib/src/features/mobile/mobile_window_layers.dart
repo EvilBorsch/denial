@@ -3,6 +3,7 @@ import 'package:denial_desktop/src/state/reference_shell_presentation.dart';
 
 import 'package:denial_flutter_sdk/models.dart' show DenialWindow;
 import 'package:denial_flutter_sdk/rendering.dart' show FrostedBackdrop;
+import 'package:denial_flutter_sdk/settings.dart' show shellSettingsProvider;
 import 'package:denial_flutter_sdk/system_services.dart'
     show hapticsServiceProvider;
 
@@ -68,7 +69,7 @@ class MobilePrimaryWindowLayer extends ConsumerWidget {
     // The shade's frosted glass hides the app completely once established.
     // Leaving the app in the scene would composite it, and everything above
     // it, for every frame the shade moves or the app draws behind it.
-    final shadeOccludes = shadeFrostOccludes(context);
+    final shadeOccludes = shadeFrostOccludes(context, ref);
     return ValueListenableBuilder<bool>(
       valueListenable: deck.presenting,
       builder: (context, presenting, _) {
@@ -136,7 +137,15 @@ class MobileAppDeckLayer extends ConsumerWidget {
         referenceShellProvider.select((state) => state.deckWindowsByApp),
       ),
       recents: recents,
-      backdrop: backdrop,
+      // Real glass: apps in recents filter the live scene, as in front.
+      backdrop:
+          ref.watch(
+            shellSettingsProvider.select(
+              (settings) => settings.appearance.appsRealGlass,
+            ),
+          )
+          ? null
+          : backdrop,
       onPresentationChanged: onPresentationChanged,
       onProgressChanged: onProgressChanged,
       onCloseRecents: controller.closeOverview,

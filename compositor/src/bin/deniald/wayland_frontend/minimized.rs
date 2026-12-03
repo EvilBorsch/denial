@@ -17,6 +17,10 @@
 //! it draws until its frame at the new size is in the scene, and keeps that
 //! one.
 //!
+//! A window that committed a frame while minimized shows that frame as soon
+//! as it is restored, so the buffer under its kept frame goes back to the
+//! client at once.
+//!
 //! A restored window that has not drawn when its kept frame goes reports what
 //! its surfaces committed meanwhile: how many commits arrived, how many
 //! applied and how many applied while it still counted as minimized. For three
@@ -37,6 +41,8 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+#[cfg(feature = "flutter")]
+use smithay::wayland::compositor::{TraversalAction, with_surface_tree_upward};
 
 use tracing::{info, warn};
 
@@ -217,12 +223,6 @@ impl WaylandFrontend {
         } else {
             self.minimized_windows.redrawing.remove(root);
             self.keep_window_on_phone(root);
-            let since = Instant::now();
-            self.minimized_windows
-                .thawing
-                .insert(root.clone(), Thaw::new(since));
-            #[cfg(feature = "flutter")]
-            self.limit_kept_frame(root.clone(), since);
             self.report_restore_watch();
             info!(surface_id = ?root, "window restored");
             self.minimized_windows.watch = Some(RestoreWatch {
@@ -231,6 +231,14 @@ impl WaylandFrontend {
                 held: 0,
                 surfaces: HashMap::new(),
             });
+            if !self.publish_held_frames(root) {
+                let since = Instant::now();
+                self.minimized_windows
+                    .thawing
+                    .insert(root.clone(), Thaw::new(since));
+                #[cfg(feature = "flutter")]
+                self.limit_kept_frame(root.clone(), since);
+            }
             if self.minimized_windows.parked.remove(root) {
                 self.pending_frame_callback_windows.insert(root.clone());
             }
@@ -271,6 +279,47 @@ impl WaylandFrontend {
     /// A scene took the window rooted at `root` as it is.
     pub(super) fn window_in_scene(&mut self, root: &ObjectId) {
         self.minimized_windows.end_redraw(root);
+    }
+
+    /// Publishes the frames the restored window rooted at `root` committed
+    /// while it was minimized, which the kept frame held back. Returns
+    /// whether there were any: the window then shows them at once, and the
+    /// buffers under its kept frame go back to the client.
+    #[cfg(feature = "flutter")]
+    fn publish_held_frames(&mut self, root: &ObjectId) -> bool {
+        let Some(surface) = self
+            .space
+            .elements()
+            .find_map(|window| self.window_root_surface(window).filter(|s| s.id() == *root))
+        else {
+            return false;
+        };
+        let mut held = 0_u32;
+        with_surface_tree_upward(
+            &surface,
+            (),
+            |_, _, _| TraversalAction::DoChildren(()),
+            |surface, _, _| {
+                held += u32::from(self.pending_surface_commits.contains_key(&surface.id()))
+            },
+            |_, _, _| true,
+        );
+        if held == 0 {
+            return false;
+        }
+        let published = self.publish_surface_commits(&surface);
+        info!(
+            surface_id = ?root,
+            surfaces = held,
+            "restored window shows the frame it committed while minimized"
+        );
+        self.recycle_published_surface_ids(published.buffer_surface_ids);
+        true
+    }
+
+    #[cfg(not(feature = "flutter"))]
+    fn publish_held_frames(&mut self, _root: &ObjectId) -> bool {
+        false
     }
 
     /// Whether the lock screen covers every window: they stay suspended.
@@ -318,6 +367,7 @@ impl WaylandFrontend {
             return None;
         }
         let previous = std::mem::replace(&mut self.minimized_windows.over_lock, root);
+        self.charge_hold_dirty = true;
         if let Some(previous) = previous
             && let Some(managed) = self
                 .space
@@ -347,6 +397,7 @@ impl WaylandFrontend {
         }
         self.minimized_windows.covered = covered;
         self.minimized_windows.over_lock = None;
+        self.charge_hold_dirty = true;
         for window in self.space.elements() {
             let Some(managed) = ManagedWindow::new(window) else {
                 continue;

@@ -5,7 +5,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use denial_core::topology::{AtlasPlan, OutputId};
 use smithay::backend::allocator::Modifier;
@@ -35,17 +35,29 @@ struct ScreenshotSelection {
     target_output: OutputId,
     atlas: AtlasPlan,
     buffer: ScreenshotBuffer,
-    prepared: bool,
     texture_id: Option<i64>,
     /// A presentation cover: the frame on screen, frozen for the shell to show
     /// over a switch between its presentations. Never written to a file.
     cover: bool,
+    since: Instant,
 }
+
+/// A whole-screen or region shot without selection, waiting for a frame
+/// without cursor.
+struct LiveScreenshot {
+    request: ScreenshotRequest,
+    since: Instant,
+}
+
+/// How long a screenshot waits for frames without cursor before it takes
+/// the screen as it is.
+const CURSOR_FREE_FRAME_WAIT: Duration = Duration::from_secs(1);
 
 pub(super) struct ScreenshotManager {
     sender: Option<SyncSender<ScreenshotJob>>,
     worker: Option<JoinHandle<()>>,
     selection: Option<ScreenshotSelection>,
+    live: Option<LiveScreenshot>,
     next_request_id: u64,
 }
 
@@ -80,6 +92,7 @@ impl ScreenshotManager {
             sender: Some(sender),
             worker: Some(worker),
             selection: None,
+            live: None,
             next_request_id: 1,
         })
     }
@@ -102,16 +115,15 @@ impl ScreenshotManager {
             target_output,
             atlas,
             buffer,
-            prepared: false,
             texture_id: None,
             cover: false,
+            since: Instant::now(),
         });
         Ok(Some(request_id))
     }
 
-    /// Starts a presentation cover under the shell's `request_id`: the next
-    /// frame of `target_output` is frozen as soon as it is on screen, with no
-    /// preparation (the shell hid its cursor before asking). Returns false
+    /// Starts a presentation cover under the shell's `request_id`: the screen
+    /// is frozen once a cursor-free composed frame is visible. Returns false
     /// while a screenshot selection or another cover holds the buffer.
     pub(super) fn begin_cover(
         &mut self,
@@ -130,9 +142,9 @@ impl ScreenshotManager {
             target_output,
             atlas,
             buffer,
-            prepared: true,
             texture_id: None,
             cover: true,
+            since: Instant::now(),
         });
         Ok(true)
     }
@@ -161,34 +173,56 @@ impl ScreenshotManager {
         Ok(true)
     }
 
-    pub(super) fn prepared(&mut self, request_id: u64) -> bool {
-        let Some(selection) = self.selection.as_mut() else {
-            return false;
-        };
-        if selection.request_id != request_id
-            || selection.prepared
-            || selection.texture_id.is_some()
-        {
+    /// Queues a shot without selection. One waits at a time.
+    pub(super) fn queue_live(&mut self, request: ScreenshotRequest) -> bool {
+        if self.live.is_some() {
             return false;
         }
-        selection.prepared = true;
+        self.live = Some(LiveScreenshot {
+            request,
+            since: Instant::now(),
+        });
         true
+    }
+
+    pub(super) fn take_live(&mut self) -> Option<ScreenshotRequest> {
+        self.live.take().map(|live| live.request)
+    }
+
+    pub(super) fn selection_waiting(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|selection| selection.texture_id.is_none())
+    }
+
+    /// Since when a shot has been waiting for frames without cursor, if one is.
+    pub(super) fn waiting_since(&self) -> Option<Instant> {
+        let selection = self
+            .selection
+            .as_ref()
+            .filter(|selection| selection.texture_id.is_none())
+            .map(|selection| selection.since);
+        let live = self.live.as_ref().map(|live| live.since);
+        selection.into_iter().chain(live).min()
+    }
+
+    /// Whether the waiting shots have waited long enough to take the screen
+    /// as it is.
+    pub(super) fn waited_too_long(&self, now: Instant) -> bool {
+        self.waiting_since()
+            .is_some_and(|since| now.saturating_duration_since(since) >= CURSOR_FREE_FRAME_WAIT)
     }
 
     pub(super) fn capture_prepared_frame(
         &mut self,
         renderer: &mut GlesRenderer,
         runtime: &mut FlutterRuntime,
-        output: OutputId,
         sources: &mut [OutputCompositeSource],
     ) -> Result<Option<(u64, i64)>, Box<dyn Error>> {
         let Some(selection) = self.selection.as_mut() else {
             return Ok(None);
         };
-        if selection.target_output != output
-            || selection.texture_id.is_some()
-            || !selection.prepared
-        {
+        if selection.texture_id.is_some() {
             return Ok(None);
         }
         let atlas_size = atlas_physical_size(&selection.atlas)?;
@@ -349,7 +383,6 @@ fn teardown_selection(
     runtime: &mut FlutterRuntime,
     selection: &ScreenshotSelection,
 ) -> Result<(), Box<dyn Error>> {
-    runtime.cancel_screenshot_frame(selection.request_id);
     if let Some(texture_id) = selection.texture_id {
         runtime.unregister_screenshot_texture(texture_id)?;
     }

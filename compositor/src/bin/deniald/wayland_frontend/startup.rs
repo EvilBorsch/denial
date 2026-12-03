@@ -38,7 +38,7 @@ impl WaylandFrontend {
         // the buffer grows only while a client lags, so others pay nothing.
         display_handle.set_default_max_buffer_size(CLIENT_MAX_BUFFER_BYTES);
         let loop_handle = event_loop.handle();
-        let compositor_state = CompositorState::new::<RuntimeState>(&display_handle);
+        let compositor_state = CompositorState::new_v6::<RuntimeState>(&display_handle);
         let xdg_shell_state = XdgShellState::new::<RuntimeState>(&display_handle);
         let xdg_foreign_state = XdgForeignState::new::<RuntimeState>(&display_handle);
         let layer_shell_state = WlrLayerShellState::new::<RuntimeState>(&display_handle);
@@ -51,6 +51,8 @@ impl WaylandFrontend {
         // keeps swipes for its own shortcuts.
         let pointer_gestures_state = PointerGesturesState::new::<RuntimeState>(&display_handle);
         let viewporter_state = ViewporterState::new::<RuntimeState>(&display_handle);
+        let single_pixel_buffer_state =
+            SinglePixelBufferState::new::<RuntimeState>(&display_handle);
         let alpha_modifier_state = AlphaModifierState::new::<RuntimeState>(&display_handle);
         let fractional_scale_manager_state =
             FractionalScaleManagerState::new::<RuntimeState>(&display_handle);
@@ -62,6 +64,8 @@ impl WaylandFrontend {
         let frame_timeline = frame_timeline::FrameTimelineManager::new(&display_handle);
         #[cfg(feature = "flutter")]
         insets::init(&display_handle);
+        #[cfg(feature = "flutter")]
+        exact_placement::init(&display_handle);
         #[cfg(feature = "flutter")]
         pet::init(&display_handle);
         #[cfg(feature = "flutter")]
@@ -113,6 +117,7 @@ impl WaylandFrontend {
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
         let window_layout_kind = settings.window_layout_kind();
+        let default_column_width = settings.scrolling_layout_default_column_width();
         #[cfg(feature = "flutter")]
         let workspace_settings = settings.workspace_settings();
         let keyboard = settings.keyboard();
@@ -327,6 +332,7 @@ impl WaylandFrontend {
             _pointer_constraints_state: pointer_constraints_state,
             _pointer_gestures_state: pointer_gestures_state,
             _viewporter_state: viewporter_state,
+            _single_pixel_buffer_state: single_pixel_buffer_state,
             _alpha_modifier_state: alpha_modifier_state,
             _fractional_scale_manager_state: fractional_scale_manager_state,
             _xdg_decoration_state: xdg_decoration_state,
@@ -339,6 +345,7 @@ impl WaylandFrontend {
             dmabuf_render_node: None,
             pending_dmabuf_imports: Vec::new(),
             dmabuf_import_queue_saturated: false,
+            destroyed_buffers_unpruned: false,
             buffered_surfaces: HashSet::new(),
             #[cfg(feature = "flutter")]
             surface_shm_frames: HashMap::new(),
@@ -382,6 +389,8 @@ impl WaylandFrontend {
             #[cfg(feature = "flutter")]
             pending_layer_frame_callback_roots: HashSet::new(),
             #[cfg(feature = "flutter")]
+            parked_wallpaper_frame_roots: HashSet::new(),
+            #[cfg(feature = "flutter")]
             pending_input_method_frame_callbacks: HashSet::new(),
             #[cfg(feature = "flutter")]
             local_windows: LocalFlutterWindows::default(),
@@ -397,7 +406,11 @@ impl WaylandFrontend {
             surfaces_by_id: HashMap::new(),
             next_surface_id: 1,
             window_registry: WindowRegistry::default(),
-            window_layout: create_window_layout(window_layout_kind),
+            window_layout: {
+                let mut layout = create_window_layout(window_layout_kind);
+                layout.set_default_column_fraction(default_column_width);
+                layout
+            },
             screen_floats: HashMap::new(),
             #[cfg(feature = "flutter")]
             divider_presses: Default::default(),
@@ -564,6 +577,8 @@ impl WaylandFrontend {
             idle_inhibitors,
             #[cfg(feature = "flutter")]
             idle_inhibition_dirty: true,
+            #[cfg(feature = "flutter")]
+            charge_hold_dirty: true,
             #[cfg(feature = "flutter")]
             idle_inhibition_cached: false,
             #[cfg(feature = "flutter")]

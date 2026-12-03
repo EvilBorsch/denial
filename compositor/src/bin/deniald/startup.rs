@@ -144,6 +144,15 @@ pub(super) fn run(options: Options) -> Result<(), Box<dyn Error>> {
         None
     };
 
+    // Before this login takes the display, let the previous login's session
+    // services finish stopping, so the session target starts them afresh.
+    if runtime_limit == RuntimeLimit::UntilLogout
+        && options.wayland
+        && let Err(error) = finish_previous_graphical_session()
+    {
+        warn!(%error, "starting the graphical session while the previous one may still be stopping");
+    }
+
     let preserve_predecessor = preserves_predecessor_kms_state(
         runtime_limit,
         denial_core::environment::flag("DENIAL_NO_PREDECESSOR"),
@@ -251,7 +260,7 @@ pub(super) fn run(options: Options) -> Result<(), Box<dyn Error>> {
         let event_loop = EventLoop::<RuntimeState>::try_new()?;
         let mut presentation_clocks = HashMap::<
             crtc::Handle,
-            (presentation_clock::FeedbackClock, Option<Instant>, bool),
+            (presentation_clock::FeedbackClock, Option<Instant>, u32),
         >::new();
         event_loop
             .handle()
@@ -272,15 +281,28 @@ pub(super) fn run(options: Options) -> Result<(), Box<dyn Error>> {
                     });
                     let raw_sequence = metadata.as_ref().map(|metadata| metadata.sequence);
                     let now = monotonic_now();
-                    let (clock, last_report, warned) = presentation_clocks.entry(crtc).or_default();
+                    let (clock, last_report, invalid_run) = presentation_clocks.entry(crtc).or_default();
                     let timing = state.presentation_timings
                         .get(&crtc).copied().unwrap_or_default();
                     let feedback = clock.observe(now, raw_timestamp, raw_sequence, timing);
-                    if raw_timestamp.is_some() && feedback.timestamp.is_none() && !*warned {
-                        warn!(?crtc, ?raw_timestamp, ?raw_sequence,
-                            reason = feedback.timestamp_status,
-                            "invalid DRM presentation timestamp; clients get the refresh edge after the last physical one, the output clock gets no feedback");
-                        *warned = true;
+                    // A lone invalid stamp is a startup or wake transient. A
+                    // run of them means the kernel's vblank counter stopped,
+                    // which leaves the output clock untrained until it moves
+                    // again: say so once per run, and when it recovers.
+                    const STALE_FLIPS: u32 = 120;
+                    if raw_timestamp.is_some() && feedback.timestamp.is_none() {
+                        *invalid_run = invalid_run.saturating_add(1);
+                        if *invalid_run == STALE_FLIPS {
+                            warn!(?crtc, ?raw_timestamp, ?raw_sequence,
+                                reason = feedback.timestamp_status, flips = STALE_FLIPS,
+                                "DRM presentation timestamps stopped advancing; clients get the refresh edge after the last physical one, the output clock gets no feedback");
+                        }
+                    } else if feedback.timestamp.is_some() {
+                        if *invalid_run >= STALE_FLIPS {
+                            info!(?crtc, invalid_flips = *invalid_run,
+                                "DRM presentation timestamps advance again");
+                        }
+                        *invalid_run = 0;
                     }
                     #[cfg(feature = "flutter")]
                     if render_audit_enabled() && (state.vblank_events <= 8
@@ -322,6 +344,10 @@ pub(super) fn run(options: Options) -> Result<(), Box<dyn Error>> {
                     }
                     wayland_frontend::reset_all_input_devices(state);
                     state.lifecycle.pause_session();
+                    // Another session has the seat: bypass charging may hold
+                    // for it.
+                    #[cfg(feature = "flutter")]
+                    crate::charge_hold::follow(state);
                 }
                 SessionEvent::ActivateSession => {
                     if let Some(frontend) = state.wayland.as_mut() {
@@ -337,6 +363,8 @@ pub(super) fn run(options: Options) -> Result<(), Box<dyn Error>> {
                     #[cfg(feature = "flutter")]
                     state.lid.request_reading();
                     state.lifecycle.activate_session();
+                    #[cfg(feature = "flutter")]
+                    crate::charge_hold::follow(state);
                 }
             })?;
         event_loop.handle().insert_source(
@@ -359,7 +387,7 @@ pub(super) fn run(options: Options) -> Result<(), Box<dyn Error>> {
                     }
                     _ => return,
                 };
-                state.lifecycle.request_shutdown(reason);
+                session_end::begin(state, session_end::SessionEndGoal::Exit(reason));
             },
         )?;
         event_loop.handle().insert_source(
@@ -540,6 +568,7 @@ pub(super) fn run(options: Options) -> Result<(), Box<dyn Error>> {
             source_rect,
             original_mode,
             powered: true,
+            refresh_mode: None,
         });
     }
     drop(inherited_planes);
@@ -915,7 +944,7 @@ pub(super) fn run(options: Options) -> Result<(), Box<dyn Error>> {
         {
             if let Some(arguments) = plugin_bundle::resume_arguments() {
                 if let Err(error) =
-                    runtime.start_startup_application(arguments, "dev.denial.PluginManager.desktop")
+                    runtime.start_startup_application(arguments, "org.denialwm.Settings.desktop")
                 {
                     warn!(%error, "could not start the plugin rebuild after a Denial update");
                 }

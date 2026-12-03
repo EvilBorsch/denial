@@ -733,14 +733,32 @@ pub(super) enum ControlEvent {
     RepaintOutputs,
     /// Output pools must be rebuilt for the same displays.
     RebuildOutputs,
+    /// Every output's gamma LUT is composed again (the correction switch
+    /// turns ICC calibration curves on or off).
+    ReapplyGamma,
     /// An app's look changed: its windows are sampled again.
     RepaintApp(String),
+    /// `holder` holds the built-in panels at `millihertz` while they switch
+    /// to it without a modeset, or lets go (None). `owner` is the process
+    /// that asked, as a pidfd: its hold ends when it does.
+    RefreshHold {
+        holder: String,
+        millihertz: Option<u32>,
+        owner: Option<std::os::fd::OwnedFd>,
+    },
     /// A display color change to keep for the next start.
     SaveColor(ColorChange),
     /// Show the color tuning editor.
     OpenColorTuning,
     /// Show it again once the shell restarted for the desktop look.
     ReopenColorTuning,
+}
+
+#[derive(Debug, Deserialize)]
+struct RefreshHoldParams {
+    holder: String,
+    #[serde(default)]
+    millihertz: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -794,6 +812,121 @@ fn hdr_state() -> Value {
         })
         .collect::<Vec<_>>();
     json!({"outputs": outputs})
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IccParams {
+    output: String,
+    /// The profile to load, or none to remove the display's profile.
+    #[serde(default)]
+    path: Option<PathBuf>,
+}
+
+/// Every output with its display and the ICC profile assigned to it.
+fn icc_state() -> Value {
+    let outputs = super::output_color::displays()
+        .into_iter()
+        .map(|display| {
+            let profile = display
+                .identity
+                .as_deref()
+                .and_then(super::output_color::display_profile)
+                .map(|profile| {
+                    let curves = profile.profile.trc.is_some() || profile.profile.vcgt.is_some();
+                    // Where the curves are now: off with correction or in
+                    // HDR, otherwise as the gamma controller last applied
+                    // them (pending until it has).
+                    let curves = curves.then(|| {
+                        if !super::output_color::correction_enabled() {
+                            "correction_off"
+                        } else if super::output_color::hdr_output(display.id).is_some() {
+                            "hdr"
+                        } else {
+                            super::output_color::calibration_status(display.id)
+                                .map_or("pending", |status| status.name())
+                        }
+                    });
+                    json!({
+                        "path": profile.path,
+                        "description": profile.profile.description,
+                        "matrix": profile.profile.colorants.is_some(),
+                        "gamut_from_table": profile.profile.from_table,
+                        "gamut_correction": profile.correction.is_some(),
+                        "tone_curves": profile.profile.trc.is_some(),
+                        "calibration": profile.profile.vcgt.is_some(),
+                        "curves": curves,
+                    })
+                });
+            json!({
+                "output": display.name,
+                "display": display.identity,
+                "profile": profile,
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({"outputs": outputs})
+}
+
+fn change_icc(
+    params: IccParams,
+    events: &SyncSender<ControlEvent>,
+) -> Result<Value, (&'static str, String)> {
+    let display = super::output_color::displays()
+        .into_iter()
+        .find(|display| display.name == params.output)
+        .ok_or_else(|| {
+            (
+                "invalid_params",
+                format!("{} is not a connected output", params.output),
+            )
+        })?;
+    let identity = display.identity.ok_or_else(|| {
+        (
+            "unavailable",
+            format!("{} has no EDID to keep a profile for", params.output),
+        )
+    })?;
+    let profile = params.path.as_deref().map(load_icc).transpose()?;
+    let path = profile.as_ref().map(|profile| profile.path.clone());
+    super::output_color::set_display_profile(&identity, profile);
+    // The gamut correction may appear or go, and with it the scene copy;
+    // the gamma LUTs are composed again once the pools are rebuilt.
+    let _ = events.try_send(ControlEvent::RebuildOutputs);
+    save_color(events, ColorChange::Icc(identity, path));
+    Ok(icc_state())
+}
+
+fn load_icc(path: &Path) -> Result<super::output_color::DisplayProfile, (&'static str, String)> {
+    let limit = super::icc::MAX_PROFILE_BYTES as u64;
+    let file =
+        fs::File::open(path).map_err(|error| ("io", format!("{}: {error}", path.display())))?;
+    let mut data = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut data)
+        .map_err(|error| ("io", format!("{}: {error}", path.display())))?;
+    if data.len() as u64 > limit {
+        return Err((
+            "invalid_profile",
+            format!("{} is larger than 32 MiB", path.display()),
+        ));
+    }
+    let profile = super::icc::parse(&data)
+        .map_err(|error| ("invalid_profile", format!("{}: {error}", path.display())))?;
+    if profile.colorants.is_none() && profile.vcgt.is_none() {
+        return Err((
+            "invalid_profile",
+            format!(
+                "{}: the profile has no matrix/TRC part, no device-to-PCS table \
+                 and no calibration curves",
+                path.display()
+            ),
+        ));
+    }
+    Ok(super::output_color::DisplayProfile::new(
+        saved_lut_path(path),
+        profile,
+    ))
 }
 
 fn change_hdr(
@@ -1000,6 +1133,12 @@ pub(super) fn restore_color(color: &ColorSettings) {
     }
     for (output, mode) in &color.hdr {
         super::output_color::set_hdr_request(output, Some(*mode));
+    }
+    for (identity, path) in &color.icc {
+        match load_icc(path) {
+            Ok(profile) => super::output_color::set_display_profile(identity, Some(profile)),
+            Err((_, error)) => warn!(%error, identity, "saved ICC profile is unavailable"),
+        }
     }
 }
 
@@ -1405,6 +1544,36 @@ fn serve(
     }
 }
 
+/// A pidfd of the process on the other end of `stream`, which becomes
+/// readable once that process exits.
+fn peer_pidfd(stream: &UnixStream) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    let mut credentials = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: credentials and length are valid for the call and sized for
+    // SO_PEERCRED.
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut credentials).cast(),
+            &raw mut length,
+        )
+    };
+    if result != 0 || credentials.pid <= 0 {
+        return None;
+    }
+    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, credentials.pid, 0) };
+    // SAFETY: the kernel just returned this descriptor, owned from here.
+    (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as libc::c_int) })
+}
+
 fn handle_connection(
     mut stream: UnixStream,
     publisher: &OutputControlPublisher,
@@ -1451,6 +1620,14 @@ fn handle_connection(
         ),
         "color.lut.get" => success_response(request.id, desktop_lut_state()),
         "color.hdr.get" => success_response(request.id, hdr_state()),
+        "color.icc.get" => success_response(request.id, icc_state()),
+        "color.icc.set" => match serde_json::from_value::<IccParams>(request.params) {
+            Ok(params) => match change_icc(params, events) {
+                Ok(state) => success_response(request.id, state),
+                Err((code, message)) => error_response(Some(request.id), code, message),
+            },
+            Err(error) => error_response(Some(request.id), "invalid_params", error.to_string()),
+        },
         "color.hdr.set" => match serde_json::from_value::<HdrParams>(request.params) {
             Ok(params) => match change_hdr(params, events) {
                 Ok(state) => success_response(request.id, state),
@@ -1548,10 +1725,59 @@ fn handle_connection(
                     super::output_color::set_correction(params.enabled);
                     // A full queue already holds work that draws a new frame.
                     let _ = events.try_send(ControlEvent::RepaintOutputs);
+                    let _ = events.try_send(ControlEvent::ReapplyGamma);
                     save_color(events, ColorChange::Correction(params.enabled));
                     success_response(request.id, json!({"enabled": params.enabled}))
                 }
                 Err(error) => error_response(Some(request.id), "invalid_params", error.to_string()),
+            }
+        }
+        "refresh.hold" | "refresh.release" => {
+            let hold = request.method == "refresh.hold";
+            let parameters = match parse_settings_params::<RefreshHoldParams>(
+                request.id,
+                request.params,
+            ) {
+                Ok(parameters)
+                    if !parameters.holder.is_empty()
+                        && parameters.holder.len() <= 64
+                        && (!hold || parameters.millihertz.is_some_and(|rate| rate > 0)) =>
+                {
+                    parameters
+                }
+                Ok(_) => {
+                    return write_response(
+                        &mut stream,
+                        &error_response(
+                            Some(request.id),
+                            "invalid_params",
+                            "a refresh hold names its holder (1-64 bytes) and, to hold, a positive rate in millihertz",
+                        ),
+                    );
+                }
+                Err(response) => return write_response(&mut stream, &response),
+            };
+            let millihertz = parameters.millihertz.filter(|_| hold);
+            let event = ControlEvent::RefreshHold {
+                holder: parameters.holder.clone(),
+                millihertz,
+                owner: millihertz.and_then(|_| peer_pidfd(&stream)),
+            };
+            match events.try_send(event) {
+                Ok(()) => success_response(
+                    request.id,
+                    json!({ "holder": parameters.holder, "millihertz": millihertz }),
+                ),
+                Err(mpsc::TrySendError::Full(_)) => error_response(
+                    Some(request.id),
+                    "busy",
+                    "the compositor control queue is full",
+                ),
+                Err(mpsc::TrySendError::Disconnected(_)) => error_response(
+                    Some(request.id),
+                    "unavailable",
+                    "the compositor control queue is unavailable",
+                ),
             }
         }
         "denial.version" => success_response(

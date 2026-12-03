@@ -46,59 +46,11 @@ impl Session<'_, '_> {
                     let _ = manager.cancel_selection(runtime, Some(request_id));
                     return Err(error);
                 }
+                // The next pass asks the cursor for a frame without it.
+                crate::loop_wake::wake();
             }
             Ok(None) => debug!("ignored repeated screenshot selection shortcut"),
             Err(error) => warn!(%error, "could not allocate screenshot selection buffer"),
-        }
-        Ok(false)
-    }
-
-    pub(super) fn handle_prepared_screenshot(
-        &mut self,
-        request_id: Option<std::num::NonZeroU64>,
-    ) -> Result<bool, Box<dyn Error>> {
-        let Self {
-            screenshot_manager: manager,
-            scheduler,
-            scanouts,
-            flutter: runtime,
-            frame_scheduler,
-            ..
-        } = self;
-        let Some(request_id) = request_id else {
-            return Ok(false);
-        };
-        let Some(manager) = manager.as_mut() else {
-            return Ok(false);
-        };
-        if manager.request_id() != Some(request_id.get()) {
-            return Ok(false);
-        }
-        let Some(target_output) = manager.target_output() else {
-            return Err("prepared screenshot lost its target output".into());
-        };
-        if scheduler
-            .framebuffer_index_for_output(target_output, scanouts)
-            .is_none()
-        {
-            let finished = manager.cancel_selection(runtime, Some(request_id.get()))?;
-            if let Some(request_id) = finished {
-                runtime.send_screenshot_action(
-                    wire::ShellAction::ScreenshotDone,
-                    request_id,
-                    None,
-                )?;
-            }
-            return Ok(true);
-        }
-        if manager.prepared(request_id.get()) {
-            runtime.arm_screenshot_frame(target_output, request_id.get())?;
-            frame_scheduler.mark_output_dirty(target_output);
-        } else {
-            warn!(
-                request_id = request_id.get(),
-                "ignored stale screenshot preparation"
-            );
         }
         Ok(false)
     }
@@ -132,10 +84,6 @@ impl Session<'_, '_> {
         let Self {
             screenshot_manager: manager,
             renderer,
-            allocator,
-            topology,
-            scheduler,
-            swapchain,
             flutter: runtime,
             ..
         } = self;
@@ -147,16 +95,115 @@ impl Session<'_, '_> {
             return Ok(());
         };
 
-        if request.request_id.is_none() {
-            let snapshot = topology.snapshot();
-            let Some(atlas) = AtlasPlan::for_snapshot(&snapshot) else {
-                warn!("screenshot capture skipped because the atlas is unavailable");
+        let Some(request_id) = request.request_id.map(|request_id| request_id.get()) else {
+            // Taken once every screen shows a frame without cursor.
+            if manager.queue_live(request) {
+                // The next pass asks the cursor for a frame without it.
+                crate::loop_wake::wake();
+            } else {
+                debug!("ignored a screenshot while another waits for its frame");
+            }
+            return Ok(());
+        };
+        if manager.request_id() != Some(request_id) {
+            return Ok(());
+        }
+        if let Err(error) = manager.finish_selection(renderer, runtime, request) {
+            warn!(%error, request_id, "frozen screenshot capture failed");
+        }
+        runtime.send_screenshot_action(wire::ShellAction::ScreenshotDone, request_id, None)?;
+        Ok(())
+    }
+
+    /// Takes the waiting screenshots once every output that is on shows a
+    /// frame without cursor, the same check Wayland captures pass. Frames
+    /// are composed into the atlas before another one can replace them.
+    pub(super) fn capture_waiting_screenshots(&mut self) -> Result<(), Box<dyn Error>> {
+        let Self {
+            screenshot_manager: manager,
+            renderer,
+            allocator,
+            flutter: runtime,
+            topology,
+            scheduler,
+            swapchain,
+            ..
+        } = self;
+        let Some(manager) = manager.as_mut() else {
+            return Ok(());
+        };
+        // The screenshot reads output buffers, which direct frames leave
+        // unfinished: it waits for composed ones.
+        denial_stagecraft::plane_candidates::block(
+            denial_stagecraft::plane_candidates::Block::Screenshot,
+            manager.waiting_since().is_some(),
+        );
+        if manager.waiting_since().is_none() {
+            return Ok(());
+        }
+        if !scheduler.screens_serve(false) {
+            if !manager.waited_too_long(Instant::now()) {
                 return Ok(());
-            };
-            let output_swapchains = swapchain
-                .outputs()
-                .ok_or("live screenshot has no physical output pools")?;
-            let mut sources = screenshot_composite_sources(scheduler, output_swapchains, &atlas)?;
+            }
+            warn!("no frame without cursor came in time; the screenshot takes the screen as it is");
+        }
+
+        let snapshot = topology.snapshot();
+        let Some(atlas) = AtlasPlan::for_snapshot(&snapshot) else {
+            warn!("screenshot capture skipped because the atlas is unavailable");
+            let _ = manager.take_live();
+            let cover = manager.is_cover();
+            if let Some(request_id) = manager.cancel_selection(runtime, None)? {
+                let action = if cover {
+                    wire::ShellAction::PresentationCover
+                } else {
+                    wire::ShellAction::ScreenshotDone
+                };
+                runtime.send_screenshot_action(action, request_id, None)?;
+            }
+            return Ok(());
+        };
+        let output_swapchains = swapchain
+            .outputs()
+            .ok_or("screenshot has no physical output pools")?;
+        let mut sources = screenshot_composite_sources(scheduler, output_swapchains, &atlas)?;
+
+        if manager.selection_waiting() {
+            let cover = manager.is_cover();
+            match manager.capture_prepared_frame(renderer, runtime, &mut sources) {
+                Ok(Some((request_id, texture_id))) if cover => {
+                    info!(
+                        request_id,
+                        texture_id,
+                        "froze the frame on screen for a presentation switch"
+                    );
+                    runtime.send_screenshot_action(
+                        wire::ShellAction::PresentationCover,
+                        request_id,
+                        Some(texture_id),
+                    )?;
+                }
+                Ok(Some((request_id, texture_id))) => runtime.send_screenshot_action(
+                    wire::ShellAction::ScreenshotTextureReady,
+                    request_id,
+                    Some(texture_id),
+                )?,
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(%error, cover, "could not freeze the screenshot selection canvas");
+                    if let Some(request_id) = manager.cancel_selection(runtime, None)? {
+                        let action = if cover {
+                            wire::ShellAction::PresentationCover
+                        } else {
+                            wire::ShellAction::ScreenshotDone
+                        };
+                        runtime.send_screenshot_action(action, request_id, None)?;
+                    }
+                }
+            }
+        }
+
+        if let Some(request) = manager.take_live() {
             let source_output = atlas
                 .outputs
                 .first()
@@ -171,98 +218,16 @@ impl Session<'_, '_> {
                 }
                 Err(error) => warn!(%error, "screenshot capture failed"),
             }
-            return Ok(());
-        }
-
-        let request_id = request
-            .request_id
-            .expect("checked screenshot request identity")
-            .get();
-        if manager.request_id() != Some(request_id) {
-            return Ok(());
-        }
-        if let Err(error) = manager.finish_selection(renderer, runtime, request) {
-            warn!(%error, request_id, "frozen screenshot capture failed");
-        }
-        runtime.send_screenshot_action(wire::ShellAction::ScreenshotDone, request_id, None)?;
-        Ok(())
-    }
-
-    /// Freezes a tagged output batch as soon as its page-flip completion makes
-    /// it visible, before another frame can replace it.
-    pub(super) fn freeze_prepared_screenshot_frame(&mut self) -> Result<(), Box<dyn Error>> {
-        let Self {
-            screenshot_manager: manager,
-            renderer,
-            flutter: runtime,
-            topology,
-            scheduler,
-            swapchain,
-            scanouts,
-            ..
-        } = self;
-        let Some(manager) = manager.as_mut() else {
-            return Ok(());
-        };
-        let Some(target_output) = manager.target_output() else {
-            return Ok(());
-        };
-        let Some(request_id) = manager.request_id() else {
-            return Ok(());
-        };
-        if scheduler
-            .screenshot_framebuffer_for_output(target_output, request_id, scanouts)
-            .is_none()
-        {
-            return Ok(());
-        }
-
-        let snapshot = topology.snapshot();
-        let atlas =
-            AtlasPlan::for_snapshot(&snapshot).ok_or("prepared screenshot has no desktop atlas")?;
-        let mut sources = screenshot_composite_sources(
-            scheduler,
-            swapchain
-                .outputs()
-                .ok_or("prepared screenshot has no physical output pools")?,
-            &atlas,
-        )?;
-        let cover = manager.is_cover();
-        match manager.capture_prepared_frame(renderer, runtime, target_output, &mut sources) {
-            Ok(Some((request_id, texture_id))) if cover => {
-                info!(request_id, texture_id, "froze the frame on screen for a presentation switch");
-                runtime.send_screenshot_action(
-                    wire::ShellAction::PresentationCover,
-                    request_id,
-                    Some(texture_id),
-                )?;
-            }
-            Ok(Some((request_id, texture_id))) => runtime.send_screenshot_action(
-                wire::ShellAction::ScreenshotTextureReady,
-                request_id,
-                Some(texture_id),
-            )?,
-            Ok(None) => {}
-            Err(error) => {
-                warn!(%error, cover, "could not freeze the screenshot selection canvas");
-                if let Some(request_id) = manager.cancel_selection(runtime, None)? {
-                    let action = if cover {
-                        wire::ShellAction::PresentationCover
-                    } else {
-                        wire::ShellAction::ScreenshotDone
-                    };
-                    runtime.send_screenshot_action(action, request_id, None)?;
-                }
-            }
         }
         Ok(())
     }
 
     /// The shell switches presentations and asks for the frame on screen as
-    /// its cover. The next frame of the panel is frozen once it is on screen
-    /// (`freeze_prepared_screenshot_frame`), a GPU copy of what was presented:
-    /// nothing is drawn again. Without a frozen frame (a screenshot holds the
-    /// buffer, the output is off) the shell hears so at once.
+    /// its cover. Once the screen shows a cursor-free composed frame
+    /// (`capture_waiting_screenshots`), a GPU copy of what was presented is
+    /// registered as a texture: nothing is drawn again. Without a frozen frame
+    /// (a screenshot holds the buffer, the output is off) the shell hears so at
+    /// once.
     pub(super) fn handle_presentation_cover_request(
         &mut self,
         request: Option<std::num::NonZeroU64>,
@@ -275,7 +240,6 @@ impl Session<'_, '_> {
             scanouts,
             allocator,
             flutter: runtime,
-            frame_scheduler,
             ..
         } = self;
         let Some(request_id) = request.map(std::num::NonZeroU64::get) else {
@@ -314,20 +278,9 @@ impl Session<'_, '_> {
                 .then_some(target_output))
         })();
         match begun {
-            Ok(Some(target_output)) => {
-                if let Err(error) = runtime.arm_screenshot_frame(target_output, request_id) {
-                    warn!(%error, request_id, "could not arm the presentation cover frame");
-                    if let Some(manager) = manager.as_mut() {
-                        manager.release_cover(runtime, request_id)?;
-                    }
-                    runtime.send_screenshot_action(
-                        wire::ShellAction::PresentationCover,
-                        request_id,
-                        None,
-                    )?;
-                    return Ok(());
-                }
-                frame_scheduler.mark_output_dirty(target_output);
+            Ok(Some(_target_output)) => {
+                // The next pass freezes the composed cursor-free frame.
+                crate::loop_wake::wake();
             }
             Ok(None) => runtime.send_screenshot_action(
                 wire::ShellAction::PresentationCover,

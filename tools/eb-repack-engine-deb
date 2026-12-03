@@ -15,12 +15,12 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=tools/lib/denial-architecture.sh
 . "$ROOT/tools/lib/denial-architecture.sh"
 
-RELEASE=0.6.10
+RELEASE=0.6.13
 BASE_VERSION="$RELEASE-1"
 DEB="denial-flutter-engine_${BASE_VERSION}_arm64.deb"
 URL="https://github.com/denialwm/denial/releases/download/v$RELEASE/$DEB"
-# From the v0.6.10 SHA256SUMS signed by the Denial release key.
-SHA256=74e777d3f9914330ba07d8a8f96fb2d33fa1c0997bf6220bcb77cf05cc713141
+# From the v0.6.13 SHA256SUMS signed by the Denial release key.
+SHA256=09d635819e29c55d762225852ab1717ade00f30a5e756f79d11bd697cbc7eadc
 MAINTAINER='EvilBorsch <44337169+EvilBorsch@users.noreply.github.com>'
 # The Dart VM snapshot identity of the release engine: an AOT shell built for
 # the release loads only into an engine that carries it.

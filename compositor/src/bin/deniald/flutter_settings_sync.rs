@@ -513,6 +513,7 @@ pub(super) fn synchronize_settings(
     // A layout switch applies the workspaces in effect itself: the
     // full-screen apps layout has none.
     let layout_changed = frontend.set_window_layout_kind(kind);
+    frontend.apply_default_column_width();
     let settings = frontend.settings.workspace_settings();
     let workspaces_changed = frontend.set_workspace_settings(settings);
     if workspaces_changed {

@@ -24,6 +24,7 @@ struct PreparedOutputPool {
     // Keep the native allocations alive and compare their identity, not just
     // dimensions/format: a newly allocated pool requires newly imported FBOs.
     dmabufs: Vec<(Dmabuf, Option<Dmabuf>)>,
+    overlays: Vec<Option<Dmabuf>>,
     transfer_ids: Vec<usize>,
 }
 
@@ -62,6 +63,11 @@ impl PreparedRendererConfiguration {
                         .dmabufs
                         .iter()
                         .map(|(scanout, render)| ((*scanout).clone(), render.map(Clone::clone)))
+                        .collect(),
+                    overlays: pool
+                        .overlays
+                        .iter()
+                        .map(|overlay| overlay.map(Clone::clone))
                         .collect(),
                 })
                 .collect(),
@@ -336,8 +342,8 @@ impl FlutterRuntime {
             changed_texture_scratch: Vec::new(),
             render_view_scratch: Vec::with_capacity(render_output_count),
             render_texture_scratch: Vec::new(),
+            scene_change_scratch: Vec::new(),
             screenshot_texture_id: None,
-            pending_screenshot_frame: None,
             scene_texture_id_scratch: Vec::new(),
             window_close_texture_leases: WindowCloseTextureLeases::default(),
             retiring_native_textures: HashMap::new(),

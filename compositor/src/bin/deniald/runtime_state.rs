@@ -19,6 +19,36 @@ pub(super) struct ControlRequests {
     pub(super) repaint_outputs: bool,
     /// Apps whose windows are sampled again on the next pass.
     pub(super) repaint_apps: Vec<String>,
+    /// Refresh rates held on the built-in panels, oldest first
+    /// (`refresh.hold`).
+    pub(super) refresh_holds: Vec<RefreshHold>,
+}
+
+/// A rate (mHz) `holder` holds the built-in panels at, for as long as the
+/// process that asked runs.
+#[derive(Debug)]
+pub(super) struct RefreshHold {
+    pub(super) holder: String,
+    pub(super) millihertz: u32,
+    owner: Option<std::os::fd::OwnedFd>,
+}
+
+impl RefreshHold {
+    /// Whether the process that asked still runs: its pidfd turns readable
+    /// when it exits. A hold whose process is unknown stays.
+    pub(super) fn alive(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        let Some(owner) = &self.owner else {
+            return true;
+        };
+        let mut poll = libc::pollfd {
+            fd: owner.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd, no wait.
+        unsafe { libc::poll(&raw mut poll, 1, 0) == 0 }
+    }
 }
 
 /// Window events on their way to Flutter, and the windows its scene knows.
@@ -124,6 +154,8 @@ pub(super) struct RuntimeState {
     #[cfg(feature = "flutter")]
     pub(super) wifi_power_save: wifi_power_save::WifiPowerSave,
     #[cfg(feature = "flutter")]
+    pub(super) charge_hold: charge_hold::ChargeHold,
+    #[cfg(feature = "flutter")]
     pub(super) lights: lights::Lights,
     pub(super) pending: HashSet<crtc::Handle>,
     pub(super) completed_page_flips: VecDeque<PageFlipCompletion>,
@@ -131,6 +163,7 @@ pub(super) struct RuntimeState {
     pub(super) scanout_rebased: bool,
     pub(super) error: Option<String>,
     pub(super) lifecycle: LifecycleState,
+    pub(super) session_end: session_end::SessionEnd,
     pub(super) native_escape_shortcut: NativeEscapeShortcut,
     /// The "Like a Mac" key translation, after the shortcuts (`mac_keys`).
     #[cfg(feature = "flutter")]
@@ -277,11 +310,30 @@ impl RuntimeState {
             ControlEvent::UiDevelopment(request) => control.ui_development.push_back(request),
             ControlEvent::RepaintOutputs => control.repaint_outputs = true,
             ControlEvent::RepaintApp(app_id) => control.repaint_apps.push(app_id),
+            ControlEvent::RefreshHold {
+                holder,
+                millihertz,
+                owner,
+            } => {
+                control.refresh_holds.retain(|hold| hold.holder != holder);
+                match millihertz {
+                    Some(rate) => {
+                        info!(holder, millihertz = rate, "refresh: hold");
+                        control.refresh_holds.push(RefreshHold {
+                            holder,
+                            millihertz: rate,
+                            owner,
+                        });
+                    }
+                    None => info!(holder, "refresh: hold released"),
+                }
+            }
             ControlEvent::RebuildOutputs => {
                 info!("rebuilding output pools for a display color change");
                 self.kms_reconfigure_requested = true;
                 self.topology_dirty = true;
             }
+            ControlEvent::ReapplyGamma => self.gamma_reapply_requested = true,
             ControlEvent::OpenColorTuning => {
                 if !self
                     .plugin_actions
