@@ -403,7 +403,7 @@ struct SleepMonitorShared {
     /// Whether it is held now; changed only under `lid_switch_inhibitor`.
     lid_switch_held: AtomicBool,
     /// Wakes the monitor when `lid_switch_wanted` changes.
-    lid_switch_wake: crate::wakeup::Wakeup,
+    lid_switch_wake: denial_platform::wakeup::Wakeup,
     /// `LogindBlocks` as last read from logind.
     blocks: AtomicU8,
     /// `LidClosed` as last read from logind: 0 = unknown, 1 = open, 2 = closed.
@@ -431,7 +431,7 @@ impl SleepMonitorShared {
             lid_switch_inhibitor: Mutex::default(),
             lid_switch_wanted: AtomicBool::new(false),
             lid_switch_held: AtomicBool::new(false),
-            lid_switch_wake: crate::wakeup::Wakeup::new()?,
+            lid_switch_wake: denial_platform::wakeup::Wakeup::new()?,
             blocks: AtomicU8::new(0),
             lid_closed: AtomicU8::new(Self::LID_UNKNOWN),
             lid_closed_dirty: AtomicBool::new(false),
@@ -484,7 +484,7 @@ impl SleepMonitorShared {
             sleep = blocks.sleep,
             "logind block inhibitors changed"
         );
-        crate::loop_wake::wake();
+        denial_platform::loop_wake::wake();
     }
 
     fn blocks(&self) -> LogindBlocks {
@@ -498,7 +498,7 @@ impl SleepMonitorShared {
             return;
         }
         info!(on, "line power changed");
-        crate::loop_wake::wake();
+        denial_platform::loop_wake::wake();
     }
 
     fn line_power(&self) -> bool {
@@ -521,7 +521,7 @@ impl SleepMonitorShared {
         if let Some(closed) = closed {
             self.lid_closed_dirty.store(true, Ordering::Release);
             info!(closed, "logind lid state changed");
-            crate::loop_wake::wake();
+            denial_platform::loop_wake::wake();
         } else {
             self.lid_closed_dirty.store(false, Ordering::Release);
         }
@@ -626,7 +626,7 @@ impl SleepMonitorShared {
         *held = Some(inhibitor);
         self.lid_switch_held.store(true, Ordering::Release);
         drop(held);
-        crate::loop_wake::wake();
+        denial_platform::loop_wake::wake();
         true
     }
 
@@ -643,7 +643,7 @@ impl SleepMonitorShared {
         };
         let released = released.is_some();
         if released {
-            crate::loop_wake::wake();
+            denial_platform::loop_wake::wake();
         }
         released
     }

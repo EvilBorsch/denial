@@ -2536,7 +2536,7 @@ pub(in super::super) fn begin_shell_gesture(
     source: super::super::shell_gestures::ShellGestureSource,
     kind: super::super::wire::ShellGestureKind,
     progress: f64,
-    position: Option<Point<f64, Logical>>,
+    _position: Option<Point<f64, Logical>>,
 ) -> bool {
     let Some(gesture) = state.shell_gestures.begin(source, kind, progress) else {
         info!(

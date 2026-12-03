@@ -89,7 +89,7 @@ impl WindowLayoutKind {
     /// The layout a `deniald` that predates this one shows instead. Every
     /// release up to `eb16.tp1` rejects a settings file whose
     /// `windowLayout` it does not know, so the file keeps this value.
-    pub(super) const fn legacy_fallback(self) -> Self {
+    pub const fn legacy_fallback(self) -> Self {
         match self {
             Self::Screens => Self::Scrolling,
             other => other,
@@ -97,12 +97,12 @@ impl WindowLayoutKind {
     }
 
     /// Whether every `deniald` reads this value in a settings file.
-    pub(super) const fn is_legacy(self) -> bool {
+    pub const fn is_legacy(self) -> bool {
         !matches!(self, Self::Screens)
     }
 
     /// A strip that scrolls with three fingers.
-    pub(super) const fn scrolls_horizontally(self) -> bool {
+    pub const fn scrolls_horizontally(self) -> bool {
         matches!(self, Self::Scrolling | Self::Screens)
     }
 }
@@ -221,33 +221,93 @@ impl LayoutResizeEdges {
 
 /// One screen of the full-screen apps layout.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct LayoutScreen<WindowId> {
+pub struct LayoutScreen<WindowId> {
     /// Where the screen is, in output coordinates. Only the current screen
     /// lies on the output; the others are beside it, a gap away.
-    pub(super) rect: Rectangle<i32, Logical>,
+    pub rect: Rectangle<i32, Logical>,
     /// Its tiles in split order.
-    pub(super) windows: Vec<WindowId>,
+    pub windows: Vec<WindowId>,
     /// The tile that takes focus when the screen does.
-    pub(super) active: WindowId,
+    pub active: WindowId,
 }
 
 /// The most tiles one screen holds: halves, then quarters.
-pub(super) const MAX_SCREEN_TILES: usize = 4;
+pub const MAX_SCREEN_TILES: usize = 4;
 
 /// The boundary between the two sides of one split, which a plain pointer
 /// drag or a finger moves.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct LayoutDivider<WindowId> {
+pub struct LayoutDivider<WindowId> {
     /// A tile of the tree that holds the split; it finds the tree again.
-    pub(super) owner: WindowId,
+    pub owner: WindowId,
     /// The way from that tree's root to the split: `false` for its first
     /// side, `true` for its second.
-    pub(super) path: Vec<bool>,
+    pub path: Vec<bool>,
     /// `Horizontal`: the sides are left and right, the boundary is upright
     /// and moves along x.
-    pub(super) axis: LayoutAxis,
+    pub axis: LayoutAxis,
     /// The gap between the two sides, in output coordinates.
-    pub(super) rect: Rectangle<i32, Logical>,
+    pub rect: Rectangle<i32, Logical>,
+}
+
+/// The splits a client's resize from `edges` of `tile` drags: for each
+/// requested edge, the divider right beside it, whose gap starts where the
+/// tile ends and which spans the whole tile. `dividers` and `tile` come
+/// from one arrangement of the layout, so the edges meet exactly. Also the
+/// requested edges with no divider beside them: the screen's outer border,
+/// or a scrolling strip's column edge, which no split owns.
+pub fn edge_dividers<WindowId>(
+    dividers: &[LayoutDivider<WindowId>],
+    tile: Rectangle<i32, Logical>,
+    edges: LayoutResizeEdges,
+) -> (Vec<&LayoutDivider<WindowId>>, LayoutResizeEdges) {
+    let (left, top) = (tile.loc.x, tile.loc.y);
+    let (right, bottom) = (left + tile.size.w, top + tile.size.h);
+    let spans_rows =
+        |rect: Rectangle<i32, Logical>| rect.loc.y <= top && rect.loc.y + rect.size.h >= bottom;
+    let spans_columns =
+        |rect: Rectangle<i32, Logical>| rect.loc.x <= left && rect.loc.x + rect.size.w >= right;
+    let beside =
+        |wanted: bool, axis: LayoutAxis, meets: &dyn Fn(Rectangle<i32, Logical>) -> bool| {
+            if !wanted {
+                return None;
+            }
+            Some(
+                dividers
+                    .iter()
+                    .find(|divider| divider.axis == axis && meets(divider.rect)),
+            )
+        };
+    let sides = [
+        beside(edges.left, LayoutAxis::Horizontal, &|rect| {
+            rect.loc.x + rect.size.w == left && spans_rows(rect)
+        }),
+        beside(edges.right, LayoutAxis::Horizontal, &|rect| {
+            rect.loc.x == right && spans_rows(rect)
+        }),
+        beside(edges.top, LayoutAxis::Vertical, &|rect| {
+            rect.loc.y + rect.size.h == top && spans_columns(rect)
+        }),
+        beside(edges.bottom, LayoutAxis::Vertical, &|rect| {
+            rect.loc.y == bottom && spans_columns(rect)
+        }),
+    ];
+    let mut found = Vec::new();
+    let mut outer = LayoutResizeEdges::default();
+    let outer_flags = [
+        &mut outer.left,
+        &mut outer.right,
+        &mut outer.top,
+        &mut outer.bottom,
+    ];
+    for (side, outer_flag) in sides.into_iter().zip(outer_flags) {
+        match side {
+            Some(Some(divider)) => found.push(divider),
+            Some(None) => *outer_flag = true,
+            None => {}
+        }
+    }
+    (found, outer)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3451,7 +3511,7 @@ fn resolved_split_axis(
     })
 }
 
-pub(super) fn split_geometry_on_axis(
+pub fn split_geometry_on_axis(
     geometry: Rectangle<i32, Logical>,
     requested_gap: i32,
     requested_ratio: f64,

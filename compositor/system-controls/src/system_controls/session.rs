@@ -307,11 +307,7 @@ async fn monitor_sleep_transitions(
 /// suspend the kernel went through adds to it: logind reports a sleep the
 /// kernel refused, or that failed, as it reports one that happened.
 fn time_suspended() -> Duration {
-    use smithay::reexports::rustix::time::{ClockId, clock_gettime};
-    let monotonic = clock_gettime(ClockId::Monotonic);
-    let boottime = clock_gettime(ClockId::Boottime);
-    let since_boot = |time| Duration::try_from(time).expect("the clocks count from boot");
-    since_boot(boottime).saturating_sub(since_boot(monotonic))
+    denial_platform::time_suspended()
 }
 
 /// Publishes whether the system runs on line power: UPower's `OnBattery`
@@ -432,11 +428,6 @@ async fn acquire_sleep_delay(
         .map_err(|error| format!("logind Inhibit failed: {error}"))?;
     shared.install_delay_inhibitor(inhibitor.into());
     Ok(())
-}
-
-enum LogindSignal {
-    Sleep(Option<zbus::Message>),
-    Shutdown(Option<zbus::Message>),
 }
 
 async fn acquire_shutdown_delay(

@@ -277,65 +277,7 @@ fn same_split<'a>(
     })
 }
 
-/// The splits a client's resize from `edges` of `tile` drags: for each
-/// requested edge, the divider right beside it, whose gap starts where the
-/// tile ends and which spans the whole tile. `dividers` and `tile` come
-/// from one arrangement of the layout, so the edges meet exactly. Also the
-/// requested edges with no divider beside them: the screen's outer border,
-/// or a scrolling strip's column edge, which no split owns.
-pub(crate) fn edge_dividers<WindowId>(
-    dividers: &[LayoutDivider<WindowId>],
-    tile: Rectangle<i32, Logical>,
-    edges: LayoutResizeEdges,
-) -> (Vec<&LayoutDivider<WindowId>>, LayoutResizeEdges) {
-    let (left, top) = (tile.loc.x, tile.loc.y);
-    let (right, bottom) = (left + tile.size.w, top + tile.size.h);
-    let spans_rows =
-        |rect: Rectangle<i32, Logical>| rect.loc.y <= top && rect.loc.y + rect.size.h >= bottom;
-    let spans_columns =
-        |rect: Rectangle<i32, Logical>| rect.loc.x <= left && rect.loc.x + rect.size.w >= right;
-    let beside =
-        |wanted: bool, axis: LayoutAxis, meets: &dyn Fn(Rectangle<i32, Logical>) -> bool| {
-            if !wanted {
-                return None;
-            }
-            Some(
-                dividers
-                    .iter()
-                    .find(|divider| divider.axis == axis && meets(divider.rect)),
-            )
-        };
-    let sides = [
-        beside(edges.left, LayoutAxis::Horizontal, &|rect| {
-            rect.loc.x + rect.size.w == left && spans_rows(rect)
-        }),
-        beside(edges.right, LayoutAxis::Horizontal, &|rect| {
-            rect.loc.x == right && spans_rows(rect)
-        }),
-        beside(edges.top, LayoutAxis::Vertical, &|rect| {
-            rect.loc.y + rect.size.h == top && spans_columns(rect)
-        }),
-        beside(edges.bottom, LayoutAxis::Vertical, &|rect| {
-            rect.loc.y == bottom && spans_columns(rect)
-        }),
-    ];
-    let mut found = Vec::new();
-    let mut outer = LayoutResizeEdges::default();
-    let outer_flags = [
-        &mut outer.left,
-        &mut outer.right,
-        &mut outer.top,
-        &mut outer.bottom,
-    ];
-    for (side, outer_flag) in sides.into_iter().zip(outer_flags) {
-        match side {
-            Some(Some(divider)) => found.push(divider),
-            Some(None) => *outer_flag = true,
-            None => {}
-        }
-    }
-    (found, outer)
-}
+pub(crate) use denial_window_layout::edge_dividers;
 
 /// The cursor of a drag that moves `dividers`: the boundary's own resize
 /// shape, or a diagonal one for a corner that moves two.

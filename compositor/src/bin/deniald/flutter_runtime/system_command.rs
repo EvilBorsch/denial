@@ -1345,7 +1345,7 @@ mod presentation_cover_tests {
             .unwrap();
         assert_eq!(commands.take_presentation_cover_released(), NonZeroU64::new(5));
         // Neither touches the screenshot selection.
-        assert_eq!(commands.take_screenshot_prepared(), None);
+        assert_eq!(commands.take_screenshot_requested(), None);
         assert_eq!(commands.take_screenshot_cancelled(), None);
     }
 

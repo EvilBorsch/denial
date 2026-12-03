@@ -3437,7 +3437,7 @@ fn edge_paths(
     layout.prepare_arrange(OUTPUT, work_area, gap, LayoutAxis::Horizontal);
     let tile = geometry_of(&layout.arrange(OUTPUT, work_area, gap), window);
     let dividers = layout.dividers(OUTPUT, work_area, gap);
-    let (found, outer) = crate::wayland_frontend::edge_dividers(&dividers, tile, edges);
+    let (found, outer) = super::edge_dividers(&dividers, tile, edges);
     (
         found
             .into_iter()

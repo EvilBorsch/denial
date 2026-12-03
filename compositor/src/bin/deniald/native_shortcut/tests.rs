@@ -1123,6 +1123,7 @@ const OLDER_RELEASE_ACTIONS: &[&str] = &[
     "resizeShrinkHeight",
     "resetWindowHeight",
     "resetWindowWidth",
+    "cyclePresetWindowWidth",
     "windowSwitcher",
     "openClipboard",
     "captureRegion",
@@ -1176,7 +1177,7 @@ const OLDER_RELEASE_ACTIONS: &[&str] = &[
 
 fn older_deniald_accepts(bytes: &[u8]) -> bool {
     let file: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-    file["version"] == 12
+    file["version"] == 13
         && file["shortcuts"].as_array().unwrap().iter().all(|binding| {
             let target = &binding["target"];
             let target_ok = match target["type"].as_str() {
@@ -1222,7 +1223,7 @@ fn an_older_release_still_reads_the_shortcut_file() {
     let bytes = fs::read(&path).unwrap();
     assert!(older_deniald_accepts(&bytes));
     let file: ShortcutFile = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(file.version, 12);
+    assert_eq!(file.version, 13);
     assert!(
         file.shortcuts
             .iter()
