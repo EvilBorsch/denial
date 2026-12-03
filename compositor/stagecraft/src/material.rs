@@ -155,12 +155,24 @@ const SAMPLED: Access = (
     vk::PipelineStageFlags2::FRAGMENT_SHADER,
     vk::AccessFlags2::SHADER_SAMPLED_READ,
 );
-/// Contents discarded. The stages still order the new writes after an
-/// earlier submission's blits, passes and glass draws on the same images
-/// (a frost remade across frames); a rare path, so no finer mask.
-const DISCARDED: Access = (
+/// Старое содержимое не нужно; ждём только те стадии, которые реально
+/// могли читать/писать `tile` (glass, V-blur, blit) или `scratch` (H/V-blur),
+/// без `ALL_COMMANDS`, чтобы на Adreno не вставлять полный WAIT_FOR_IDLE.
+const DISCARDED_TILE: Access = (
     vk::ImageLayout::UNDEFINED,
-    vk::PipelineStageFlags2::ALL_COMMANDS,
+    vk::PipelineStageFlags2::from_raw(
+        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT.as_raw()
+            | vk::PipelineStageFlags2::FRAGMENT_SHADER.as_raw()
+            | vk::PipelineStageFlags2::BLIT.as_raw(),
+    ),
+    vk::AccessFlags2::NONE,
+);
+const DISCARDED_SCRATCH: Access = (
+    vk::ImageLayout::UNDEFINED,
+    vk::PipelineStageFlags2::from_raw(
+        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT.as_raw()
+            | vk::PipelineStageFlags2::FRAGMENT_SHADER.as_raw(),
+    ),
     vk::AccessFlags2::NONE,
 );
 
@@ -181,25 +193,26 @@ fn layer(level: u32) -> vk::ImageSubresourceLayers {
     }
 }
 
-/// Records `frost`'s making from `target`, which is outside a render pass
-/// in `COLOR_ATTACHMENT_OPTIMAL` and is left that way. The tile's last level
-/// ends `SHADER_READ_ONLY_OPTIMAL`.
+/// Готовит пачку независимых фрост-текстур из `target` за один цикл барьеров,
+/// не разрывая проходы рендеринга для непересекающихся материалов (например,
+/// плиток шторки или кнопок PIN). `target` входит и выходит в
+/// `COLOR_ATTACHMENT_OPTIMAL`, последний уровень каждого `tile` — в
+/// `SHADER_READ_ONLY_OPTIMAL`.
 ///
 /// # Safety
 /// `command` is recording, outside rendering; every handle is live until the
-/// submission completes.
-pub(super) unsafe fn record(
+/// submission completes, and all `frost` entries in `items` are distinct.
+pub(super) unsafe fn record_batch(
     gpu: &GpuInner,
     command: vk::CommandBuffer,
     target: &Image,
-    frost: &Frost,
-    plan: &FrostPlan,
+    items: &[(&Frost, &FrostPlan)],
 ) -> Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
     let d = &gpu.device;
     let blur = gpu.pipeline(Program::Blur, FROST_FORMAT)?;
-    let tile = frost.tile.image;
-    let levels = plan.levels();
-    let last = levels - 1;
     let dependency = |barriers: &[vk::ImageMemoryBarrier2]| {
         // SAFETY: upheld by the caller.
         unsafe {
@@ -210,25 +223,22 @@ pub(super) unsafe fn record(
         }
     };
     let whole = level_range(0, 1);
-    dependency(&[
-        barrier(target.image, whole, ATTACHMENT, BLIT_SOURCE),
-        barrier(tile, level_range(0, levels), DISCARDED, BLIT_DESTINATION),
-    ]);
-    // Target row y is memory row H - 1 - y: copy the region's memory rows
-    // upside down, so the tile is top-down in target pixels.
-    let (width0, height0) = plan.level_size(0);
-    // Level 0 halves the pixels it covers exactly (or copies the region).
-    let (covered_width, covered_height) = if plan.halvings > 0 {
-        FrostPlan::covered_extent(plan.region_size(), (width0, height0))
-    } else {
-        plan.region_size()
-    };
-    let [left, top] = [plan.region[0] as u32, plan.region[1] as u32];
-    let (right, bottom) = (left + covered_width, top + covered_height);
-    let height = target.size.1;
+    let mut barriers = Vec::with_capacity(items.len() * 2 + 1);
+    barriers.push(barrier(target.image, whole, ATTACHMENT, BLIT_SOURCE));
+    for &(frost, plan) in items {
+        barriers.push(barrier(
+            frost.tile.image,
+            level_range(0, plan.levels()),
+            DISCARDED_TILE,
+            BLIT_DESTINATION,
+        ));
+    }
+    dependency(&barriers);
+
     let blit = |source: vk::Image,
                 source_layer: u32,
                 from: [vk::Offset3D; 2],
+                dst: vk::Image,
                 to_level: u32,
                 to: [vk::Offset3D; 2],
                 filter: vk::Filter| {
@@ -243,79 +253,116 @@ pub(super) unsafe fn record(
                 command,
                 source,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                tile,
+                dst,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &[region],
                 filter,
             )
         }
     };
-    blit(
-        target.image,
-        0,
-        [
-            offset(left, height - bottom),
-            vk::Offset3D {
-                z: 1,
-                ..offset(right, height - top)
-            },
-        ],
-        0,
-        [
-            offset(0, height0),
-            vk::Offset3D {
-                z: 1,
-                ..offset(width0, 0)
-            },
-        ],
-        if plan.halvings > 0 {
-            vk::Filter::LINEAR
+
+    let target_height = target.size.1;
+    let mut max_levels = 1u32;
+    for &(frost, plan) in items {
+        max_levels = max_levels.max(plan.levels());
+        let (width0, height0) = plan.level_size(0);
+        let (covered_width, covered_height) = if plan.halvings > 0 {
+            FrostPlan::covered_extent(plan.region_size(), (width0, height0))
         } else {
-            vk::Filter::NEAREST
-        },
-    );
-    for level in 1..levels {
-        dependency(&[barrier(
-            tile,
-            level_range(level - 1, 1),
-            BLIT_DESTINATION,
-            BLIT_SOURCE,
-        )]);
-        let (to_width, to_height) = plan.level_size(level);
-        let (from_width, from_height) =
-            FrostPlan::covered_extent(plan.level_size(level - 1), (to_width, to_height));
+            plan.region_size()
+        };
+        let [left, top] = [plan.region[0] as u32, plan.region[1] as u32];
+        let (right, bottom) = (left + covered_width, top + covered_height);
         blit(
-            tile,
-            level - 1,
+            target.image,
+            0,
             [
-                offset(0, 0),
+                offset(left, target_height - bottom),
                 vk::Offset3D {
                     z: 1,
-                    ..offset(from_width, from_height)
+                    ..offset(right, target_height - top)
                 },
             ],
-            level,
+            frost.tile.image,
+            0,
             [
-                offset(0, 0),
+                offset(0, height0),
                 vk::Offset3D {
                     z: 1,
-                    ..offset(to_width, to_height)
+                    ..offset(width0, 0)
                 },
             ],
-            vk::Filter::LINEAR,
+            if plan.halvings > 0 {
+                vk::Filter::LINEAR
+            } else {
+                vk::Filter::NEAREST
+            },
         );
     }
-    dependency(&[
-        barrier(tile, level_range(last, 1), BLIT_DESTINATION, SAMPLED),
-        barrier(frost.scratch.image, whole, DISCARDED, ATTACHMENT),
-        barrier(target.image, whole, BLIT_SOURCE, ATTACHMENT),
-    ]);
-    let (width, height) = plan.level_size(last);
-    let area = vk::Rect2D {
-        offset: vk::Offset2D { x: 0, y: 0 },
-        extent: vk::Extent2D { width, height },
-    };
-    let pass = |into: &Image, from: &Image, constants: BlurPass| {
+
+    for level in 1..max_levels {
+        barriers.clear();
+        for &(frost, plan) in items {
+            if level < plan.levels() {
+                barriers.push(barrier(
+                    frost.tile.image,
+                    level_range(level - 1, 1),
+                    BLIT_DESTINATION,
+                    BLIT_SOURCE,
+                ));
+            }
+        }
+        dependency(&barriers);
+        for &(frost, plan) in items {
+            if level < plan.levels() {
+                let (to_width, to_height) = plan.level_size(level);
+                let (from_width, from_height) =
+                    FrostPlan::covered_extent(plan.level_size(level - 1), (to_width, to_height));
+                blit(
+                    frost.tile.image,
+                    level - 1,
+                    [
+                        offset(0, 0),
+                        vk::Offset3D {
+                            z: 1,
+                            ..offset(from_width, from_height)
+                        },
+                    ],
+                    frost.tile.image,
+                    level,
+                    [
+                        offset(0, 0),
+                        vk::Offset3D {
+                            z: 1,
+                            ..offset(to_width, to_height)
+                        },
+                    ],
+                    vk::Filter::LINEAR,
+                );
+            }
+        }
+    }
+
+    barriers.clear();
+    barriers.push(barrier(target.image, whole, BLIT_SOURCE, ATTACHMENT));
+    for &(frost, plan) in items {
+        let last = plan.levels() - 1;
+        barriers.push(barrier(
+            frost.tile.image,
+            level_range(last, 1),
+            BLIT_DESTINATION,
+            SAMPLED,
+        ));
+        barriers.push(barrier(
+            frost.scratch.image,
+            whole,
+            DISCARDED_SCRATCH,
+            ATTACHMENT,
+        ));
+    }
+    dependency(&barriers);
+
+    let pass = |into: &Image, from: &Image, area: vk::Rect2D, constants: BlurPass| {
         let color = [vk::RenderingAttachmentInfo::default()
             .image_view(into.view)
             .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -338,6 +385,19 @@ pub(super) unsafe fn record(
                     .layer_count(1)
                     .color_attachments(&color),
             );
+            d.cmd_set_viewport(
+                command,
+                0,
+                &[vk::Viewport {
+                    x: 0.0,
+                    y: 0.0,
+                    width: area.extent.width as f32,
+                    height: area.extent.height as f32,
+                    min_depth: 0.0,
+                    max_depth: 1.0,
+                }],
+            );
+            d.cmd_set_scissor(command, 0, &[area]);
             gpu.push.cmd_push_descriptor_set(
                 command,
                 vk::PipelineBindPoint::GRAPHICS,
@@ -360,54 +420,73 @@ pub(super) unsafe fn record(
             d.cmd_end_rendering(command);
         }
     };
-    // Both passes read and write the plan's texels at the top left of the
-    // last level's storage, clamped to them as the sampler clamps at an
-    // image's edges.
-    let (storage_width, storage_height) = frost.last_storage();
-    let (sw, sh) = (storage_width as f32, storage_height as f32);
-    let constants = |step: [f32; 2], sigma: f32, radius: f32| BlurPass {
-        limits: [
-            0.5 / sw,
-            0.5 / sh,
-            (width as f32 - 0.5) / sw,
-            (height as f32 - 0.5) / sh,
-        ],
-        step,
-        scale: [width as f32 / sw, height as f32 / sh],
-        sigma: sigma.max(0.0001),
-        radius: radius.clamp(0.0, 64.0),
+
+    let make_pass_params = |frost: &Frost, plan: &FrostPlan, horizontal: bool| {
+        let last = plan.levels() - 1;
+        let (width, height) = plan.level_size(last);
+        let area = vk::Rect2D {
+            offset: vk::Offset2D { x: 0, y: 0 },
+            extent: vk::Extent2D { width, height },
+        };
+        let (storage_width, storage_height) = frost.last_storage();
+        let (sw, sh) = (storage_width as f32, storage_height as f32);
+        let (step, sigma, radius) = if horizontal {
+            ([1.0 / sw, 0.0], plan.sigma[0], plan.radius[0])
+        } else {
+            ([0.0, 1.0 / sh], plan.sigma[1], plan.radius[1])
+        };
+        let constants = BlurPass {
+            limits: [
+                0.5 / sw,
+                0.5 / sh,
+                (width as f32 - 0.5) / sw,
+                (height as f32 - 0.5) / sh,
+            ],
+            step,
+            scale: [width as f32 / sw, height as f32 / sh],
+            sigma: sigma.max(0.0001),
+            radius: radius.clamp(0.0, 64.0),
+        };
+        (area, constants)
     };
+
     // SAFETY: upheld by the caller.
     unsafe {
         d.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, blur);
-        d.cmd_set_viewport(
-            command,
-            0,
-            &[vk::Viewport {
-                x: 0.0,
-                y: 0.0,
-                width: width as f32,
-                height: height as f32,
-                min_depth: 0.0,
-                max_depth: 1.0,
-            }],
-        );
-        d.cmd_set_scissor(command, 0, &[area]);
     }
-    pass(
-        &frost.scratch,
-        &frost.tile,
-        constants([1.0 / sw, 0.0], plan.sigma[0], plan.radius[0]),
-    );
-    dependency(&[
-        barrier(frost.scratch.image, whole, ATTACHMENT, SAMPLED),
-        barrier(tile, level_range(last, 1), SAMPLED, ATTACHMENT),
-    ]);
-    pass(
-        &frost.tile,
-        &frost.scratch,
-        constants([0.0, 1.0 / sh], plan.sigma[1], plan.radius[1]),
-    );
-    dependency(&[barrier(tile, level_range(last, 1), ATTACHMENT, SAMPLED)]);
+    for &(frost, plan) in items {
+        let (area, constants) = make_pass_params(frost, plan, true);
+        pass(&frost.scratch, &frost.tile, area, constants);
+    }
+
+    barriers.clear();
+    for &(frost, plan) in items {
+        let last = plan.levels() - 1;
+        barriers.push(barrier(frost.scratch.image, whole, ATTACHMENT, SAMPLED));
+        barriers.push(barrier(
+            frost.tile.image,
+            level_range(last, 1),
+            SAMPLED,
+            ATTACHMENT,
+        ));
+    }
+    dependency(&barriers);
+
+    for &(frost, plan) in items {
+        let (area, constants) = make_pass_params(frost, plan, false);
+        pass(&frost.tile, &frost.scratch, area, constants);
+    }
+
+    barriers.clear();
+    for &(frost, plan) in items {
+        let last = plan.levels() - 1;
+        barriers.push(barrier(
+            frost.tile.image,
+            level_range(last, 1),
+            ATTACHMENT,
+            SAMPLED,
+        ));
+    }
+    dependency(&barriers);
     Ok(())
 }

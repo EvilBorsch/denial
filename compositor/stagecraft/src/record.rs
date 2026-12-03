@@ -167,16 +167,7 @@ impl Draw {
     /// Target pixels the draw can change, rounded out; the whole target
     /// when it projects its quad.
     pub(super) fn bounds(&self, size: (u32, u32)) -> [i32; 4] {
-        const SLACK: f32 = 1e-3;
-        match self.target_rect(self.quad, size) {
-            Some([l, t, r, b]) => [
-                (l + SLACK).floor() as i32,
-                (t + SLACK).floor() as i32,
-                (r - SLACK).ceil() as i32,
-                (b - SLACK).ceil() as i32,
-            ],
-            None => [i32::MIN, i32::MIN, i32::MAX, i32::MAX],
-        }
+        quad_bounds(self.ndc, self.quad, size)
     }
 
     /// Whole target pixels `rect` (local) covers when the draw maps it
@@ -339,6 +330,50 @@ impl Draw {
         piece.quad = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
         piece
     }
+}
+
+/// Границы четырёхугольника `quad` в пикселях цели по всем 4 углам (с учётом поворота).
+/// При проективном преобразовании возвращает неограниченный прямоугольник.
+fn quad_bounds(ndc: [[f32; 4]; 3], quad: [f32; 4], (width, height): (u32, u32)) -> [i32; 4] {
+    let [x, y, w] = ndc;
+    if w[0] != 0.0 || w[1] != 0.0 || w[2] <= 0.0 {
+        return [i32::MIN, i32::MIN, i32::MAX, i32::MAX];
+    }
+    let project = |cx: f32, cy: f32| {
+        let nx = (x[0] * cx + x[1] * cy + x[2]) / w[2];
+        let ny = (y[0] * cx + y[1] * cy + y[2]) / w[2];
+        (
+            (nx + 1.0) * width as f32 * 0.5,
+            (1.0 - ny) * height as f32 * 0.5,
+        )
+    };
+    let mut left = f32::INFINITY;
+    let mut top = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    for (px, py) in [
+        project(quad[0], quad[1]),
+        project(quad[2], quad[1]),
+        project(quad[0], quad[3]),
+        project(quad[2], quad[3]),
+    ] {
+        left = left.min(px);
+        top = top.min(py);
+        right = right.max(px);
+        bottom = bottom.max(py);
+    }
+    const SLACK: f32 = 1e-3;
+    [
+        (left + SLACK).floor() as i32,
+        (top + SLACK).floor() as i32,
+        (right - SLACK).ceil() as i32,
+        (bottom - SLACK).ceil() as i32,
+    ]
+}
+
+/// Пересекаются ли два полуоткрытых прямоугольника в пикселях цели.
+pub(super) fn rects_intersect(a: [i32; 4], b: [i32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
 /// Where a window's client lies in the window's local frame: its
@@ -1273,6 +1308,11 @@ pub(super) struct Glass {
 const _: () = assert!(std::mem::size_of::<Glass>() == 368);
 
 impl Glass {
+    /// Границы материала в пикселях цели (по всем 4 углам с учётом поворота).
+    pub(super) fn bounds(&self, size: (u32, u32)) -> [i32; 4] {
+        quad_bounds(self.ndc, self.quad, size)
+    }
+
     /// Какие ветки glass.frag нужны этому материалу (`GLASS_FEATURE_*`).
     pub(super) fn features(&self) -> u32 {
         let mut features = 0;
