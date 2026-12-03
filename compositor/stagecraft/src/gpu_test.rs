@@ -1710,6 +1710,237 @@ fn a_slice_draws_alike_with_its_clips_compiled_out() {
     assert_eq!(first_difference, None, "first differing byte");
 }
 
+/// Специализированные варианты glass.frag (blur и glass) и window_glass.frag
+/// без клипов дают побитово те же пиксели, что и варианты с клипом на весь
+/// экран.
+#[test]
+#[ignore = "needs a GPU"]
+fn glass_and_window_glass_draw_alike_when_specialized() {
+    use denial_flutter_engine::scene::{Clip, WindowStyle};
+    let rig = rig(1, false);
+    let mut frame = Frame::new(&rig.gpu).expect("frame");
+    let everything = Clip {
+        scene_to_clip: Matrix3::IDENTITY,
+        rect: Rect {
+            left: -1.0,
+            top: -1.0,
+            right: W as f32 + 1.0,
+            bottom: H as f32 + 1.0,
+        },
+        radii: [[0.0; 2]; 4],
+        path: None,
+    };
+    let whole = Rect {
+        left: 0.0,
+        top: 0.0,
+        right: W as f32,
+        bottom: H as f32,
+    };
+    let local = record::tests::plain_local();
+    let ndc = record::ndc_from_target(W, H);
+
+    // 1. Glass и blur через glass.frag: без клипов против клипа на весь экран.
+    for is_glass in [false, true] {
+        let mut material = record::tests::glass_material([8.0, 8.0, 120.0, 80.0], [[12.0; 2]; 4]);
+        if !is_glass {
+            material.glass = None;
+        }
+        let mut drawn = Vec::new();
+        for clipped in [false, true] {
+            let mut clips = Vec::new();
+            let span = if clipped {
+                record::intern_clips(&[everything], ClipSpan::default(), &mut clips)
+            } else {
+                ClipSpan::default()
+            };
+            let built = record::material(
+                &material,
+                &local,
+                span,
+                &Matrix3::IDENTITY,
+                rig.target.size,
+            )
+            .expect("supported material")
+            .expect("visible material");
+            let expected_features = if is_glass {
+                record::GLASS_FEATURE_GLASS
+            } else {
+                0
+            } | if clipped {
+                record::GLASS_FEATURE_CLIPS
+            } else {
+                0
+            };
+            assert_eq!(built.glass.features(), expected_features);
+            let frost = Arc::new(Frost::new(&rig.gpu, built.plan).expect("frost"));
+            let (draws, mut steps) = scene(&rig, 1, false);
+            steps.push(Step::Material(MaterialStep {
+                record: 0,
+                plan: built.plan,
+                frost: Some(frost),
+                fresh: true,
+                below: 0,
+                made: 0,
+                frozen: None,
+                window: None,
+            }));
+            let done = frame
+                .submit(
+                    1,
+                    &rig.target,
+                    &draws,
+                    &[built.glass],
+                    &clips,
+                    &[],
+                    &[],
+                    &steps,
+                    &[],
+                    WHOLE,
+                    0,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("submit");
+            if let Some(done) = done {
+                assert!(wait_fd(done.as_fd(), 5000), "submission did not complete");
+            }
+            assert!(frame.idle());
+            drawn.push(
+                rig.target_buffer
+                    .map(0, 0, W, H, |mapping| mapping.buffer().to_vec())
+                    .expect("map target"),
+            );
+        }
+        assert!(drawn[0].iter().any(|&byte| byte != 0));
+        assert_eq!(
+            drawn[0].iter().zip(&drawn[1]).position(|(a, b)| a != b),
+            None,
+            "glass={is_glass}: first differing byte"
+        );
+    }
+
+    // 2. Полупрозрачное окно над стеклом через window_glass.frag (push-константа
+    //    pass.record + специализация клипов).
+    let mut translucent = Vec::with_capacity((W * H * 4) as usize);
+    for y in 0..H {
+        for x in 0..W {
+            // Премультиплицированный полупрозрачный пиксель (alpha = 128).
+            translucent.extend_from_slice(&[((x * 2) & 0x7f) as u8, ((y * 2) & 0x7f) as u8, 64, 128]);
+        }
+    }
+    let client_frame = crate::ShmTextureFrame::new_owned(W, H, 1, translucent).expect("SHM frame");
+    let client_image = rig.gpu.upload_image((W, H)).expect("client image");
+    let placement = record::Placement::new(whole, (W, H), None).expect("placement");
+    let style = WindowStyle {
+        bounds: whole,
+        content_bounds: whole,
+        material_bounds: None,
+        radius: 0.0,
+        frame_color: 0,
+        direct_texture: true,
+    };
+    let material = record::tests::glass_material([0.0, 0.0, W as f32, H as f32], [[0.0; 2]; 4]);
+    let mut drawn = Vec::new();
+    for (idx, clipped) in [false, true].into_iter().enumerate() {
+        let mut clips = Vec::new();
+        let span = if clipped {
+            record::intern_clips(&[everything], ClipSpan::default(), &mut clips)
+        } else {
+            ClipSpan::default()
+        };
+        let behind = record::window_material(
+            &material,
+            None,
+            &local,
+            ClipSpan::default(),
+            &Matrix3::IDENTITY,
+            rig.target.size,
+        )
+        .expect("supported material")
+        .expect("visible material");
+        let window = record::window(
+            &local,
+            span,
+            &ndc,
+            &style,
+            &Matrix3::IDENTITY,
+            1.0,
+            Some((&placement, (W, H))),
+        )
+        .expect("window draw")
+        .with_glass(0);
+        assert_eq!(
+            window.features(),
+            record::FEATURE_WINDOW | if clipped { record::FEATURE_CLIPS } else { 0 }
+        );
+        assert_eq!(behind.glass.window_features(), record::GLASS_FEATURE_GLASS);
+        let frost = Arc::new(Frost::new(&rig.gpu, behind.plan).expect("frost"));
+        let (mut draws, mut steps) = scene(&rig, 1, false);
+        let window_idx = draws.len() as u32;
+        draws.push(window);
+        steps.push(Step::Material(MaterialStep {
+            record: 0,
+            plan: behind.plan,
+            frost: Some(frost),
+            fresh: true,
+            below: 0,
+            made: 0,
+            frozen: None,
+            window: Some(WindowDraw {
+                draw: window_idx,
+                image: Arc::clone(&client_image),
+                look: Arc::clone(&rig.no_look),
+                nearest: false,
+                content: 0,
+                layers: None,
+            }),
+        }));
+        let uploads = if idx == 0 {
+            vec![Upload {
+                image: Arc::clone(&client_image),
+                frame: client_frame.clone(),
+                fresh: true,
+            }]
+        } else {
+            Vec::new()
+        };
+        let done = frame
+            .submit(
+                1,
+                &rig.target,
+                &draws,
+                &[behind.glass],
+                &clips,
+                &[],
+                &[],
+                &steps,
+                &uploads,
+                WHOLE,
+                0,
+                None,
+                None,
+                None,
+            )
+            .expect("submit");
+        if let Some(done) = done {
+            assert!(wait_fd(done.as_fd(), 5000), "submission did not complete");
+        }
+        assert!(frame.idle());
+        drawn.push(
+            rig.target_buffer
+                .map(0, 0, W, H, |mapping| mapping.buffer().to_vec())
+                .expect("map target"),
+        );
+    }
+    assert!(drawn[0].iter().any(|&byte| byte != 0));
+    assert_eq!(
+        drawn[0].iter().zip(&drawn[1]).position(|(a, b)| a != b),
+        None,
+        "window_glass: first differing byte"
+    );
+}
+
 /// The layers of `native_window_layers_merge_as_the_gles_pass`, drawn from
 /// their own images by one draw each time: as a texture, as a window and
 /// as a window over its material. The target shows what the merged image

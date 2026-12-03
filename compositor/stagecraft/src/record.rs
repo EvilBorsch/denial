@@ -28,6 +28,14 @@ pub(super) const FEATURE_STRIP: u32 = 4;
 pub(super) const FEATURE_LOOK: u32 = 8;
 pub(super) const FEATURES_ALL: u32 = FEATURE_WINDOW | FEATURE_CLIPS | FEATURE_STRIP | FEATURE_LOOK;
 
+/// Какие возможности glass.frag / window_glass.frag использует материал
+/// (`kGlassFeature*` в `shaders/glass.glsl`).
+pub(super) const GLASS_FEATURE_GLASS: u32 = 1;
+pub(super) const GLASS_FEATURE_CLIPS: u32 = 2;
+pub(super) const GLASS_FEATURE_EXTRA: u32 = 4;
+pub(super) const GLASS_FEATURES_ALL: u32 =
+    GLASS_FEATURE_GLASS | GLASS_FEATURE_CLIPS | GLASS_FEATURE_EXTRA;
+
 /// One clip; std430 layout of `Clip` in `shaders/clip.glsl`. A frame's
 /// clips live in their own buffer, and each draw or glass record names its
 /// run of them with a `ClipSpan`.
@@ -1263,6 +1271,40 @@ pub(super) struct Glass {
 }
 
 const _: () = assert!(std::mem::size_of::<Glass>() == 368);
+
+impl Glass {
+    /// Какие ветки glass.frag нужны этому материалу (`GLASS_FEATURE_*`).
+    pub(super) fn features(&self) -> u32 {
+        let mut features = 0;
+        if self.mode == MODE_GLASS {
+            features |= GLASS_FEATURE_GLASS;
+        }
+        if self.clip_count != 0 {
+            features |= GLASS_FEATURE_CLIPS;
+        }
+        if self.shaped_blur != 0
+            || self.overlay != [0.0; 4]
+            || self.material_opacity != 1.0
+            || self.dispersion > 0.0001
+        {
+            features |= GLASS_FEATURE_EXTRA;
+        }
+        features
+    }
+
+    /// Какие ветки glass_shading / materialCoverage нужны window_glass.frag
+    /// (клипы окна лежат в `Draw`).
+    pub(super) fn window_features(&self) -> u32 {
+        let mut features = 0;
+        if self.mode == MODE_GLASS {
+            features |= GLASS_FEATURE_GLASS;
+        }
+        if self.has_material_bounds != 0 || self.dispersion > 0.0001 {
+            features |= GLASS_FEATURE_EXTRA;
+        }
+        features
+    }
+}
 
 /// A record the composer fingerprints whole: `repr(C)` and only 4-byte
 /// fields, so every byte is a field and none is padding.

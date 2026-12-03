@@ -169,7 +169,8 @@ vec4 glass(vec2 target) {
   }
   const vec4 green = sampleFrost(target + displacement);
   vec3 rgb = straightRgb(green);
-  if (GLASS.dispersion > 0.0001 && any(notEqual(displacement, vec2(0.0)))) {
+  if (hasGlassFeature(kGlassFeatureExtra) && GLASS.dispersion > 0.0001 &&
+      any(notEqual(displacement, vec2(0.0)))) {
     const float chroma = GLASS.dispersion * 0.5;
     rgb.r = straightRgb(sampleFrost(target + displacement * (1.0 + chroma))).r;
     rgb.b = straightRgb(sampleFrost(target + displacement * (1.0 - chroma))).b;

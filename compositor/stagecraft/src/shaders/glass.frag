@@ -24,24 +24,36 @@ layout(location = 0) out vec4 frag_color;
 
 void main() {
   glass_index = pass.record;
-  const vec3 p = vec3(v_target, 1.0);
-  const vec3 scene = vec3(dot(GLASS.scene0.xyz, p), dot(GLASS.scene1.xyz, p),
-                          dot(GLASS.scene2.xyz, p));
-  // The first clip is read here, outside any branch or loop, at an index
-  // uniform across the draw, as GLASS is: Adreno then loads it once, in the
-  // shader preamble, instead of on every pixel. The clip region always
-  // holds records, so the read stays in bounds without clips too.
-  const Clip head = clips[GLASS.clip_first];
-  const float clip =
-      drawClipsCoverage(head, GLASS.clip_first, GLASS.clip_count, scene.xy / scene.z);
+  float clip = 1.0;
+  if (hasGlassFeature(kGlassFeatureClips)) {
+    const vec3 p = vec3(v_target, 1.0);
+    const vec3 scene = vec3(dot(GLASS.scene0.xyz, p), dot(GLASS.scene1.xyz, p),
+                            dot(GLASS.scene2.xyz, p));
+    // The first clip is read here, outside any branch or loop, at an index
+    // uniform across the draw, as GLASS is: Adreno then loads it once, in the
+    // shader preamble, instead of on every pixel. The clip region always
+    // holds records, so the read stays in bounds without clips too.
+    const Clip head = clips[GLASS.clip_first];
+    clip = drawClipsCoverage(head, GLASS.clip_first, GLASS.clip_count, scene.xy / scene.z);
+  }
   // No discard: derivatives stay defined for the whole quad.
   // A turned blur's edge, antialiased over one physical pixel as
   // Impeller's analytic edges; before any branch, it takes derivatives.
-  const float bounds = GLASS.shaped_blur != 0u ? edge(boundsDistance(v_target)) : 1.0;
-  const vec4 material = GLASS.mode == kModeGlass ? glass(v_target) : sampleFrost(v_target);
-  // Frozen glass's overlay within the surface, over the faded material;
-  // a no-op for every other material.
-  const vec4 overlay = GLASS.overlay * glass_coverage;
-  frag_color = (overlay + material * GLASS.material_opacity * (1.0 - overlay.a)) *
-               (GLASS.opacity * clip * bounds);
+  const float bounds =
+      (hasGlassFeature(kGlassFeatureExtra) && GLASS.shaped_blur != 0u)
+          ? edge(boundsDistance(v_target))
+          : 1.0;
+  const vec4 material =
+      (hasGlassFeature(kGlassFeatureGlass) && GLASS.mode == kModeGlass)
+          ? glass(v_target)
+          : sampleFrost(v_target);
+  if (hasGlassFeature(kGlassFeatureExtra)) {
+    // Frozen glass's overlay within the surface, over the faded material;
+    // a no-op for every other material.
+    const vec4 overlay = GLASS.overlay * glass_coverage;
+    frag_color = (overlay + material * GLASS.material_opacity * (1.0 - overlay.a)) *
+                 (GLASS.opacity * clip * bounds);
+  } else {
+    frag_color = material * (GLASS.opacity * clip);
+  }
 }

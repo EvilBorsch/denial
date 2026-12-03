@@ -73,17 +73,24 @@ pub(super) enum Program {
     /// Slices, client textures and windows, specialized for the
     /// `record::FEATURE_*` its draws use.
     Compose { features: u32 },
-    /// A material's frost, plain or as glass.
-    Glass,
+    /// A material's frost, plain or as glass, specialized for `GLASS_FEATURE_*`.
+    Glass { features: u32 },
     /// One direction of the frost's Gaussian; renders frost images.
     Blur,
-    /// A window over its material: the client and the frost in one draw.
-    WindowGlass,
+    /// A window over its material: the client and the frost in one draw,
+    /// specialized for the draw's `FEATURE_*` and the material's `GLASS_FEATURE_*`.
+    WindowGlass {
+        draw_features: u32,
+        glass_features: u32,
+    },
     /// `Compose` for a native window drawn from its layers (`Layers`),
     /// specialized for the `record::FEATURE_*` its draws use.
     ComposeLayered { features: u32 },
     /// `WindowGlass` for a native window drawn from its layers.
-    WindowGlassLayered,
+    WindowGlassLayered {
+        draw_features: u32,
+        glass_features: u32,
+    },
 }
 
 impl Program {
@@ -92,13 +99,21 @@ impl Program {
         Self::Compose {
             features: record::FEATURES_ALL,
         },
-        Self::Glass,
+        Self::Glass {
+            features: record::GLASS_FEATURES_ALL,
+        },
         Self::Blur,
-        Self::WindowGlass,
+        Self::WindowGlass {
+            draw_features: record::FEATURES_ALL,
+            glass_features: record::GLASS_FEATURE_GLASS | record::GLASS_FEATURE_EXTRA,
+        },
         Self::ComposeLayered {
             features: record::FEATURES_ALL,
         },
-        Self::WindowGlassLayered,
+        Self::WindowGlassLayered {
+            draw_features: record::FEATURES_ALL,
+            glass_features: record::GLASS_FEATURE_GLASS | record::GLASS_FEATURE_EXTRA,
+        },
     ];
 
     fn spirv(self) -> (&'static [u8], &'static [u8]) {
@@ -107,7 +122,7 @@ impl Program {
                 include_bytes!("shaders/compose.vert.spv"),
                 include_bytes!("shaders/compose.frag.spv"),
             ),
-            Self::Glass => (
+            Self::Glass { .. } => (
                 include_bytes!("shaders/glass.vert.spv"),
                 include_bytes!("shaders/glass.frag.spv"),
             ),
@@ -115,7 +130,7 @@ impl Program {
                 include_bytes!("shaders/blur.vert.spv"),
                 include_bytes!("shaders/blur.frag.spv"),
             ),
-            Self::WindowGlass => (
+            Self::WindowGlass { .. } => (
                 include_bytes!("shaders/compose.vert.spv"),
                 include_bytes!("shaders/window_glass.frag.spv"),
             ),
@@ -123,7 +138,7 @@ impl Program {
                 include_bytes!("shaders/compose_layered.vert.spv"),
                 include_bytes!("shaders/compose_layered.frag.spv"),
             ),
-            Self::WindowGlassLayered => (
+            Self::WindowGlassLayered { .. } => (
                 include_bytes!("shaders/compose_layered.vert.spv"),
                 include_bytes!("shaders/window_glass_layered.frag.spv"),
             ),
@@ -1049,8 +1064,8 @@ impl GpuInner {
             .iter()
             .position(|own| std::mem::discriminant(own) == std::mem::discriminant(&program))
             .expect("every program has modules")];
-        // The first compose pipeline of a format is built with every other
-        // specialization of it, so no later frame waits for one to compile.
+        // Первое обращение к программе собирает типовые специализации пачкой,
+        // чтобы последующие кадры не ждали компиляцию шейдеров.
         let programs: Vec<Program> = match program {
             Program::Compose { .. } => (0..=record::FEATURES_ALL)
                 .map(|features| Program::Compose { features })
@@ -1058,22 +1073,96 @@ impl GpuInner {
             Program::ComposeLayered { .. } => (0..=record::FEATURES_ALL)
                 .map(|features| Program::ComposeLayered { features })
                 .collect(),
-            _ => vec![program],
+            Program::Glass { .. } => (0..=record::GLASS_FEATURES_ALL)
+                .map(|features| Program::Glass { features })
+                .collect(),
+            Program::WindowGlass {
+                draw_features,
+                glass_features,
+            } => {
+                let mut list = Vec::with_capacity(5);
+                for clips in [0, record::FEATURE_CLIPS] {
+                    for mode in [0, record::GLASS_FEATURE_GLASS] {
+                        list.push(Program::WindowGlass {
+                            draw_features: record::FEATURE_WINDOW | clips,
+                            glass_features: mode,
+                        });
+                    }
+                }
+                let requested = Program::WindowGlass {
+                    draw_features,
+                    glass_features,
+                };
+                if !list.contains(&requested) {
+                    list.push(requested);
+                }
+                list
+            }
+            Program::WindowGlassLayered {
+                draw_features,
+                glass_features,
+            } => {
+                let mut list = Vec::with_capacity(5);
+                for clips in [0, record::FEATURE_CLIPS] {
+                    for mode in [0, record::GLASS_FEATURE_GLASS] {
+                        list.push(Program::WindowGlassLayered {
+                            draw_features: record::FEATURE_WINDOW | clips,
+                            glass_features: mode,
+                        });
+                    }
+                }
+                let requested = Program::WindowGlassLayered {
+                    draw_features,
+                    glass_features,
+                };
+                if !list.contains(&requested) {
+                    list.push(requested);
+                }
+                list
+            }
+            Program::Blur => vec![Program::Blur],
         };
-        // compose.frag's and window_glass.frag's `kFeatures`; shaders
-        // without it ignore the entry.
-        let features: Vec<[u8; 4]> = programs
-            .iter()
-            .map(|program| match *program {
-                Program::Compose { features } | Program::ComposeLayered { features } => features,
-                _ => record::FEATURES_ALL,
-            })
-            .map(u32::to_ne_bytes)
+        let programs: Vec<Program> = programs
+            .into_iter()
+            .filter(|candidate| !pipelines.contains_key(&(*candidate, format, layout)))
             .collect();
-        let entries = [vk::SpecializationMapEntry::default()
-            .constant_id(0)
-            .offset(0)
-            .size(std::mem::size_of::<u32>())];
+        // constant_id 0 = kFeatures (draw_varyings.glsl),
+        // constant_id 1 = kGlassFeatures (glass.glsl). Шейдеры без константы
+        // её запись игнорируют.
+        let features: Vec<[u8; 8]> = programs
+            .iter()
+            .map(|program| {
+                let (draw, glass) = match *program {
+                    Program::Compose { features } | Program::ComposeLayered { features } => {
+                        (features, record::GLASS_FEATURES_ALL)
+                    }
+                    Program::Glass { features } => (record::FEATURES_ALL, features),
+                    Program::WindowGlass {
+                        draw_features,
+                        glass_features,
+                    }
+                    | Program::WindowGlassLayered {
+                        draw_features,
+                        glass_features,
+                    } => (draw_features, glass_features),
+                    Program::Blur => (record::FEATURES_ALL, record::GLASS_FEATURES_ALL),
+                };
+                let mut bytes = [0u8; 8];
+                bytes[..4].copy_from_slice(&draw.to_ne_bytes());
+                bytes[4..].copy_from_slice(&glass.to_ne_bytes());
+                bytes
+            })
+            .collect();
+        let entries = [
+            vk::SpecializationMapEntry::default()
+                .constant_id(0)
+                .offset(0)
+                .size(std::mem::size_of::<u32>()),
+            vk::SpecializationMapEntry::default()
+                .constant_id(1)
+                .offset(std::mem::size_of::<u32>() as u32)
+                .size(std::mem::size_of::<u32>()),
+        ];
         let specializations: Vec<_> = features
             .iter()
             .map(|data| {
@@ -2204,10 +2293,8 @@ pub(super) struct Repair<'a> {
 /// The composer's pipelines for one target format.
 struct Pipelines {
     compose: [vk::Pipeline; record::FEATURES_ALL as usize + 1],
-    glass: vk::Pipeline,
-    window_glass: vk::Pipeline,
+    glass: [vk::Pipeline; record::GLASS_FEATURES_ALL as usize + 1],
     compose_layered: [vk::Pipeline; record::FEATURES_ALL as usize + 1],
-    window_glass_layered: vk::Pipeline,
 }
 
 /// A native window's layers merged into its image before the frame draws:
@@ -3200,7 +3287,24 @@ impl Frame {
                     format,
                 )?;
             }
+            let mut glass = [vk::Pipeline::null(); record::GLASS_FEATURES_ALL as usize + 1];
+            for (features, slot) in glass.iter_mut().enumerate() {
+                *slot = gpu.pipeline(
+                    Program::Glass {
+                        features: features as u32,
+                    },
+                    format,
+                )?;
+            }
             let mut compose_layered = [vk::Pipeline::null(); record::FEATURES_ALL as usize + 1];
+            // Прогреваем типовые варианты window_glass заранее на первом кадре формата.
+            let _ = gpu.pipeline(
+                Program::WindowGlass {
+                    draw_features: record::FEATURE_WINDOW,
+                    glass_features: 0,
+                },
+                format,
+            )?;
             if layered {
                 for (features, slot) in compose_layered.iter_mut().enumerate() {
                     *slot = gpu.pipeline(
@@ -3210,16 +3314,18 @@ impl Frame {
                         format,
                     )?;
                 }
+                let _ = gpu.pipeline(
+                    Program::WindowGlassLayered {
+                        draw_features: record::FEATURE_WINDOW,
+                        glass_features: 0,
+                    },
+                    format,
+                )?;
             }
             Ok(Pipelines {
                 compose,
-                glass: gpu.pipeline(Program::Glass, format)?,
-                window_glass: gpu.pipeline(Program::WindowGlass, format)?,
+                glass,
                 compose_layered,
-                window_glass_layered: match layered {
-                    true => gpu.pipeline(Program::WindowGlassLayered, format)?,
-                    false => vk::Pipeline::null(),
-                },
             })
         };
         let target_pipelines = pipelines(target.format)?;
@@ -3643,10 +3749,10 @@ impl Frame {
                 }
             };
             // The glass program's record index (glass.frag's `GlassPass`).
-            let push_glass = |record: u32| {
+            let push_glass = |layout: vk::PipelineLayout, record: u32| {
                 d.cmd_push_constants(
                     command,
-                    gpu.layout,
+                    layout,
                     vk::ShaderStageFlags::FRAGMENT,
                     0,
                     &record.to_ne_bytes(),
@@ -3666,12 +3772,8 @@ impl Frame {
                 let Pipelines {
                     compose,
                     glass,
-                    window_glass,
                     compose_layered,
-                    window_glass_layered,
                 } = pipelines;
-                let (glass, window_glass, window_glass_layered) =
-                    (*glass, *window_glass, *window_glass_layered);
                 begin(into, area, vk::AttachmentLoadOp::CLEAR);
                 pipeline.set(vk::Pipeline::null());
                 let mut bound: Option<(vk::ImageView, bool, vk::ImageView)> = None;
@@ -3735,9 +3837,10 @@ impl Frame {
                             ..
                         }) => {
                             bound = None;
-                            use_pipeline(glass);
+                            let features = glasses[*record as usize].features();
+                            use_pipeline(glass[features as usize]);
                             push_images(image, false, None, None);
-                            push_glass(*record);
+                            push_glass(gpu.layout, *record);
                             d.cmd_draw(command, 4, 1, 0, *record);
                             stamp(Some(gpu_timing::GLASS));
                         }
@@ -3755,19 +3858,31 @@ impl Frame {
                             }
                             bound = None;
                             if let Some(window) = &material.window {
+                                let draw_features =
+                                    draws[window.draw as usize].features() | record::FEATURE_WINDOW;
+                                let glass_features =
+                                    glasses[material.record as usize].window_features();
                                 match &window.layers {
                                     Some(layers) => {
-                                        use_pipeline(window_glass_layered);
+                                        use_pipeline(gpu.pipeline(
+                                            Program::WindowGlassLayered {
+                                                draw_features,
+                                                glass_features,
+                                            },
+                                            into.format,
+                                        )?);
                                         push_layers(layers, window.nearest);
                                     }
-                                    None if window.image.ycbcr.is_some() => {
+                                    None => {
                                         use_pipeline(gpu.pipeline_for(
-                                            Program::WindowGlass,
+                                            Program::WindowGlass {
+                                                draw_features,
+                                                glass_features,
+                                            },
                                             into.format,
                                             &window.image,
-                                        )?)
+                                        )?);
                                     }
-                                    None => use_pipeline(window_glass),
                                 }
                                 push_images(
                                     &window.image,
@@ -3775,12 +3890,14 @@ impl Frame {
                                     Some(&window.look),
                                     Some(&frost.tile),
                                 );
+                                push_glass(gpu.layout_for(&window.image), material.record);
                                 d.cmd_draw(command, 4, 1, 0, window.draw);
                                 stamp(Some(gpu_timing::WINDOW_GLASS));
                             } else {
-                                use_pipeline(glass);
+                                let features = glasses[material.record as usize].features();
+                                use_pipeline(glass[features as usize]);
                                 push_images(&frost.tile, false, None, None);
-                                push_glass(material.record);
+                                push_glass(gpu.layout, material.record);
                                 d.cmd_draw(command, 4, 1, 0, material.record);
                                 stamp(Some(gpu_timing::GLASS));
                             }

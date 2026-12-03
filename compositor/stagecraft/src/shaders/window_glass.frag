@@ -10,6 +10,12 @@
 layout(set = 1, binding = 0) uniform sampler2D surface_texture;
 layout(set = 1, binding = 1) uniform sampler2D frost_texture;
 
+// Индекс записи Glass передаётся push-константой, как в glass.frag: так он
+// однороден на весь draw, и Adreno выносит чтение GLASS из SSBO в preamble.
+layout(push_constant) uniform GlassPass {
+  uint record;
+} pass;
+
 #define DRAW_VARYING in
 #include "draw_varyings.glsl"
 layout(location = 0) out vec4 frag_color;
@@ -20,7 +26,7 @@ layout(location = 0) out vec4 frag_color;
 // Inside the window's material bounds, when it has them (a popup's
 // geometry inside its client-drawn shadow).
 float materialCoverage() {
-  if (GLASS.has_material_bounds == 0u) {
+  if (!hasGlassFeature(kGlassFeatureExtra) || GLASS.has_material_bounds == 0u) {
     return 1.0;
   }
   const vec4 bounds = GLASS.quad;
@@ -31,9 +37,11 @@ float materialCoverage() {
 }
 
 void main() {
-  glass_index = v_flags.w;
-  const float clip =
-      drawClipsCoverage(DRAW_CLIP_HEAD, v_clip_first, v_flags.y, v_scene.xy / v_scene.z);
+  glass_index = pass.record;
+  const float clip = hasFeature(kFeatureClips)
+                         ? drawClipsCoverage(DRAW_CLIP_HEAD, v_clip_first, v_flags.y,
+                                             v_scene.xy / v_scene.z)
+                         : 1.0;
   float outer;
   float inner;
   windowCoverage(v_local, outer, inner);
@@ -46,7 +54,9 @@ void main() {
     // Fragment rows run top-down in memory, target pixels bottom-up.
     const vec2 target = vec2(gl_FragCoord.x, GLASS.target_height - gl_FragCoord.y);
     const vec4 backdrop =
-        GLASS.mode == kModeGlass ? glass(target) : sampleFrost(target);
+        (hasGlassFeature(kGlassFeatureGlass) && GLASS.mode == kModeGlass)
+            ? glass(target)
+            : sampleFrost(target);
     surface += backdrop * material * (1.0 - surface.a);
   }
   // Disjoint coverages avoid double blending at the inner AA edge.

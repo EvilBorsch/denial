@@ -6,6 +6,18 @@
 const uint kModeBlur = 0u;
 const uint kModeGlass = 1u;
 
+// Какие возможности материала использует пайплайн (`record::GLASS_FEATURE_*`).
+// Ненужные ветки (glass(), клипы, дисперсия, оверлей, material bounds)
+// компилятор выкидывает без изменения результата.
+layout(constant_id = 1) const uint kGlassFeatures = 0xffffffffu;
+const uint kGlassFeatureGlass = 1u;
+const uint kGlassFeatureClips = 2u;
+const uint kGlassFeatureExtra = 4u;
+
+bool hasGlassFeature(uint feature) {
+  return (kGlassFeatures & feature) != 0u;
+}
+
 struct Glass {
   // Target pixels to normalized device coordinates and to scene
   // coordinates (for the clips), rows of projective 3x3 matrices.
