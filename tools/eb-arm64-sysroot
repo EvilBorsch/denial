@@ -23,7 +23,7 @@ PACKAGES=(
     libc6-dev libgcc-s1
     libdrm-dev libgbm-dev libegl-dev libgles-dev
     libinput-dev libudev-dev libxkbcommon-dev libseat-dev libwayland-dev
-    libpam0g-dev libpulse-dev libsystemd-dev libfontconfig-dev
+    libpam0g-dev libpulse-dev libsystemd-dev libfontconfig-dev libpolkit-agent-1-dev
 )
 
 [[ "$(id -u)" == 0 ]] || { printf '%s must run as root\n' "$0" >&2; exit 1; }
