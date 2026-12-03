@@ -361,7 +361,7 @@ class _DashboardDetailClipper extends CustomClipper<RRect> {
       rect != oldClipper.rect || radius != oldClipper.radius;
 }
 
-class DesktopDashboardCardLayout extends StatelessWidget {
+class DesktopDashboardCardLayout extends ConsumerWidget {
   const DesktopDashboardCardLayout({
     required this.volume,
     this.quickToggles,
@@ -376,7 +376,14 @@ class DesktopDashboardCardLayout extends StatelessWidget {
   final Widget bluetooth;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    // A computer without a Bluetooth adapter, or without BlueZ, has nothing
+    // the card could control. An adapter that is off or blocked still counts.
+    final bluetoothShown = ref.watch(
+      bluetoothProvider.select(
+        (state) => state.initializing || state.available,
+      ),
+    );
     return SingleChildScrollView(
       primary: false,
       child: Column(
@@ -386,7 +393,8 @@ class DesktopDashboardCardLayout extends StatelessWidget {
           const SizedBox(height: 12),
           ?quickToggles,
           powerModes,
-          SizedBox(height: _dashboardBluetoothMaxHeight, child: bluetooth),
+          if (bluetoothShown)
+            SizedBox(height: _dashboardBluetoothMaxHeight, child: bluetooth),
         ],
       ),
     );
@@ -488,29 +496,23 @@ class _DashboardProfile extends ConsumerWidget {
     final avatarPath = ref
         .watch(desktopProfileStoreProvider)
         .avatarPath(profile);
-    return Tooltip(
-      message: userName,
-      excludeFromSemantics: true,
-      child: Semantics(
-        container: true,
-        label: userName,
-        child: ExcludeSemantics(
-          child: Row(
-            children: [
-              ProfileAvatar(path: avatarPath),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  userName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.shellTheme.text.cardTitle.copyWith(
-                    fontSize: 14,
-                  ),
-                ),
+    return Semantics(
+      container: true,
+      label: userName,
+      child: ExcludeSemantics(
+        child: Row(
+          children: [
+            ProfileAvatar(path: avatarPath),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                userName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.shellTheme.text.cardTitle.copyWith(fontSize: 14),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

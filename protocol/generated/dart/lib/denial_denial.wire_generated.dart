@@ -783,7 +783,8 @@ enum ShortcutActionKind {
   ResizeGrowHeight(56),
   ResizeShrinkHeight(57),
   ResetWindowHeight(58),
-  ResetWindowWidth(59);
+  ResetWindowWidth(59),
+  CyclePresetWindowWidth(60);
 
   final int value;
   const ShortcutActionKind(this.value);
@@ -850,6 +851,7 @@ enum ShortcutActionKind {
       case 57: return ShortcutActionKind.ResizeShrinkHeight;
       case 58: return ShortcutActionKind.ResetWindowHeight;
       case 59: return ShortcutActionKind.ResetWindowWidth;
+      case 60: return ShortcutActionKind.CyclePresetWindowWidth;
       default: throw StateError('Invalid value $value for bit flag enum');
     }
   }
@@ -858,7 +860,7 @@ enum ShortcutActionKind {
       value == null ? null : ShortcutActionKind.fromValue(value);
 
   static const int minValue = 0;
-  static const int maxValue = 59;
+  static const int maxValue = 60;
   static const fb.Reader<ShortcutActionKind> reader = _ShortcutActionKindReader();
 }
 
@@ -3302,6 +3304,97 @@ class DisplayOutputObjectBuilder extends fb.ObjectBuilder {
     return fbBuilder.buffer;
   }
 }
+class WorkAreaReservation {
+  WorkAreaReservation._(this._bc, this._bcOffset);
+  factory WorkAreaReservation(List<int> bytes) {
+    final rootRef = fb.BufferContext.fromBytes(bytes);
+    return reader.read(rootRef, 0);
+  }
+
+  static const fb.Reader<WorkAreaReservation> reader = _WorkAreaReservationReader();
+
+  final fb.BufferContext _bc;
+  final int _bcOffset;
+
+  SystemBarSide get side => SystemBarSide.fromValue(const fb.Uint8Reader().vTableGet(_bc, _bcOffset, 4, 4));
+  double get thickness => const fb.Float64Reader().vTableGet(_bc, _bcOffset, 6, 0.0);
+  List<int>? get monitorIds => const fb.ListReader<int>(fb.Int64Reader()).vTableGetNullable(_bc, _bcOffset, 8);
+
+  @override
+  String toString() {
+    return 'WorkAreaReservation{side: ${side}, thickness: ${thickness}, monitorIds: ${monitorIds}}';
+  }
+}
+
+class _WorkAreaReservationReader extends fb.TableReader<WorkAreaReservation> {
+  const _WorkAreaReservationReader();
+
+  @override
+  WorkAreaReservation createObject(fb.BufferContext bc, int offset) => 
+    WorkAreaReservation._(bc, offset);
+}
+
+class WorkAreaReservationBuilder {
+  WorkAreaReservationBuilder(this.fbBuilder);
+
+  final fb.Builder fbBuilder;
+
+  void begin() {
+    fbBuilder.startTable(3);
+  }
+
+  int addSide(SystemBarSide? side) {
+    fbBuilder.addUint8(0, side?.value);
+    return fbBuilder.offset;
+  }
+  int addThickness(double? thickness) {
+    fbBuilder.addFloat64(1, thickness);
+    return fbBuilder.offset;
+  }
+  int addMonitorIdsOffset(int? offset) {
+    fbBuilder.addOffset(2, offset);
+    return fbBuilder.offset;
+  }
+
+  int finish() {
+    return fbBuilder.endTable();
+  }
+}
+
+class WorkAreaReservationObjectBuilder extends fb.ObjectBuilder {
+  final SystemBarSide? _side;
+  final double? _thickness;
+  final List<int>? _monitorIds;
+
+  WorkAreaReservationObjectBuilder({
+    SystemBarSide? side,
+    double? thickness,
+    List<int>? monitorIds,
+  })
+      : _side = side,
+        _thickness = thickness,
+        _monitorIds = monitorIds;
+
+  /// Finish building, and store into the [fbBuilder].
+  @override
+  int finish(fb.Builder fbBuilder) {
+    final int? monitorIdsOffset = _monitorIds == null ? null
+        : fbBuilder.writeListInt64(_monitorIds!);
+    fbBuilder.startTable(3);
+    fbBuilder.addUint8(0, _side?.value);
+    fbBuilder.addFloat64(1, _thickness);
+    fbBuilder.addOffset(2, monitorIdsOffset);
+    return fbBuilder.endTable();
+  }
+
+  /// Convenience method to serialize to byte list.
+  @override
+  Uint8List toBytes([String? fileIdentifier]) {
+    final fbBuilder = fb.Builder(deduplicateTables: false);
+    fbBuilder.finish(finish(fbBuilder), fileIdentifier);
+    return fbBuilder.buffer;
+  }
+}
 class DisplayLayout {
   DisplayLayout._(this._bc, this._bcOffset);
   factory DisplayLayout(List<int> bytes) {
@@ -3326,10 +3419,11 @@ class DisplayLayout {
   double get systemBarThickness => const fb.Float64Reader().vTableGet(_bc, _bcOffset, 22, 0.0);
   double get maximizePadding => const fb.Float64Reader().vTableGet(_bc, _bcOffset, 24, 0.0);
   List<int>? get systemBarMonitorIds => const fb.ListReader<int>(fb.Int64Reader()).vTableGetNullable(_bc, _bcOffset, 26);
+  List<WorkAreaReservation>? get workAreaReservations => const fb.ListReader<WorkAreaReservation>(WorkAreaReservation.reader).vTableGetNullable(_bc, _bcOffset, 28);
 
   @override
   String toString() {
-    return 'DisplayLayout{epoch: ${epoch}, globalOrigin: ${globalOrigin}, logicalSize: ${logicalSize}, pixelSize: ${pixelSize}, engineScale: ${engineScale}, tickerMonitorId: ${tickerMonitorId}, systemBarMonitorId: ${systemBarMonitorId}, systemBarSide: ${systemBarSide}, outputs: ${outputs}, systemBarThickness: ${systemBarThickness}, maximizePadding: ${maximizePadding}, systemBarMonitorIds: ${systemBarMonitorIds}}';
+    return 'DisplayLayout{epoch: ${epoch}, globalOrigin: ${globalOrigin}, logicalSize: ${logicalSize}, pixelSize: ${pixelSize}, engineScale: ${engineScale}, tickerMonitorId: ${tickerMonitorId}, systemBarMonitorId: ${systemBarMonitorId}, systemBarSide: ${systemBarSide}, outputs: ${outputs}, systemBarThickness: ${systemBarThickness}, maximizePadding: ${maximizePadding}, systemBarMonitorIds: ${systemBarMonitorIds}, workAreaReservations: ${workAreaReservations}}';
   }
 }
 
@@ -3347,7 +3441,7 @@ class DisplayLayoutBuilder {
   final fb.Builder fbBuilder;
 
   void begin() {
-    fbBuilder.startTable(12);
+    fbBuilder.startTable(13);
   }
 
   int addEpoch(int? epoch) {
@@ -3398,6 +3492,10 @@ class DisplayLayoutBuilder {
     fbBuilder.addOffset(11, offset);
     return fbBuilder.offset;
   }
+  int addWorkAreaReservationsOffset(int? offset) {
+    fbBuilder.addOffset(12, offset);
+    return fbBuilder.offset;
+  }
 
   int finish() {
     return fbBuilder.endTable();
@@ -3417,6 +3515,7 @@ class DisplayLayoutObjectBuilder extends fb.ObjectBuilder {
   final double? _systemBarThickness;
   final double? _maximizePadding;
   final List<int>? _systemBarMonitorIds;
+  final List<WorkAreaReservationObjectBuilder>? _workAreaReservations;
 
   DisplayLayoutObjectBuilder({
     int? epoch,
@@ -3431,6 +3530,7 @@ class DisplayLayoutObjectBuilder extends fb.ObjectBuilder {
     double? systemBarThickness,
     double? maximizePadding,
     List<int>? systemBarMonitorIds,
+    List<WorkAreaReservationObjectBuilder>? workAreaReservations,
   })
       : _epoch = epoch,
         _globalOrigin = globalOrigin,
@@ -3443,7 +3543,8 @@ class DisplayLayoutObjectBuilder extends fb.ObjectBuilder {
         _outputs = outputs,
         _systemBarThickness = systemBarThickness,
         _maximizePadding = maximizePadding,
-        _systemBarMonitorIds = systemBarMonitorIds;
+        _systemBarMonitorIds = systemBarMonitorIds,
+        _workAreaReservations = workAreaReservations;
 
   /// Finish building, and store into the [fbBuilder].
   @override
@@ -3452,7 +3553,9 @@ class DisplayLayoutObjectBuilder extends fb.ObjectBuilder {
         : fbBuilder.writeList(_outputs!.map((b) => b.getOrCreateOffset(fbBuilder)).toList());
     final int? systemBarMonitorIdsOffset = _systemBarMonitorIds == null ? null
         : fbBuilder.writeListInt64(_systemBarMonitorIds!);
-    fbBuilder.startTable(12);
+    final int? workAreaReservationsOffset = _workAreaReservations == null ? null
+        : fbBuilder.writeList(_workAreaReservations!.map((b) => b.getOrCreateOffset(fbBuilder)).toList());
+    fbBuilder.startTable(13);
     fbBuilder.addUint64(0, _epoch);
     if (_globalOrigin != null) {
       fbBuilder.addStruct(1, _globalOrigin!.finish(fbBuilder));
@@ -3471,6 +3574,7 @@ class DisplayLayoutObjectBuilder extends fb.ObjectBuilder {
     fbBuilder.addFloat64(9, _systemBarThickness);
     fbBuilder.addFloat64(10, _maximizePadding);
     fbBuilder.addOffset(11, systemBarMonitorIdsOffset);
+    fbBuilder.addOffset(12, workAreaReservationsOffset);
     return fbBuilder.endTable();
   }
 
@@ -3511,14 +3615,16 @@ class WindowRequest {
   WireRect? get placeShare => WireRect.reader.vTableGetNullable(_bc, _bcOffset, 32);
   WireInsets? get frameMargins => WireInsets.reader.vTableGetNullable(_bc, _bcOffset, 34);
   WireInsets? get maximizedFrameMargins => WireInsets.reader.vTableGetNullable(_bc, _bcOffset, 36);
-  int get targetWindowId => const fb.Uint64Reader().vTableGet(_bc, _bcOffset, 38, 0);
-  int get screenSide => const fb.Uint32Reader().vTableGet(_bc, _bcOffset, 40, 0);
-  bool get before => const fb.BoolReader().vTableGet(_bc, _bcOffset, 42, false);
-  double get splitRatio => const fb.Float64Reader().vTableGet(_bc, _bcOffset, 44, 0.0);
+  List<WorkAreaReservation>? get workAreaReservations => const fb.ListReader<WorkAreaReservation>(WorkAreaReservation.reader).vTableGetNullable(_bc, _bcOffset, 38);
+  List<double>? get reservationThicknesses => const fb.ListReader<double>(fb.Float64Reader()).vTableGetNullable(_bc, _bcOffset, 40);
+  int get targetWindowId => const fb.Uint64Reader().vTableGet(_bc, _bcOffset, 42, 0);
+  int get screenSide => const fb.Uint32Reader().vTableGet(_bc, _bcOffset, 44, 0);
+  bool get before => const fb.BoolReader().vTableGet(_bc, _bcOffset, 46, false);
+  double get splitRatio => const fb.Float64Reader().vTableGet(_bc, _bcOffset, 48, 0.0);
 
   @override
   String toString() {
-    return 'WindowRequest{kind: ${kind}, windowId: ${windowId}, geometry: ${geometry}, appId: ${appId}, title: ${title}, systemBarSide: ${systemBarSide}, systemBarMonitorIds: ${systemBarMonitorIds}, flags: ${flags}, monitorId: ${monitorId}, workspaceId: ${workspaceId}, systemBarThickness: ${systemBarThickness}, maximizePadding: ${maximizePadding}, windowDeltas: ${windowDeltas}, placeKind: ${placeKind}, placeShare: ${placeShare}, frameMargins: ${frameMargins}, maximizedFrameMargins: ${maximizedFrameMargins}, targetWindowId: ${targetWindowId}, screenSide: ${screenSide}, before: ${before}, splitRatio: ${splitRatio}}';
+    return 'WindowRequest{kind: ${kind}, windowId: ${windowId}, geometry: ${geometry}, appId: ${appId}, title: ${title}, systemBarSide: ${systemBarSide}, systemBarMonitorIds: ${systemBarMonitorIds}, flags: ${flags}, monitorId: ${monitorId}, workspaceId: ${workspaceId}, systemBarThickness: ${systemBarThickness}, maximizePadding: ${maximizePadding}, windowDeltas: ${windowDeltas}, placeKind: ${placeKind}, placeShare: ${placeShare}, frameMargins: ${frameMargins}, maximizedFrameMargins: ${maximizedFrameMargins}, workAreaReservations: ${workAreaReservations}, reservationThicknesses: ${reservationThicknesses}, targetWindowId: ${targetWindowId}, screenSide: ${screenSide}, before: ${before}, splitRatio: ${splitRatio}}';
   }
 }
 
@@ -3536,7 +3642,7 @@ class WindowRequestBuilder {
   final fb.Builder fbBuilder;
 
   void begin() {
-    fbBuilder.startTable(21);
+    fbBuilder.startTable(23);
   }
 
   int addKind(WindowRequestKind? kind) {
@@ -3607,20 +3713,28 @@ class WindowRequestBuilder {
     fbBuilder.addStruct(16, offset);
     return fbBuilder.offset;
   }
+  int addWorkAreaReservationsOffset(int? offset) {
+    fbBuilder.addOffset(17, offset);
+    return fbBuilder.offset;
+  }
+  int addReservationThicknessesOffset(int? offset) {
+    fbBuilder.addOffset(18, offset);
+    return fbBuilder.offset;
+  }
   int addTargetWindowId(int? targetWindowId) {
-    fbBuilder.addUint64(17, targetWindowId);
+    fbBuilder.addUint64(19, targetWindowId);
     return fbBuilder.offset;
   }
   int addScreenSide(int? screenSide) {
-    fbBuilder.addUint32(18, screenSide);
+    fbBuilder.addUint32(20, screenSide);
     return fbBuilder.offset;
   }
   int addBefore(bool? before) {
-    fbBuilder.addBool(19, before);
+    fbBuilder.addBool(21, before);
     return fbBuilder.offset;
   }
   int addSplitRatio(double? splitRatio) {
-    fbBuilder.addFloat64(20, splitRatio);
+    fbBuilder.addFloat64(22, splitRatio);
     return fbBuilder.offset;
   }
 
@@ -3647,6 +3761,8 @@ class WindowRequestObjectBuilder extends fb.ObjectBuilder {
   final WireRectObjectBuilder? _placeShare;
   final WireInsetsObjectBuilder? _frameMargins;
   final WireInsetsObjectBuilder? _maximizedFrameMargins;
+  final List<WorkAreaReservationObjectBuilder>? _workAreaReservations;
+  final List<double>? _reservationThicknesses;
   final int? _targetWindowId;
   final int? _screenSide;
   final bool? _before;
@@ -3670,6 +3786,8 @@ class WindowRequestObjectBuilder extends fb.ObjectBuilder {
     WireRectObjectBuilder? placeShare,
     WireInsetsObjectBuilder? frameMargins,
     WireInsetsObjectBuilder? maximizedFrameMargins,
+    List<WorkAreaReservationObjectBuilder>? workAreaReservations,
+    List<double>? reservationThicknesses,
     int? targetWindowId,
     int? screenSide,
     bool? before,
@@ -3692,6 +3810,8 @@ class WindowRequestObjectBuilder extends fb.ObjectBuilder {
         _placeShare = placeShare,
         _frameMargins = frameMargins,
         _maximizedFrameMargins = maximizedFrameMargins,
+        _workAreaReservations = workAreaReservations,
+        _reservationThicknesses = reservationThicknesses,
         _targetWindowId = targetWindowId,
         _screenSide = screenSide,
         _before = before,
@@ -3706,7 +3826,11 @@ class WindowRequestObjectBuilder extends fb.ObjectBuilder {
         : fbBuilder.writeString(_title!);
     final int? systemBarMonitorIdsOffset = _systemBarMonitorIds == null ? null
         : fbBuilder.writeListInt64(_systemBarMonitorIds!);
-    fbBuilder.startTable(21);
+    final int? workAreaReservationsOffset = _workAreaReservations == null ? null
+        : fbBuilder.writeList(_workAreaReservations!.map((b) => b.getOrCreateOffset(fbBuilder)).toList());
+    final int? reservationThicknessesOffset = _reservationThicknesses == null ? null
+        : fbBuilder.writeListFloat64(_reservationThicknesses!);
+    fbBuilder.startTable(23);
     fbBuilder.addUint8(0, _kind?.value);
     fbBuilder.addUint64(1, _windowId);
     if (_geometry != null) {
@@ -3732,10 +3856,12 @@ class WindowRequestObjectBuilder extends fb.ObjectBuilder {
     if (_maximizedFrameMargins != null) {
       fbBuilder.addStruct(16, _maximizedFrameMargins!.finish(fbBuilder));
     }
-    fbBuilder.addUint64(17, _targetWindowId);
-    fbBuilder.addUint32(18, _screenSide);
-    fbBuilder.addBool(19, _before);
-    fbBuilder.addFloat64(20, _splitRatio);
+    fbBuilder.addOffset(17, workAreaReservationsOffset);
+    fbBuilder.addOffset(18, reservationThicknessesOffset);
+    fbBuilder.addUint64(19, _targetWindowId);
+    fbBuilder.addUint32(20, _screenSide);
+    fbBuilder.addBool(21, _before);
+    fbBuilder.addFloat64(22, _splitRatio);
     return fbBuilder.endTable();
   }
 

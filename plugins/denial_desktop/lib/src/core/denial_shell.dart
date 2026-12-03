@@ -42,6 +42,7 @@ import 'shell_runtime_bindings.dart';
 import 'shell_secure_stage.dart';
 import '../features/setup/first_user_setup_layer.dart';
 import '../widgets/lock/lock_screen_layer.dart';
+import '../widgets/session/session_ending_screen.dart';
 
 const _shellDragDevices = <PointerDeviceKind>{
   PointerDeviceKind.touch,
@@ -64,14 +65,14 @@ class DenialShell extends ConsumerWidget {
     required this.desktop,
     this.pairingSurfaceBuilder,
     this.onLocked,
-    this.desktopWorkArea,
+    this.desktopWorkAreas = const [],
   });
 
   final DenialShellScene mobile;
   final DenialShellScene desktop;
   final DenialPairingSurfaceBuilder? pairingSurfaceBuilder;
   final DenialShellEffect? onLocked;
-  final ShellWorkArea? desktopWorkArea;
+  final List<ShellWorkArea> desktopWorkAreas;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -136,14 +137,10 @@ class DenialShell extends ConsumerWidget {
       focusedWindowOpacity: appearance.focusedWindowOpacity,
       unfocusedWindowOpacity: appearance.unfocusedWindowOpacity,
       roundedWindowFrame: appearance.roundedWindowFrame,
+      liquidAnimations: appearance.liquidAnimations,
     );
-    final screenshotHidesCursor = ref.watch(
-      screenshotSelectionProvider.select(
-        (session) => session?.hidesCursor ?? false,
-      ),
-    );
-    // Nor does the frame a presentation switch freezes as its cover.
-    final hideCursor = screenshotHidesCursor || presentationSwitch.waiting;
+    // The frame a presentation switch freezes as its cover hides the cursor.
+    final hideCursor = presentationSwitch.waiting;
     final scene = effectivePresentation == ReferenceShellProfile.mobile
         ? _PhoneDeskScene(
             split: split,
@@ -193,11 +190,11 @@ class DenialShell extends ConsumerWidget {
     return ShellRuntimeBindings(
       mobilePresentation: effectivePresentation == ReferenceShellProfile.mobile,
       deskBeside: split != null,
-      workArea:
+      workAreas:
           effectivePresentation == ReferenceShellProfile.desktop ||
               split != null
-          ? desktopWorkArea
-          : null,
+          ? desktopWorkAreas
+          : const [],
       pairingSurfaceBuilder: pairingSurfaceBuilder,
       onLocked: onLocked,
       child: AnimatedShellTheme(
@@ -211,7 +208,14 @@ class DenialShell extends ConsumerWidget {
           child: LowBatteryNotificationBinding(
             child: _ShellEnvironment(
               profile: effectivePresentation,
-              child: DesktopBenchmarkBinding(child: content),
+              child: DesktopBenchmarkBinding(
+                // Over everything, the lock screen and cursor included, while
+                // the session ends.
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [content, const SessionEndingScreen()],
+                ),
+              ),
             ),
           ),
         ),

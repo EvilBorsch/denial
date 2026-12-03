@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use denial_core::topology::{OutputId, OutputTransform, PixelRect, PixelSize, RenderViewId};
@@ -9,10 +9,10 @@ use denial_core::volition::{self, CommitId, PlaneCommit, PlaneProperties, Submis
 use smithay::backend::drm::DrmDevice;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::reexports::calloop::ping::Ping;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::flutter_runtime::{FlutterRuntime, ReadyOutputFrame};
-use super::frame_scheduler::{FrameTick, OutputFrameRequest};
+use super::frame_scheduler::{CaptureCursorDemand, FrameCursor, FrameTick, OutputFrameRequest};
 use super::kms_render::output_plane_state;
 use super::kms_state::{OutputSwapchains, Scanout};
 use super::{
@@ -23,9 +23,18 @@ use super::{
 mod delivery_trace;
 #[path = "output_scheduler/hardware_cursor.rs"]
 mod hardware_cursor;
+#[path = "output_scheduler/plane_probe.rs"]
+mod plane_probe;
+#[path = "output_scheduler/refresh_switch.rs"]
+mod refresh_switch;
 use delivery_trace::{DeliveryFrame, DeliveryTrace, Outcome as DeliveryOutcome};
+use denial_stagecraft::plane_candidates;
 pub(crate) use hardware_cursor::CursorSprite;
 use hardware_cursor::HardwareCursor;
+use plane_probe::PlaneProbe;
+use refresh_switch::RefreshSwitch;
+pub(super) use refresh_switch::millihertz;
+use smithay::reexports::drm::control::Mode;
 
 const OUTPUT_SCHEDULER_AUDIT_INTERVAL: Duration = Duration::from_secs(1);
 /// A nonblocking atomic commit should retire on the next display edge.  Give
@@ -68,10 +77,88 @@ struct OutputFrame {
     delivery: Option<DeliveryFrame>,
     index: usize,
     capture_revision: u64,
-    screenshot_request_id: Option<u64>,
     request: OutputFrameRequest,
     submitted_at: Instant,
     feedback: Vec<crate::surface_feedback::SurfaceFeedback>,
+    /// A direct frame: the cover on the primary plane, the output buffer's
+    /// region above it on an overlay plane.
+    direct: Option<DirectHold>,
+}
+
+/// A direct frame's client buffer and its framebuffer. Held while the frame
+/// is on its way and on screen, so the client gets the buffer back only once
+/// the flip replacing it completes.
+struct DirectHold {
+    direct: denial_stagecraft::plane_candidates::Direct,
+    framebuffer: Option<Arc<crate::kms_state::ScanoutFramebuffer>>,
+    /// The primary plane's colour properties for a YCbCr cover.
+    colour: Vec<(smithay::reexports::drm::control::property::Handle, u64)>,
+}
+
+impl DirectHold {
+    /// What the frame's commit sets: the client's buffer on the primary
+    /// plane, its pixels shown and its colour conversion, and the output
+    /// buffer's region above it on the overlay, or the overlay as it is.
+    fn commit(&self) -> DirectCommit<'_> {
+        let fixed = |value: f32| (f64::from(value) * 65536.0).round() as u64;
+        let [l, t, r, b] = self.direct.buffer.source;
+        DirectCommit {
+            client: self
+                .framebuffer
+                .as_ref()
+                .expect("a direct frame's framebuffer is made before its commit")
+                .handle(),
+            source: [fixed(l), fixed(t), fixed(r - l), fixed(b - t)],
+            colour: &self.colour,
+            overlay: self.direct.overlay.filter(|_| !self.direct.kept),
+            transparent: self.direct.transparent,
+            height: self.direct.buffer.target[3] as u32,
+            kept: self.direct.kept,
+            key: self.direct.key,
+            acquire: self
+                .direct
+                .buffer
+                .guard
+                .as_ref()
+                .and_then(|guard| guard.pending_acquire().cloned()),
+        }
+    }
+}
+
+/// A direct frame's commit (`DirectHold::commit`).
+struct DirectCommit<'a> {
+    client: smithay::reexports::drm::control::framebuffer::Handle,
+    /// SRC_X, SRC_Y, SRC_W, SRC_H in 16.16.
+    source: [u64; 4],
+    colour: &'a [(smithay::reexports::drm::control::property::Handle, u64)],
+    /// The region to draw on the overlay (Stagecraft's target pixels);
+    /// None when nothing lies above or the overlay keeps its buffer.
+    overlay: Option<[i32; 4]>,
+    /// The overlay was drawn into the output buffer's transparent overlay
+    /// buffer, not into the output buffer.
+    transparent: bool,
+    /// The output's height, which turns target rows into memory rows.
+    height: u32,
+    kept: bool,
+    key: Option<u64>,
+    /// The client's buffer latched before its producer finished it: the
+    /// flip waits for this fence.
+    acquire: Option<Arc<std::os::fd::OwnedFd>>,
+}
+
+impl std::fmt::Debug for DirectHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectHold")
+            .field("direct", &self.direct)
+            .field(
+                "framebuffer",
+                &self
+                    .framebuffer
+                    .as_ref()
+                    .map(|framebuffer| framebuffer.handle()),
+            )
+            .finish()
+    }
 }
 
 /// How long recent frames took from their tick to the end of rendering. It
@@ -97,9 +184,6 @@ impl ProductionEstimate {
 }
 
 fn ready_target_elapsed(frame: &OutputFrame, presented_at: Instant) -> bool {
-    if frame.screenshot_request_id.is_some() {
-        return false;
-    }
     let tolerance = ELAPSED_READY_TARGET_TOLERANCE.min(frame.request.tick.interval / 4);
     frame
         .request
@@ -418,10 +502,23 @@ fn plane_commit(scanout: &Scanout, size: PixelSize) -> Result<PlaneCommit, Box<d
 
 struct OutputPipeline {
     cursor: Option<HardwareCursor>,
+    /// Direct scanout, block 2: what a plane could have shown.
+    planes: PlaneProbe,
     output_id: OutputId,
     scanout_index: usize,
     scanning: usize,
-    scanning_screenshot_request_id: Option<u64>,
+    /// The frame on screen is direct: its client buffer, held.
+    scanning_direct: Option<DirectHold>,
+    /// The latch of the surface the last direct frame published showed,
+    /// set while this output scans it out (`ScanoutLatch`).
+    latched: Option<Arc<denial_kms::client_release::ScanoutLatch>>,
+    /// Whether the last commit queued left the overlay plane on.
+    overlay_on: bool,
+    /// What the overlay plane shows (`Direct::key`), when a frame may keep
+    /// it; `scanning` is its output buffer once that frame is on screen.
+    overlay_key: Option<u64>,
+    /// Where the frame on screen shows the cursor.
+    scanning_cursor: FrameCursor,
     frames: OutputPipelineFrames,
     powering_off: bool,
     wake_modeset: Option<WakeModeset>,
@@ -433,6 +530,39 @@ struct OutputPipeline {
     /// Variable refresh: the panel waits for each frame, so there is no
     /// fixed edge for a late frame to miss.
     vrr: bool,
+    /// On a variable refresh output, how long the panel may go without a new
+    /// frame before Denial shows the current one again (`refresh_idle_vrr`).
+    vrr_hold: Option<Duration>,
+    /// When KMS last showed a frame here: a presented frame or an idle refresh.
+    last_scanout_at: Instant,
+}
+
+/// Room before the panel's longest wait, for the refresh to reach KMS.
+const VRR_HOLD_MARGIN: Duration = Duration::from_millis(2);
+/// The minimum assumed for a panel whose EDID states none.
+const VRR_FALLBACK_MINIMUM_HZ: u32 = 60;
+
+/// A variable refresh panel that waits past its minimum rate falls into the
+/// driver's low frame rate compensation, which repeats frames on its own
+/// schedule; the first frames after the wait then miss a refresh. Showing
+/// the current frame again just inside the minimum keeps the panel in range.
+fn vrr_hold(scanout: &Scanout) -> Option<Duration> {
+    if !scanout.output.vrr_enabled {
+        return None;
+    }
+    let edid = crate::output_color::minimum_refresh(scanout.surface.device_fd(), scanout.output.id);
+    let minimum = edid.unwrap_or(VRR_FALLBACK_MINIMUM_HZ).max(1);
+    let hold = Duration::from_secs(1)
+        .div_f64(f64::from(minimum))
+        .saturating_sub(VRR_HOLD_MARGIN);
+    info!(
+        output = scanout.output.name,
+        minimum_hz = minimum,
+        from_edid = edid.is_some(),
+        hold_ms = hold.as_secs_f64() * 1000.,
+        "variable refresh output repeats its frame while idle"
+    );
+    Some(hold)
 }
 
 impl OutputPipeline {
@@ -446,36 +576,15 @@ impl OutputPipeline {
     fn renders_ahead(&self) -> bool {
         !self.vrr
             && self.frames.ready.as_ref().is_some_and(|ready| {
-                ready.screenshot_request_id.is_none()
-                    && !self.production.reaches_next_edge(
-                        ready.request.tick.interval,
-                        kms_submit_lead(self.blanking, ready.request.tick.nominal_interval),
-                    )
+                !self.production.reaches_next_edge(
+                    ready.request.tick.interval,
+                    kms_submit_lead(self.blanking, ready.request.tick.nominal_interval),
+                )
             })
     }
 }
 
-/// An output renders its next frame while the previous one is still on the
-/// GPU, once frames take longer than a refresh allows. Frames that fit a
-/// refresh and VRR outputs are unaffected. DENIAL_RENDER_AHEAD=0 turns it
-/// off: a frame then starts only after the previous one has left for KMS.
-pub(super) fn render_ahead() -> bool {
-    static RENDER_AHEAD: OnceLock<bool> = OnceLock::new();
-    *RENDER_AHEAD
-        .get_or_init(|| render_ahead_enabled(std::env::var("DENIAL_RENDER_AHEAD").as_deref()))
-}
-
-fn render_ahead_enabled(value: Result<&str, &std::env::VarError>) -> bool {
-    match value {
-        Err(std::env::VarError::NotPresent) => true,
-        Ok("0") => false,
-        Ok("1") => true,
-        _ => {
-            warn!("DENIAL_RENDER_AHEAD must be 0 or 1; rendering ahead disabled");
-            false
-        }
-    }
-}
+use super::kms_state::render_ahead;
 
 #[derive(Debug)]
 struct WakeModeset {
@@ -553,6 +662,51 @@ struct OutputSchedulerAudit {
     target_to_presentation_by_output: Vec<AuditLatency>,
     deadline_to_presentation_by_output: Vec<AuditLatency>,
     presentation_interval_by_output: Vec<AuditLatency>,
+    /// Frames shown a refresh or more after their target, per output, and the
+    /// latest of them with the moment each stage finished.
+    late_frames_by_output: Vec<u64>,
+    worst_late_frame_by_output: Vec<Option<LateFrame>>,
+}
+
+/// One frame that reached the panel at least half a refresh after its
+/// target. Each stage is the time it finished, in microseconds relative to
+/// the target: negative is early.
+#[derive(Clone, Copy, Debug)]
+struct LateFrame {
+    late_us: i64,
+    interval_us: i64,
+    render_deadline_us: i64,
+    ready_us: Option<i64>,
+    gpu_done_us: Option<i64>,
+    submitted_us: Option<i64>,
+}
+
+impl LateFrame {
+    /// The first stage past its limit: Flutter past its render deadline, the
+    /// GPU or the submission past the target. Otherwise everything was in
+    /// time and the panel latched the frame an edge later.
+    fn slow_stage(&self) -> &'static str {
+        if self
+            .ready_us
+            .is_some_and(|ready| ready > self.render_deadline_us)
+        {
+            "flutter"
+        } else if self.gpu_done_us.is_some_and(|done| done > 0) {
+            "gpu"
+        } else if self.submitted_us.is_some_and(|submitted| submitted > 0) {
+            "compositor"
+        } else {
+            "display"
+        }
+    }
+}
+
+fn relative_us(time: Instant, origin: Instant) -> i64 {
+    if time >= origin {
+        i64::try_from(time.duration_since(origin).as_micros()).unwrap_or(i64::MAX)
+    } else {
+        -i64::try_from(origin.duration_since(time).as_micros()).unwrap_or(i64::MAX)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -665,6 +819,8 @@ impl OutputSchedulerAudit {
             presentation_interval_by_output: std::iter::repeat_with(AuditLatency::default)
                 .take(output_count)
                 .collect(),
+            late_frames_by_output: vec![0; output_count],
+            worst_late_frame_by_output: vec![None; output_count],
         }
     }
 
@@ -777,12 +933,14 @@ impl OutputSchedulerAudit {
     fn record_presentation(
         &mut self,
         output_index: usize,
+        buffer_index: Option<usize>,
         observed_at: Instant,
-        render_deadline: Instant,
-        presentation_target: Instant,
+        tick: &FrameTick,
         sequence: Option<u64>,
         physical_timestamp: bool,
     ) {
+        let render_deadline = tick.render_deadline;
+        let presentation_target = tick.presentation_target;
         self.maybe_report();
         self.presentations = self.presentations.saturating_add(1);
         let delivered_at = Instant::now();
@@ -793,6 +951,7 @@ impl OutputSchedulerAudit {
             }
         }
         if physical_timestamp {
+            self.record_lateness(output_index, buffer_index, observed_at, tick);
             self.physical_presentations += 1;
             self.presentation_delivery
                 .record(delivered_at.saturating_duration_since(observed_at));
@@ -861,6 +1020,76 @@ impl OutputSchedulerAudit {
             }
         }
         *last_sequence = Some(sequence);
+    }
+
+    fn record_lateness(
+        &mut self,
+        output_index: usize,
+        buffer_index: Option<usize>,
+        observed_at: Instant,
+        tick: &FrameTick,
+    ) {
+        let target = tick.presentation_target;
+        let late_us = relative_us(observed_at, target);
+        let interval_us = i64::try_from(tick.nominal_interval.as_micros()).unwrap_or(i64::MAX);
+        if late_us < interval_us / 2 {
+            return;
+        }
+        let stage = |times: &[Option<Instant>]| {
+            buffer_index
+                .and_then(|index| times.get(index).copied().flatten())
+                .map(|time| relative_us(time, target))
+        };
+        let frame = LateFrame {
+            late_us,
+            interval_us,
+            render_deadline_us: relative_us(tick.render_deadline, target),
+            ready_us: stage(&self.ready_published_at),
+            gpu_done_us: stage(&self.fence_signaled_at),
+            submitted_us: self
+                .submitted_at
+                .get(output_index)
+                .copied()
+                .flatten()
+                .map(|time| relative_us(time, target)),
+        };
+        if let Some(count) = self.late_frames_by_output.get_mut(output_index) {
+            *count = count.saturating_add(1);
+        }
+        if let Some(worst) = self.worst_late_frame_by_output.get_mut(output_index)
+            && worst.is_none_or(|worst| frame.late_us > worst.late_us)
+        {
+            *worst = Some(frame);
+        }
+    }
+
+    /// Names the stage that made frames late, once per output and interval.
+    fn report_late_frames(&self, interval: Duration) {
+        let microseconds =
+            |value: Option<i64>| value.map_or_else(|| "-".to_owned(), |v| v.to_string());
+        for (index, output) in self.output_ids.iter().enumerate() {
+            let (Some(&count), Some(Some(worst))) = (
+                self.late_frames_by_output.get(index),
+                self.worst_late_frame_by_output.get(index),
+            ) else {
+                continue;
+            };
+            warn!(
+                target: "deniald::render_audit",
+                source = "late_frames",
+                output = output.0,
+                interval_ms = interval.as_millis(),
+                late_frames = count,
+                slow_stage = worst.slow_stage(),
+                worst_late_us = worst.late_us,
+                refresh_us = worst.interval_us,
+                render_deadline_us = worst.render_deadline_us,
+                flutter_ready_us = %microseconds(worst.ready_us),
+                gpu_done_us = %microseconds(worst.gpu_done_us),
+                submitted_us = %microseconds(worst.submitted_us),
+                "frames reached the panel a refresh late; stage times are relative to the frame's target"
+            );
+        }
     }
 
     fn per_output_timing_description(&self) -> String {
@@ -1014,6 +1243,7 @@ impl OutputSchedulerAudit {
             deadline_to_presentation_max_us = deadline_to_presentation.max_us,
             "Denial/Volition output scheduler audit"
         );
+        self.report_late_frames(elapsed);
 
         self.interval_started = Instant::now();
         self.ready_published = 0;
@@ -1032,6 +1262,8 @@ impl OutputSchedulerAudit {
         self.stale_ready_drops = 0;
         self.late_successors = 0;
         self.missed_vblanks_by_output.fill(0);
+        self.late_frames_by_output.fill(0);
+        self.worst_late_frame_by_output.fill(None);
         self.ready_to_fence = AuditLatency::default();
         self.fence_to_submit = AuditLatency::default();
         self.ready_to_submit = AuditLatency::default();
@@ -1079,34 +1311,66 @@ pub(super) struct OutputScheduler {
     presented_frames: u64,
     delivery_trace: Option<DeliveryTrace>,
     render_ahead: bool,
+    /// Seamless refresh switching, per output that has rates to switch
+    /// between; kept while the output is off.
+    refresh: Vec<(OutputId, RefreshSwitch)>,
+    /// Outputs whose rates were looked for, once each: at the start for the
+    /// outputs that are on, at the first lit frame for the others.
+    refresh_probed: Vec<OutputId>,
+    /// Outputs whose shown mode changed, for the caller to follow.
+    refresh_changes: Vec<(OutputId, Mode)>,
+    /// Whether clients heard of the rates since this scheduler began.
+    refresh_announced: bool,
 }
 
 impl OutputScheduler {
+    /// Shows the cursor on the cursor plane of every output it touches, or on
+    /// none: the scene draws it everywhere or nowhere. Across a seam each
+    /// output places the same image partly beyond its edge.
+    ///
+    /// Captures decide the rest. One that wants the cursor gets it drawn into
+    /// the image. One that wants none takes a plane frame as it is; without a
+    /// plane, the scene holds the cursor back until it has been served.
     pub(super) fn sync_cursor(
         &mut self,
         runtime: &mut FlutterRuntime,
         pools: &OutputSwapchains,
         events: &RuntimeState,
-        capture: bool,
+        demand: &CaptureCursorDemand,
     ) {
-        let sprite = runtime.plane_cursor();
-        let mut selected = None;
+        let sprites = runtime.plane_cursors();
+        let eligible = |pipe: &OutputPipeline| {
+            let id = pipe.output_id;
+            pipe.cursor.is_some()
+                && !pipe.powering_off
+                && pipe.wake_modeset.is_none()
+                && !demand.wants_cursor(id)
+                && !events.fingerprint.exclusive_for(id)
+                && crate::output_color::hdr_output(id).is_none()
+        };
+        let all_eligible = !sprites.is_empty()
+            && sprites.iter().all(|sprite| {
+                self.pipelines
+                    .iter()
+                    .find(|pipe| pipe.output_id == sprite.output)
+                    .is_some_and(eligible)
+            });
+        let look = crate::output_color::desktop_lut().map(|lut| hardware_cursor::CursorLook {
+            generation: crate::output_color::desktop_lut_generation(),
+            lut,
+        });
+        let mut selected = Vec::new();
+        let mut complete = all_eligible;
         for pipe in &mut self.pipelines {
+            let id = pipe.output_id;
             let Some(plane) = pipe.cursor.as_mut() else {
                 continue;
             };
-            let id = pipe.output_id;
+            let wanted = sprites
+                .iter()
+                .find(|sprite| sprite.output == id)
+                .filter(|_| all_eligible);
             let pool = pools.for_output(id);
-            let wanted = sprite.as_ref().filter(|s| {
-                s.output == id
-                    && !pipe.powering_off
-                    && pipe.wake_modeset.is_none()
-                    && !capture
-                    && !events.fingerprint.exclusive_for(id)
-                    && !events.frontend().needs_composited_cursor(id)
-                    && crate::output_color::hdr_output(id).is_none()
-                    && !crate::output_color::desktop_look_present()
-            });
             let gamut = pool
                 .and_then(|pool| {
                     pool.plane_color
@@ -1115,22 +1379,145 @@ impl OutputScheduler {
                         .or_else(|| pool.color.map(|c| c.matrix))
                 })
                 .filter(|_| crate::output_color::correction_enabled());
-            if plane.select(wanted, gamut) {
-                selected = Some(id)
+            if plane.select(wanted, gamut, look.as_ref()) {
+                selected.push(id);
+            } else if wanted.is_some() {
+                complete = false;
             }
         }
-        runtime.select_cursor_plane(selected);
+        if !complete {
+            // One output cannot show its part: the scene draws the cursor.
+            for pipe in &mut self.pipelines {
+                if selected.contains(&pipe.output_id)
+                    && let Some(plane) = pipe.cursor.as_mut()
+                {
+                    plane.select(None, None, None);
+                }
+            }
+            selected.clear();
+        }
+        let withhold = selected.is_empty() && {
+            let touched = runtime.cursor_outputs();
+            touched.iter().any(|id| demand.wants_none(*id))
+                && !touched.iter().any(|id| demand.wants_cursor(*id))
+        };
+        runtime.select_cursor_planes(selected);
+        runtime.withhold_cursor(withhold);
     }
 
-    pub(super) fn cursor_tick(&mut self, id: OutputId) {
-        if let Some(p) = self.pipelines.iter_mut().find(|p| {
+    /// An idle variable refresh output shows its current frame again before
+    /// the panel waits past its minimum rate. Only while nothing of its own is
+    /// on the way to KMS: no ready frame, none in Volition.
+    pub(super) fn refresh_idle_vrr(
+        &mut self,
+        swapchains: &OutputSwapchains,
+        scanouts: &[Scanout],
+        now: Instant,
+    ) {
+        for pipeline in &mut self.pipelines {
+            let Some(hold) = pipeline.vrr_hold else {
+                continue;
+            };
+            if pipeline.powering_off
+                || pipeline.wake_modeset.is_some()
+                || pipeline.frames.in_flight.is_some()
+                || pipeline.frames.ready.is_some()
+                // The refresh would show the output buffer, not the client's.
+                || pipeline.scanning_direct.is_some()
+                || now.saturating_duration_since(pipeline.last_scanout_at) < hold
+            {
+                continue;
+            }
+            let (Some(scanout), Some(framebuffer)) = (
+                scanouts.get(pipeline.scanout_index),
+                swapchains.framebuffer(pipeline.output_id, pipeline.scanning),
+            ) else {
+                continue;
+            };
+            match pipeline
+                .request
+                .refresh(scanout.surface.device_fd().as_fd(), framebuffer, None)
+            {
+                Ok(()) => pipeline.last_scanout_at = now,
+                // The previous refresh or a cursor update is still latching.
+                Err(error)
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(libc::EBUSY | libc::EAGAIN | libc::EINTR)
+                    ) => {}
+                Err(error) => {
+                    warn!(
+                        output = scanout.output.name,
+                        %error,
+                        "idle variable refresh repeat refused; the panel may fall below its range"
+                    );
+                    pipeline.vrr_hold = None;
+                }
+            }
+        }
+    }
+
+    /// Wakes the loop for the next idle variable refresh repeat.
+    pub(super) fn limit_vrr_refresh_timeout(&self, now: Instant, timeout: Duration) -> Duration {
+        self.pipelines
+            .iter()
+            .filter(|pipeline| !pipeline.powering_off && pipeline.wake_modeset.is_none())
+            .filter_map(|pipeline| {
+                let due = pipeline.last_scanout_at + pipeline.vrr_hold?;
+                Some(due.saturating_duration_since(now))
+            })
+            .fold(timeout, Duration::min)
+    }
+
+    /// Moves an idle output's hardware cursor. On a variable refresh output
+    /// the move goes out with the current frame as one flip: the panel holds
+    /// its refresh until a flip, so a cursor-only commit would wait for it
+    /// and the cursor would move at the panel's idle rate.
+    pub(super) fn cursor_tick(
+        &mut self,
+        id: OutputId,
+        swapchains: &OutputSwapchains,
+        scanouts: &[Scanout],
+        now: Instant,
+    ) {
+        let Some(p) = self.pipelines.iter_mut().find(|p| {
             p.output_id == id
                 && !p.powering_off
                 && p.frames.in_flight.is_none()
                 && p.frames.ready.is_none()
-        }) && let Some(c) = p.cursor.as_mut()
-        {
+        }) else {
+            return;
+        };
+        let Some(c) = p.cursor.as_mut() else {
+            return;
+        };
+        // A flip would show the output buffer over a direct frame's client.
+        let flip = p
+            .vrr_hold
+            .and((p.wake_modeset.is_none() && p.scanning_direct.is_none()).then_some(()))
+            .and_then(|()| {
+                Some((
+                    scanouts.get(p.scanout_index)?,
+                    swapchains.framebuffer(p.output_id, p.scanning)?,
+                ))
+            });
+        let Some((scanout, framebuffer)) = flip else {
             c.move_only();
+            return;
+        };
+        let request = &p.request;
+        let mut flipped = false;
+        c.move_with(|cursor| {
+            request
+                .refresh(
+                    scanout.surface.device_fd().as_fd(),
+                    framebuffer,
+                    Some(cursor),
+                )
+                .inspect(|()| flipped = true)
+        });
+        if flipped {
+            p.last_scanout_at = now;
         }
     }
     pub(super) fn cursor_pending(&self) -> bool {
@@ -1147,7 +1534,7 @@ impl OutputScheduler {
         events: &mut RuntimeState,
     ) -> Result<Self, Box<dyn Error>> {
         let powered_outputs = scanouts.iter().filter(|scanout| scanout.powered).count();
-        runtime.select_cursor_plane(None);
+        runtime.select_cursor_planes(Vec::new());
         runtime.enable_kms_frame_clock();
         runtime.set_outputs_visible(powered_outputs > 0)?;
         let presentation = Volition::new(
@@ -1166,10 +1553,15 @@ impl OutputScheduler {
                     .ok_or("output scheduler has no native framebuffer pool")?;
                 Ok(OutputPipeline {
                     cursor: HardwareCursor::discover(scanout),
+                    planes: PlaneProbe::new(scanout),
                     output_id: scanout.output.id,
                     scanout_index,
                     scanning: pool.current,
-                    scanning_screenshot_request_id: None,
+                    scanning_direct: None,
+                    latched: None,
+                    overlay_on: false,
+                    overlay_key: None,
+                    scanning_cursor: FrameCursor::Absent,
                     frames: OutputPipelineFrames::default(),
                     powering_off: false,
                     wake_modeset: None,
@@ -1178,6 +1570,8 @@ impl OutputScheduler {
                     production: ProductionEstimate::default(),
                     blanking: Duration::ZERO,
                     vrr: scanout.output.vrr_enabled,
+                    vrr_hold: vrr_hold(scanout),
+                    last_scanout_at: Instant::now(),
                 })
             })
             .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
@@ -1237,6 +1631,20 @@ impl OutputScheduler {
         if render_ahead {
             info!("outputs render ahead while frames take longer than a refresh");
         }
+        let refresh_probed = pipelines
+            .iter()
+            .map(|pipeline| pipeline.output_id)
+            .collect();
+        let refresh = pipelines
+            .iter()
+            .filter_map(|pipeline| {
+                let scanout = &scanouts[pipeline.scanout_index];
+                let pool = swapchains.for_output(pipeline.output_id)?;
+                let framebuffer = pool.buffers.get(pool.current)?.framebuffer();
+                RefreshSwitch::discover(drm, scanout, &pipeline.request, framebuffer)
+                    .map(|switch| (pipeline.output_id, switch))
+            })
+            .collect();
         Ok(Self {
             volition: presentation,
             pipelines,
@@ -1248,7 +1656,81 @@ impl OutputScheduler {
             presented_frames: 0,
             delivery_trace: DeliveryTrace::from_environment(),
             render_ahead,
+            refresh,
+            refresh_probed,
+            refresh_changes: Vec::new(),
+            refresh_announced: false,
         })
+    }
+
+    /// Looks for the rates of an output that was off when this scheduler
+    /// began, once its wake frame is on screen: TEST_ONLY needs it lit.
+    /// Clients hear of the rates again.
+    pub(super) fn discover_refresh(
+        &mut self,
+        drm: &DrmDevice,
+        scanouts: &[Scanout],
+        swapchains: &OutputSwapchains,
+    ) {
+        for pipeline in &self.pipelines {
+            if pipeline.wake_modeset.is_some()
+                || pipeline.wake_frame_pending
+                || self.refresh_probed.contains(&pipeline.output_id)
+            {
+                continue;
+            }
+            self.refresh_probed.push(pipeline.output_id);
+            let Some(scanout) = scanouts.get(pipeline.scanout_index) else {
+                continue;
+            };
+            let Some(framebuffer) = swapchains
+                .for_output(pipeline.output_id)
+                .and_then(|pool| pool.buffers.get(pool.current))
+                .map(|buffer| buffer.framebuffer())
+            else {
+                continue;
+            };
+            if let Some(switch) =
+                RefreshSwitch::discover(drm, scanout, &pipeline.request, framebuffer)
+            {
+                self.refresh.push((pipeline.output_id, switch));
+                self.refresh_announced = false;
+            }
+        }
+    }
+
+    /// Once per scheduler: the rates each output switches between without
+    /// a modeset (mHz, the user's first), for clients to hear of.
+    pub(super) fn take_refresh_announcement(&mut self) -> Option<Vec<(OutputId, Vec<u32>)>> {
+        if std::mem::replace(&mut self.refresh_announced, true) {
+            return None;
+        }
+        Some(
+            self.refresh
+                .iter()
+                .map(|(output, switch)| (*output, switch.rates()))
+                .collect(),
+        )
+    }
+
+    /// Asks `output` for the held rate, else the rate that suits content at
+    /// `frame_rate` mHz, else the user's rate. Whether that changed what it
+    /// wants: the next flip carries the switch.
+    pub(super) fn request_refresh(
+        &mut self,
+        output: OutputId,
+        frame_rate: Option<u32>,
+        hold: Option<u32>,
+    ) -> bool {
+        self.refresh
+            .iter_mut()
+            .find(|(id, _)| *id == output)
+            .is_some_and(|(_, switch)| switch.request(frame_rate, hold))
+    }
+
+    /// The outputs whose shown mode changed since the last call.
+    pub(super) fn take_refresh_changes(&mut self) -> Vec<(OutputId, Mode)> {
+        std::mem::take(&mut self.refresh_changes)
     }
 
     pub(super) fn publish_ready(
@@ -1319,11 +1801,11 @@ impl OutputScheduler {
             fence,
             damage: _,
             capture_revision,
-            screenshot_request_id,
             rendered_at,
             raster_transaction: _,
             request,
             feedback,
+            direct,
         } = output;
         if let Some(audit) = self.audit.as_mut() {
             let audit_index = fence_pool_index * self.audit_stride + index;
@@ -1341,16 +1823,38 @@ impl OutputScheduler {
             .expect("prevalidated Flutter fence slot changed during publication");
         if let Some(pipeline_index) = pipeline_index {
             let pipeline = &mut self.pipelines[pipeline_index];
+            // The surface a direct frame shows latches unsignaled from now on,
+            // where the primary plane's flip can wait for its fence.
+            let latch = direct
+                .as_ref()
+                .filter(|_| pipeline.request.takes_in_fence())
+                .and_then(|direct| direct.buffer.guard.as_ref()?.latch().cloned());
+            if !match (&pipeline.latched, &latch) {
+                (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+                (old, new) => old.is_none() && new.is_none(),
+            } {
+                if let Some(old) = pipeline.latched.take() {
+                    old.set(false);
+                }
+                if let Some(new) = &latch {
+                    new.set(true);
+                }
+                pipeline.latched = latch;
+            }
             pipeline
                 .frames
                 .install_ready(OutputFrame {
                     delivery,
                     index,
                     capture_revision,
-                    screenshot_request_id,
                     request,
                     submitted_at: Instant::now(),
                     feedback,
+                    direct: direct.map(|direct| DirectHold {
+                        direct,
+                        framebuffer: None,
+                        colour: Vec::new(),
+                    }),
                 })
                 .expect("prevalidated output Ready slot changed during publication");
         } else {
@@ -1471,12 +1975,36 @@ impl OutputScheduler {
                         .iter_mut()
                         .find(|p| p.frames.scheduled_commit() == Some(id))
                         .ok_or("rejected cursor commit has no scheduled frame")?;
-                    if let Some(c) = p.cursor.as_mut() {
+                    // A flip that carried a direct frame: the planes, not
+                    // the cursor, are what the display refused.
+                    let direct = if let Some(InFlightFrame::Scheduled(scheduled)) =
+                        &p.frames.in_flight
+                        && let Some(hold) = &scheduled.frame.direct
+                    {
+                        warn!(%failure, "planes: the display refused a direct frame");
+                        denial_stagecraft::plane_candidates::refuse(
+                            &hold.direct.buffer,
+                            "a direct flip was refused",
+                        );
+                        true
+                    } else {
+                        false
+                    };
+                    if !direct && let Some(c) = p.cursor.as_mut() {
                         c.submission_rejected(&failure);
                     }
                     p.frames.in_flight.take();
+                    if let Some((_, switch)) = self
+                        .refresh
+                        .iter_mut()
+                        .find(|(output, _)| *output == p.output_id)
+                    {
+                        switch.dropped();
+                    }
                     runtime.release_output(p.output_id, id.frame)?;
-                    runtime.select_cursor_plane(None);
+                    if !direct {
+                        runtime.select_cursor_planes(Vec::new());
+                    }
                 }
                 volition::Event::Stalled(failure) => {
                     // Keep the pending frame and its Flutter ownership intact.
@@ -1500,20 +2028,105 @@ impl OutputScheduler {
         events: &mut RuntimeState,
     ) -> Result<(), Box<dyn Error>> {
         let audit_stride = self.audit_stride;
-        let (pipelines, ready_fences, presentation, audit, delivery_trace) = (
+        let (
+            pipelines,
+            ready_fences,
+            presentation,
+            audit,
+            delivery_trace,
+            refresh,
+            refresh_changes,
+        ) = (
             &mut self.pipelines,
             &mut self.ready_fences,
             &mut self.volition,
             &mut self.audit,
             &mut self.delivery_trace,
+            &mut self.refresh,
+            &mut self.refresh_changes,
         );
         let mut directly_submitted = Vec::new();
+        // A capture reads the output buffer, and a wake commits it: frames
+        // drawn meanwhile are composed whole.
+        plane_candidates::block(
+            plane_candidates::Block::Output,
+            events
+                .wayland
+                .as_ref()
+                .is_some_and(|frontend| frontend.has_pending_screencopies())
+                || pipelines
+                    .iter()
+                    .any(|pipeline| pipeline.wake_modeset.is_some() || pipeline.wake_frame_pending),
+        );
         for (pipeline_index, pipeline) in pipelines.iter_mut().enumerate() {
             if pipeline.powering_off
                 || pipeline.frames.in_flight.is_some()
                 || pipeline.frames.ready.is_none()
             {
                 continue;
+            }
+            if let Some(hold) = pipeline
+                .frames
+                .ready
+                .as_mut()
+                .and_then(|frame| frame.direct.as_mut())
+                && hold.framebuffer.is_none()
+            {
+                let imported = scanouts
+                    .get(pipeline.scanout_index)
+                    .ok_or_else(|| "the output has no scanout".to_owned())
+                    .and_then(|scanout| {
+                        if hold.direct.overlay.is_some() && !pipeline.planes.has_overlay() {
+                            return Err("no overlay plane was tried".to_owned());
+                        }
+                        let colour = pipeline
+                            .planes
+                            .primary_colour(scanout, &hold.direct.buffer)?;
+                        pipeline
+                            .planes
+                            .framebuffer(scanout, &hold.direct.buffer.dmabuf)
+                            .map(|framebuffer| (framebuffer, colour))
+                    });
+                match imported {
+                    Ok((framebuffer, colour)) => {
+                        hold.framebuffer = Some(framebuffer);
+                        hold.colour = colour;
+                    }
+                    Err(error) => {
+                        // Its output buffer holds only the region above the
+                        // cover: show nothing of it, and compose this
+                        // buffer's shape from now on.
+                        warn!(%error, "planes: cannot show a direct frame");
+                        plane_candidates::refuse(
+                            &hold.direct.buffer,
+                            "a direct frame could not be shown",
+                        );
+                        let fence_pool_index = ready_fences
+                            .iter()
+                            .position(|pool| pool.output_id == pipeline.output_id)
+                            .ok_or("output pipeline lost its render-fence pool")?;
+                        let stale = pipeline
+                            .frames
+                            .take_ready()
+                            .expect("checked direct output frame");
+                        if let Some(trace) = delivery_trace.as_mut() {
+                            trace.finish(
+                                stale.delivery,
+                                DeliveryOutcome::InvalidWakeOrFingerprint,
+                                None,
+                                None,
+                                None,
+                            );
+                        }
+                        discard_ready_frame(
+                            runtime,
+                            pipeline.output_id,
+                            &mut ready_fences[fence_pool_index].slots,
+                            stale,
+                        )?;
+                        continue;
+                    }
+                }
             }
             let frame = pipeline
                 .frames
@@ -1526,13 +2139,32 @@ impl OutputScheduler {
                 .iter()
                 .position(|pool| pool.output_id == pipeline.output_id)
                 .ok_or("output pipeline lost its render-fence pool")?;
-            if frame.request.hardware_cursor
-                != pipeline.cursor.as_ref().is_some_and(HardwareCursor::wanted)
+            // A frame keeping the overlay needs that overlay on screen, as
+            // the last commit left it; else its output buffer, never drawn,
+            // shows nothing and the next frame draws the overlay again.
+            let overlay_gone = frame.direct.as_ref().is_some_and(|hold| {
+                hold.direct.kept
+                    && !(pipeline.overlay_on && pipeline.overlay_key == hold.direct.key)
+            });
+            if overlay_gone {
+                debug!(
+                    output = ?pipeline.output_id,
+                    on = pipeline.overlay_on,
+                    "planes: a frame keeping the overlay finds it gone; discarded"
+                );
+                plane_candidates::overlay_lost(ready_fences[fence_pool_index].render_view_id.get());
+            }
+            if overlay_gone
+                || frame.request.hardware_cursor()
+                    != pipeline.cursor.as_ref().is_some_and(HardwareCursor::wanted)
                 || frame.request.fingerprint_epoch
                     != events.fingerprint.epoch_for(pipeline.output_id)
                 || (pipeline.wake_frame_pending
                     && !events.fingerprint.exclusive_for(pipeline.output_id)
                     && !runtime.permits_wake_frame(frame.request.lock_frame_token))
+                // A wake commits the output buffer, which a direct frame
+                // drew only in part.
+                || (pipeline.wake_modeset.is_some() && frame.direct.is_some())
             {
                 let stale = pipeline
                     .frames
@@ -1554,6 +2186,21 @@ impl OutputScheduler {
                     stale,
                 )?;
                 continue;
+            }
+            if let (Some(scanout), Some(pool)) = (
+                scanouts.get(pipeline.scanout_index),
+                swapchains.for_output(pipeline.output_id),
+            ) {
+                // The overlay's stand-in: the buffer it would show.
+                let view = ready_fences[fence_pool_index].render_view_id;
+                let shown = if plane_candidates::is_transparent(view.get()) {
+                    swapchains.overlay_framebuffer(pipeline.output_id, pipeline.scanning)
+                } else {
+                    swapchains.framebuffer(pipeline.output_id, pipeline.scanning)
+                };
+                pipeline
+                    .planes
+                    .check(scanout, view, (pool.size.width, pool.size.height), shown);
             }
             let ready_fence = ready_fences[fence_pool_index]
                 .slots
@@ -1626,6 +2273,14 @@ impl OutputScheduler {
                     .acknowledge_submission(commit, submitted_at)?;
                 debug_assert_eq!(submitted_frame, frame_index);
                 pipeline.wake_modeset = None;
+                // Smithay's commit set the user's mode.
+                if let Some(mode) = refresh
+                    .iter_mut()
+                    .find(|(id, _)| *id == pipeline.output_id)
+                    .and_then(|(_, switch)| switch.reset())
+                {
+                    refresh_changes.push((pipeline.output_id, mode));
+                }
                 ready_fence.release_user()?;
                 if ready_fence.users == 0 {
                     debug_assert!(ready_fence.fence.is_none());
@@ -1654,22 +2309,92 @@ impl OutputScheduler {
                 .unwrap_or_default();
             let submit_lead = kms_submit_lead(blanking, frame.request.tick.nominal_interval);
             let queued_at = frame.delivery.is_some().then(Instant::now);
-            let hardware = frame.request.hardware_cursor;
-            let request = pipeline
+            let hardware = frame.request.hardware_cursor();
+            let direct = frame.direct.as_ref().map(DirectHold::commit);
+            let base = match &direct {
+                Some(direct) => pipeline.request.with_primary(direct.source, direct.colour),
+                None => pipeline.request.clone(),
+            };
+            let mut request = pipeline
                 .cursor
                 .as_ref()
                 .and_then(|cursor| cursor.update(hardware))
-                .map(|cursor| pipeline.request.with_cursor(cursor));
+                .map(|cursor| base.with_cursor(cursor));
+            let scanout = &scanouts[pipeline.scanout_index];
+            let kept = direct.as_ref().is_some_and(|direct| direct.kept);
+            let overlay = match &direct {
+                Some(DirectCommit {
+                    overlay: Some(rect),
+                    transparent,
+                    height,
+                    ..
+                }) => {
+                    let shown = transparent
+                        .then(|| swapchains.overlay_framebuffer(pipeline.output_id, frame_index))
+                        .flatten()
+                        .unwrap_or(framebuffer);
+                    pipeline.planes.overlay_commit(
+                        scanout,
+                        Some((shown, plane_probe::memory_rect(*rect, *height))),
+                    )
+                }
+                // The overlay keeps the buffer it shows.
+                _ if kept => None,
+                _ if pipeline.overlay_on => pipeline.planes.overlay_commit(scanout, None),
+                _ => None,
+            };
+            if let Some(overlay) = overlay {
+                request = Some(request.as_ref().unwrap_or(&base).with_cursor(overlay));
+            }
+            if direct.is_some() {
+                // A refusal turns planes off instead of failing Denial.
+                request = Some(request.unwrap_or_else(|| base.clone()).optional());
+            }
+            let key = direct.as_ref().and_then(|direct| direct.key);
+            let switch = refresh
+                .iter_mut()
+                .find(|(id, _)| *id == pipeline.output_id)
+                .map(|(_, switch)| switch);
+            let switched = switch
+                .as_ref()
+                .and_then(|switch| switch.apply(request.as_ref().unwrap_or(&base)));
+            let switching = switched.is_some();
+            if switching {
+                request = switched;
+            }
+            // A cover latched before its producer finished it: the flip waits
+            // for the fence. A plane that takes none never latches one, but a
+            // buffer that comes anyway is finished here first.
+            if let Some(fence) = direct.as_ref().and_then(|direct| direct.acquire.clone()) {
+                if base.takes_in_fence() {
+                    request = Some(request.unwrap_or_else(|| base.clone()).with_in_fence(fence));
+                } else if let Some(guard) = frame
+                    .direct
+                    .as_ref()
+                    .and_then(|hold| hold.direct.buffer.guard.as_ref())
+                {
+                    guard.wait_acquire();
+                }
+            }
             let submission = presentation.submit_for_target_with_lead(
                 commit,
-                request.as_ref().unwrap_or(&pipeline.request),
-                framebuffer,
+                request.as_ref().unwrap_or(&base),
+                direct.as_ref().map_or(framebuffer, |direct| direct.client),
                 presentation_target,
                 submit_lead,
             )?;
             if submission == Submission::Queued {
                 if let Some(c) = pipeline.cursor.as_mut() {
                     c.scheduled(hardware);
+                }
+                if switching && let Some(switch) = switch {
+                    switch.queued();
+                }
+                if let Some(overlay) = overlay {
+                    pipeline.overlay_on = overlay.values[0] != 0;
+                    pipeline.overlay_key = key.filter(|_| pipeline.overlay_on);
+                } else if !kept {
+                    pipeline.overlay_key = None;
                 }
                 pipeline.frames.schedule_ready(commit, queued_at)?;
                 ready_fence.release_user()?;
@@ -1687,6 +2412,23 @@ impl OutputScheduler {
             }
         }
         Ok(())
+    }
+
+    /// How long before a flip the commit for it enters KMS, on an output that
+    /// shows a client's buffer on its primary plane and can pass that
+    /// buffer's fence to KMS. Denial renders nothing of such a buffer, so the
+    /// buffer makes a flip until that long before it. None while the output
+    /// composes, and on a variable refresh output, which has no fixed flip.
+    pub(super) fn direct_submit_lead(&self, tick: FrameTick) -> Option<Duration> {
+        self.pipelines
+            .iter()
+            .find(|p| {
+                p.output_id == tick.output
+                    && !p.vrr
+                    && p.latched.is_some()
+                    && p.scanning_direct.is_some()
+            })
+            .map(|p| kms_submit_lead(p.blanking, tick.nominal_interval))
     }
 
     /// The per-output pipeline is the sole authority for successor production.
@@ -1770,18 +2512,44 @@ impl OutputScheduler {
                 CompletionRetirement::Stale => continue,
             };
             events.pending.remove(&completion.crtc);
+            let output_id = pipeline.output_id;
+            if let Some(mode) = self
+                .refresh
+                .iter_mut()
+                .find(|(id, _)| *id == output_id)
+                .and_then(|(_, switch)| switch.presented())
+            {
+                self.refresh_changes.push((output_id, mode));
+            }
             let previous = pipeline.scanning;
             if let Some(c) = pipeline.cursor.as_mut() {
-                c.presented(presented.request.hardware_cursor);
+                c.presented(presented.request.hardware_cursor());
             }
-            pipeline.scanning = presented.index;
-            pipeline.scanning_screenshot_request_id = presented.screenshot_request_id;
-            if let Err(error) = runtime.release_output(pipeline.output_id, previous) {
+            let direct = presented.direct.is_some();
+            // A frame that kept the overlay never showed its output buffer:
+            // that goes back, and the overlay's stays on screen.
+            let kept = presented
+                .direct
+                .as_ref()
+                .is_some_and(|hold| hold.direct.kept);
+            let released = if kept { presented.index } else { previous };
+            if !kept {
+                pipeline.scanning = presented.index;
+            }
+            // The previous direct frame's client buffer goes back now.
+            pipeline.scanning_direct = presented.direct;
+            pipeline.scanning_cursor = presented.request.cursor;
+            pipeline.last_scanout_at = Instant::now();
+            if let Err(error) = runtime.release_output(pipeline.output_id, released) {
                 processing_error = Some(error);
                 break;
             }
-            swapchains.present(pipeline.output_id, presented.index)?;
-            if let Some(frontend) = events.wayland.as_mut() {
+            if !kept {
+                swapchains.present(pipeline.output_id, presented.index)?;
+            }
+            // A direct frame's output buffer is not the screen: a capture
+            // waits for the next composed frame (`plane_candidates::block`).
+            if !direct && let Some(frontend) = events.wayland.as_mut() {
                 frontend
                     .screencopy_output_presented(pipeline.output_id, presented.capture_revision);
             }
@@ -1865,11 +2633,16 @@ impl OutputScheduler {
                 timeline_target: presented.request.tick.presentation_target,
             };
             if let Some(audit) = self.audit.as_mut() {
+                let buffer_index = self
+                    .ready_fences
+                    .iter()
+                    .position(|pool| pool.output_id == presentation.id)
+                    .map(|pool| pool * self.audit_stride + presented.index);
                 audit.record_presentation(
                     pipeline_index,
+                    buffer_index,
                     completion.observed_at,
-                    presented.request.tick.render_deadline,
-                    presented.request.tick.presentation_target,
+                    &presented.request.tick,
                     completion.sequence,
                     completion.presented_at.is_some(),
                 );
@@ -1910,19 +2683,25 @@ impl OutputScheduler {
         let Some(buffer_index) = self.framebuffer_index_for_output(tick.output, scanouts) else {
             return Ok(());
         };
+        // A direct frame's output buffer is not what the screen shows: the
+        // capture waits for the next composed frame, which it asks for
+        // (`plane_candidates::block`).
+        if self
+            .pipelines
+            .iter()
+            .any(|pipeline| pipeline.output_id == tick.output && pipeline.scanning_direct.is_some())
+        {
+            return Ok(());
+        }
         let Some(frontend) = events.wayland.as_mut() else {
             return Ok(());
         };
         if !frontend.has_pending_screencopy_for_output(tick.output) {
             return Ok(());
         }
-        if frontend.needs_composited_cursor(tick.output)
-            && self.pipelines.iter().any(|p| {
-                p.output_id == tick.output && p.cursor.as_ref().is_some_and(|c| c.scanning)
-            })
-        {
+        let Some(cursor) = self.scanning_cursor(tick.output, scanouts) else {
             return Ok(());
-        }
+        };
         let timestamp = frontend.screencopy_clock_now();
         let buffer = swapchains
             .for_output(tick.output)
@@ -1932,6 +2711,7 @@ impl OutputScheduler {
             renderer,
             buffer.scene_dmabuf(),
             tick.output,
+            cursor,
             timestamp,
             || runtime.retain_output(tick.output, buffer_index),
         )
@@ -1950,20 +2730,19 @@ impl OutputScheduler {
             .map(|pipeline| pipeline.scanning)
     }
 
-    pub(super) fn screenshot_framebuffer_for_output(
+    /// Where the frame on `output`'s screen shows the cursor; none while the
+    /// output is off.
+    pub(super) fn scanning_cursor(
         &self,
         output: OutputId,
-        request_id: u64,
         scanouts: &[Scanout],
-    ) -> Option<usize> {
+    ) -> Option<FrameCursor> {
         self.pipelines
             .iter()
             .find(|pipeline| {
-                !pipeline.powering_off
-                    && scanouts[pipeline.scanout_index].output.id == output
-                    && pipeline.scanning_screenshot_request_id == Some(request_id)
+                !pipeline.powering_off && scanouts[pipeline.scanout_index].output.id == output
             })
-            .map(|pipeline| pipeline.scanning)
+            .map(|pipeline| pipeline.scanning_cursor)
     }
 
     pub(super) fn has_submitted(&self) -> bool {
@@ -2097,6 +2876,26 @@ impl OutputScheduler {
         Ok(())
     }
 
+    /// Outputs that are on, whose frames a capture can wait for.
+    pub(super) fn screen_outputs(&self) -> impl Iterator<Item = OutputId> + '_ {
+        self.pipelines
+            .iter()
+            .filter(|pipeline| !pipeline.powering_off)
+            .map(|pipeline| pipeline.output_id)
+    }
+
+    /// Whether every output that is on shows a frame a capture that does or
+    /// does not want the cursor can take as it is.
+    pub(super) fn screens_serve(&self, wants_cursor: bool) -> bool {
+        self.pipelines
+            .iter()
+            .filter(|pipeline| !pipeline.powering_off)
+            // A direct frame's output buffer is not what the screen shows.
+            .all(|pipeline| {
+                pipeline.scanning_cursor.serves(wants_cursor) && pipeline.scanning_direct.is_none()
+            })
+    }
+
     pub(super) fn stable_framebuffer_index(&self, output: OutputId) -> Option<usize> {
         self.pipelines
             .iter()
@@ -2155,10 +2954,15 @@ impl OutputScheduler {
         }
         self.pipelines.push(OutputPipeline {
             cursor: HardwareCursor::discover(output),
+            planes: PlaneProbe::new(output),
             output_id: output.output.id,
             scanout_index,
             scanning: framebuffer_index,
-            scanning_screenshot_request_id: None,
+            scanning_direct: None,
+            latched: None,
+            overlay_on: false,
+            overlay_key: None,
+            scanning_cursor: FrameCursor::Absent,
             frames: OutputPipelineFrames::default(),
             powering_off: false,
             wake_modeset: Some(WakeModeset::new(Instant::now())),
@@ -2167,6 +2971,8 @@ impl OutputScheduler {
             production: ProductionEstimate::default(),
             blanking: Duration::ZERO,
             vrr: output.output.vrr_enabled,
+            vrr_hold: vrr_hold(output),
+            last_scanout_at: Instant::now(),
         });
         let _ = runtime;
         Ok(())
@@ -2231,16 +3037,34 @@ impl OutputScheduler {
 mod feedback_audit_tests {
     use super::*;
 
+    fn tick(render_deadline: Instant, presentation_target: Instant) -> FrameTick {
+        FrameTick {
+            output: OutputId(1),
+            sequence: 1,
+            nominal_interval: Duration::from_millis(4),
+            interval: Duration::from_millis(4),
+            render_deadline,
+            presentation_target,
+        }
+    }
+
     #[test]
     fn estimated_completions_do_not_create_physical_latency_or_bridge_sequences() {
         let now = Instant::now();
         let mut audit = OutputSchedulerAudit::new(3, vec![OutputId(1)]);
         audit.submitted_at[0] = Some(now - Duration::from_millis(2));
-        audit.record_presentation(0, now, now - Duration::from_millis(5), now, Some(42), true);
+        audit.record_presentation(
+            0,
+            None,
+            now,
+            &tick(now - Duration::from_millis(5), now),
+            Some(42),
+            true,
+        );
         assert_eq!(audit.physical_presentations, 1);
         assert_eq!(audit.submit_to_presentation.samples, 1);
         audit.submitted_at[0] = Some(now);
-        audit.record_presentation(0, now, now, now, None, false);
+        audit.record_presentation(0, None, now, &tick(now, now), None, false);
         assert_eq!(audit.estimated_presentations, 1);
         assert_eq!(audit.physical_presentations, 1);
         assert_eq!(audit.submit_to_presentation.samples, 1);
@@ -2250,9 +3074,9 @@ mod feedback_audit_tests {
         assert_eq!(audit.submitted_at[0], None);
         audit.record_presentation(
             0,
+            None,
             now + Duration::from_millis(8),
-            now,
-            now,
+            &tick(now, now),
             Some(1000),
             true,
         );
@@ -2261,20 +3085,55 @@ mod feedback_audit_tests {
         assert_eq!(audit.presentation_interval.samples, 0);
         assert_eq!(audit.completion_interval.samples, 2);
     }
+
+    #[test]
+    fn a_late_frame_names_the_stage_that_ran_over() {
+        let target = Instant::now() + Duration::from_millis(10);
+        let deadline = target - Duration::from_millis(2);
+        let mut audit = OutputSchedulerAudit::new(3, vec![OutputId(1)]);
+
+        // On time: no record.
+        audit.record_presentation(0, Some(1), target, &tick(deadline, target), Some(1), true);
+        assert_eq!(audit.late_frames_by_output[0], 0);
+
+        // Flutter handed the frame over after its render deadline.
+        audit.ready_published_at[1] = Some(deadline + Duration::from_millis(1));
+        audit.fence_signaled_at[1] = Some(deadline + Duration::from_millis(1));
+        audit.submitted_at[0] = Some(target - Duration::from_micros(500));
+        audit.record_presentation(
+            0,
+            Some(1),
+            target + Duration::from_millis(4),
+            &tick(deadline, target),
+            Some(2),
+            true,
+        );
+        let worst = audit.worst_late_frame_by_output[0].expect("late frame recorded");
+        assert_eq!(audit.late_frames_by_output[0], 1);
+        assert_eq!(worst.slow_stage(), "flutter");
+        assert_eq!(worst.late_us, 4000);
+        assert_eq!(worst.ready_us, Some(-1000));
+        assert_eq!(worst.submitted_us, Some(-500));
+
+        // Everything in time, flipped an edge late: the panel latch.
+        let frame = LateFrame {
+            ready_us: Some(-3000),
+            gpu_done_us: Some(-2500),
+            submitted_us: Some(-1000),
+            ..worst
+        };
+        assert_eq!(frame.slow_stage(), "display");
+        let frame = LateFrame {
+            gpu_done_us: Some(200),
+            ..frame
+        };
+        assert_eq!(frame.slow_stage(), "gpu");
+    }
 }
 
 #[cfg(test)]
 mod submit_lead_tests {
     use super::*;
-
-    #[test]
-    fn render_ahead_is_on_unless_turned_off() {
-        use std::env::VarError;
-        assert!(render_ahead_enabled(Err(&VarError::NotPresent)));
-        assert!(!render_ahead_enabled(Ok("0")));
-        assert!(render_ahead_enabled(Ok("1")));
-        assert!(!render_ahead_enabled(Ok("yes")));
-    }
 
     #[test]
     fn late_successor_is_kept_while_fresh_frames_cannot_reach_the_next_edge() {

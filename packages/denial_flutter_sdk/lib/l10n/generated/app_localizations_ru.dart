@@ -146,6 +146,9 @@ class AppLocalizationsRu extends AppLocalizations {
   String get batteryIdle => 'Не заряжается';
 
   @override
+  String get batteryNotCharging => 'Not charging';
+
+  @override
   String batteryLowNotificationBody(int percent) {
     return 'Заряд батареи: $percent%. Подключите зарядное устройство.';
   }

@@ -8,6 +8,7 @@ import 'package:denial_flutter_sdk/theme.dart';
 import 'package:denial_flutter_sdk/shell_theme.dart';
 import 'package:denial_flutter_sdk/motion.dart' show SelectedListenable;
 import 'package:denial_flutter_sdk/rendering.dart';
+import 'package:denial_flutter_sdk/settings.dart' show shellSettingsProvider;
 import 'package:denial_flutter_sdk/state.dart' show denialBridgeProvider;
 
 import 'dart:async';
@@ -30,6 +31,7 @@ import '../../widgets/edge_panel_layer.dart';
 import '../../widgets/shade/shade_progress.dart';
 import '../../widgets/shade/system_shade_layer.dart';
 import 'mobile_launcher_layer.dart';
+import 'mobile_wallpaper_client.dart';
 import 'mobile_window_layers.dart';
 
 /// Denial's built-in phone/tablet application scene.
@@ -108,6 +110,11 @@ class _MobileApplicationSceneState
 
   @override
   Widget build(BuildContext context) {
+    final realGlass = ref.watch(
+      shellSettingsProvider.select(
+        (settings) => settings.appearance.appsRealGlass,
+      ),
+    );
     return ShellActionsBinding(
       actions: <ShellAction>[
         T3VoiceToggleAction(
@@ -129,9 +136,11 @@ class _MobileApplicationSceneState
           appScene: true,
           child: ValueListenableBuilder<FrostedBackdrop?>(
             valueListenable: _wallpaperGlass,
-            // Layers that move windows add their motion below.
+            // Layers that move windows add their motion below. With real glass
+            // translucent apps filter the live scene, a moving wallpaper too,
+            // instead of drawing the frost taken once.
             builder: (context, backdrop, scene) => WindowBackdropCache(
-              backdrop: backdrop,
+              backdrop: realGlass ? null : backdrop,
               motion: const AlwaysStoppedAnimation<double>(0),
               child: scene!,
             ),
@@ -171,7 +180,8 @@ class _MobileApplicationSceneState
 
 /// The wallpaper, kept mounted but unpainted while a settled opaque app
 /// covers the whole stage: every app frame would otherwise also composite
-/// the wallpaper's full-output fills and image underneath it.
+/// the wallpaper's full-output fills and image underneath it. A wallpaper
+/// client, such as a video, draws over it, and unpainted draws nothing.
 class _MobileSceneWallpaper extends ConsumerStatefulWidget {
   const _MobileSceneWallpaper({
     required this.overviewPresentationActive,
@@ -217,7 +227,7 @@ class _MobileSceneWallpaperState extends ConsumerState<_MobileSceneWallpaper> {
       }),
     );
     final topInset = ref.watch(mobilePresentationTopInsetProvider);
-    final frost = shadeFrostOccludes(context);
+    final frost = shadeFrostOccludes(context, ref);
     return ListenableBuilder(
       listenable: _exposure,
       builder: (context, wallpaper) => Offstage(
@@ -228,7 +238,13 @@ class _MobileSceneWallpaperState extends ConsumerState<_MobileSceneWallpaper> {
             !(frost && _shadeCovers.value),
         child: wallpaper,
       ),
-      child: ShellWallpaper(onPainted: widget.onPainted),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ShellWallpaper(onPainted: widget.onPainted),
+          const MobileWallpaperClient(),
+        ],
+      ),
     );
   }
 }
@@ -242,10 +258,16 @@ class MobileShellChrome extends ConsumerWidget {
     final launchActive = ref.watch(
       referenceShellProvider.select((state) => state.launchRequest != null),
     );
+    // With real glass the shade filters the live scene too.
+    final realGlass = ref.watch(
+      shellSettingsProvider.select(
+        (settings) => settings.appearance.appsRealGlass,
+      ),
+    );
     return ValueListenableBuilder<FrostedBackdrop?>(
       valueListenable: ref.watch(mobileWallpaperGlassProvider),
       builder: (context, backdrop, chrome) => WindowBackdropCache(
-        backdrop: backdrop,
+        backdrop: realGlass ? null : backdrop,
         motion: const AlwaysStoppedAnimation<double>(0),
         child: chrome!,
       ),

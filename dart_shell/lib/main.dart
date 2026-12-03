@@ -9,7 +9,7 @@ Future<void> main() async {
   await runDenialShell(
     shell: const ReferenceDesktop(
       surfaces: [TopBarPlugin(), DesktopClockPlugin()],
-      workArea: TopBarWorkArea(),
+      workAreas: [TopBarWorkArea()],
       actions: [OpenApplicationsAction()],
       petHolds: PerchHolds(),
       petShadows: ContactShadows(),

@@ -113,6 +113,7 @@ class ShellThemeData {
     this.focusedWindowOpacity = 1,
     this.unfocusedWindowOpacity = 1,
     this.roundedWindowFrame = false,
+    this.liquidAnimations = true,
     this._resolvedTextTheme,
     this._resolvedAccentPalette,
     this._resolvedGeneratedColorScheme,
@@ -146,6 +147,11 @@ class ShellThemeData {
   /// around the focused one. Without it windows are square and their frame
   /// is the plain frame surface.
   final bool roundedWindowFrame;
+
+  /// Whether the shell's liquid controls move: beads, pours, sloshing
+  /// surfaces, squash and stretch (`docs/LIQUID_MOTION.md`). Off, they settle
+  /// at once, as with reduced motion. Read it through [liquidMotionReducedOf].
+  final bool liquidAnimations;
 
   static final Expando<_ShellThemeResolution> _resolutionCache =
       Expando<_ShellThemeResolution>('ShellThemeData resolution');
@@ -301,6 +307,7 @@ class ShellThemeData {
     double? focusedWindowOpacity,
     double? unfocusedWindowOpacity,
     bool? roundedWindowFrame,
+    bool? liquidAnimations,
   }) {
     return ShellThemeData(
       colors: colors ?? this.colors,
@@ -322,6 +329,7 @@ class ShellThemeData {
       unfocusedWindowOpacity:
           unfocusedWindowOpacity ?? this.unfocusedWindowOpacity,
       roundedWindowFrame: roundedWindowFrame ?? this.roundedWindowFrame,
+      liquidAnimations: liquidAnimations ?? this.liquidAnimations,
     );
   }
 
@@ -401,6 +409,9 @@ class ShellThemeData {
       roundedWindowFrame: t < 0.5
           ? first.roundedWindowFrame
           : second.roundedWindowFrame,
+      liquidAnimations: t < 0.5
+          ? first.liquidAnimations
+          : second.liquidAnimations,
     );
   }
 
@@ -422,7 +433,7 @@ class ShellThemeData {
         other.focusedWindowOpacity == focusedWindowOpacity &&
         other.unfocusedWindowOpacity == unfocusedWindowOpacity &&
         other.roundedWindowFrame == roundedWindowFrame &&
-        other.windowCornerRadiusScale == windowCornerRadiusScale;
+        other.liquidAnimations == liquidAnimations;
   }
 
   @override
@@ -442,7 +453,7 @@ class ShellThemeData {
     focusedWindowOpacity,
     unfocusedWindowOpacity,
     roundedWindowFrame,
-    windowCornerRadiusScale,
+    liquidAnimations,
   );
 }
 
@@ -764,6 +775,13 @@ class ShellTheme extends InheritedWidget {
     return oldWidget.data != data;
   }
 }
+
+/// Whether liquid motion settles at once instead of moving: the user turned
+/// liquid animations off in Appearance, or the system asks for reduced
+/// motion. Every liquid control asks this, never [MediaQuery] alone.
+bool liquidMotionReducedOf(BuildContext context) =>
+    MediaQuery.disableAnimationsOf(context) ||
+    !ShellTheme.of(context).liquidAnimations;
 
 class AnimatedShellTheme extends ImplicitlyAnimatedWidget {
   const AnimatedShellTheme({

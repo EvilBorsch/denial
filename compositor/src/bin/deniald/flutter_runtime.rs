@@ -49,7 +49,7 @@ use tracing::{debug, error, info, warn};
 
 use super::ambient_display;
 use super::egl_context;
-use super::frame_scheduler::{OutputFrameRequest, PendingFrame};
+use super::frame_scheduler::{FrameAction, OutputFrameRequest, PendingFrame};
 use super::idle_policy;
 use super::render_audit_enabled;
 use super::wire::{self, WireBridge};
@@ -150,8 +150,6 @@ const MAX_LOGGED_IMPORT_FAILURES: usize = 256;
 const MAX_CACHED_SHM_REVISIONS_PER_TEXTURE: usize = 3;
 const MAX_CACHED_EXTERNAL_TEXTURE_LEASES: usize = 256;
 const MAX_RECYCLED_SAMPLED_BUFFER_BATCHES: usize = 8;
-const MAX_RECYCLED_SHM_BUFFERS: usize = 8;
-const MAX_RECYCLED_SHM_BYTES: usize = 64 * 1024 * 1024;
 const MAX_INPUT_EVENTS_PER_COMPOSITOR_ITERATION: usize = 64;
 const MAX_PENDING_VSYNC_BATONS: usize = 256;
 const MAX_PENDING_PLATFORM_TASKS: usize = 4096;
@@ -188,6 +186,8 @@ pub(super) struct OutputRenderTargetPool<'a> {
     /// Gamut correction for the copy from an off-screen target to scanout.
     pub color: Option<crate::output_color::OutputColor>,
     pub dmabufs: Vec<(&'a Dmabuf, Option<&'a Dmabuf>)>,
+    /// Each buffer's transparent overlay buffer, which direct frames draw.
+    pub overlays: Vec<Option<&'a Dmabuf>>,
     /// None preserves direct same-device rendering. Source slots and final
     /// scanout slots share an index, but have distinct storage and completion.
     pub transfers: Vec<Option<Arc<crate::gpu_transfer::TransferTarget>>>,
@@ -591,8 +591,8 @@ pub struct FlutterRuntime {
     changed_texture_scratch: Vec<i64>,
     render_view_scratch: Vec<i64>,
     render_texture_scratch: Vec<i64>,
+    scene_change_scratch: Vec<(i64, Instant)>,
     screenshot_texture_id: Option<i64>,
-    pending_screenshot_frame: Option<(OutputId, u64)>,
     scene_texture_id_scratch: Vec<i64>,
     window_close_texture_leases: WindowCloseTextureLeases,
     /// Merged native window images no longer published, by unregistration

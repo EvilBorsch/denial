@@ -328,6 +328,25 @@ capture buffers. A read returns `supported: false` when the active CRTC has no
 usable `GAMMA_LUT`; a set then returns `unavailable`. The setting is runtime
 state and Denial restores the inherited CRTC gamma blob during shutdown.
 
+## Refresh hold
+
+A device service can hold the built-in panels at one refresh rate, such as a
+stylus that syncs with the panel only at 120 Hz. Denial switches to that rate
+only where the display switches without a modeset, so the screen never blanks;
+a panel that cannot keeps its rate.
+
+| Method | Parameters | Result or effect |
+| --- | --- | --- |
+| `refresh.hold` | `{"holder":"stylus-link","millihertz":120000}` | Hold the built-in panels at this rate |
+| `refresh.release` | `{"holder":"stylus-link"}` | Drop this holder's hold |
+
+`holder` names the caller (1–64 bytes); holding again replaces its rate. While
+holds exist the newest wins, over the user's rate and over the rate a
+fullscreen client's content asks for. Once none is left, the panel goes back
+to what it showed without them. Holds are runtime state: Denial forgets them
+when it restarts, and a holder that restarts releases before it holds again.
+The result echoes `holder` and `millihertz` (null after a release).
+
 ## Flutter UI lifecycle and recovery
 
 UI-development methods are executed by the compositor event loop. They do not
@@ -473,6 +492,24 @@ their own gamut. Screenshots and screen capture read the scene before that
 conversion. `color.correction.get` returns `{"enabled":true}`;
 `color.correction.set` takes `{"enabled":false}` to show every display's own
 response instead, answers with the new state and repaints every output.
+
+An ICC display profile replaces the EDID's description of a display. The
+compositor reads a profile's matrix/TRC part and its `vcgt` calibration curves
+without a color management module; profiles made only of lookup tables
+(`A2B0`) are refused unless they carry calibration curves. The matrix replaces
+the EDID primaries in the gamut correction. The calibration curves, after each
+channel's inverted tone curve, go into the output's `GAMMA_LUT`, composed with
+a `wlr-gamma-control` client's ramp and the software dimmer, so they cost no
+rendering. An output without `GAMMA_LUT` gets only the matrix. A profile
+follows the monitor, keyed by its EDID make, model and serial number, not by
+the connector. `color.icc.set` takes `{"output":"DP-1","path":"/abs/display.icc"}`,
+or `"path":null` to remove the profile, and rebuilds the output pools.
+`color.icc.set` and `color.icc.get` answer
+`{"outputs":[{"output":"DP-1","display":"AOC/AG276QZD2/123","profile":{"path":"/abs/display.icc","description":"…","matrix":true,"gamut_correction":true,"tone_curves":true,"calibration":true}}]}`
+with `"profile":null` for an output without one. `color.correction.set`
+with `false` turns the profiles off too, and an output showing HDR ignores
+its profile. Captures read the scene before the profile, as before the
+correction.
 
 A desktop LUT grades the whole desktop the same way, before that correction, and
 also stays out of captures. `color.lut.load` takes `{"path":"/abs/look.cube"}`:

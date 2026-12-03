@@ -1654,6 +1654,28 @@ impl WaylandFrontend {
     }
 }
 
+/// KEY_VOLUMEDOWN and KEY_VOLUMEUP with the XKB offset.
+#[cfg(feature = "flutter")]
+const VOLUME_KEYS: [u32; 2] = [114 + 8, 115 + 8];
+
+/// Whether the mobile shell's phone panel is dark. Only the power button and
+/// KEY_WAKEUP light it then: volume keys and shoulder triggers brushed in a
+/// pocket must not.
+#[cfg(feature = "flutter")]
+pub(super) fn phone_panel_dark(state: &RuntimeState) -> bool {
+    state
+        .wayland
+        .as_ref()
+        .and_then(|frontend| frontend.phone_output())
+        .is_some_and(|output| {
+            !state
+                .output_power_requests
+                .get(&output.id)
+                .copied()
+                .unwrap_or(output.powered)
+        })
+}
+
 /// A key from a keyboard: shortcuts first, then the Mac preset's
 /// translation, then the seat.
 #[cfg(feature = "flutter")]
@@ -1686,7 +1708,11 @@ fn process_key_transition(
     time: InputTime,
     from_shell: bool,
 ) -> bool {
-    state.note_user_activity();
+    // A volume key on a dark phone still changes the volume, as for music
+    // in a pocket, but it is no activity: it lights nothing.
+    if !(VOLUME_KEYS.contains(&keycode.raw()) && phone_panel_dark(state)) {
+        state.note_user_activity();
+    }
     let consumed = intercept_native_escape(state, keycode.raw(), key_state);
     let Some(evdev_keycode) = keycode.raw().checked_sub(8) else {
         if !consumed {
@@ -2510,7 +2536,7 @@ pub(in super::super) fn begin_shell_gesture(
     source: super::super::shell_gestures::ShellGestureSource,
     kind: super::super::wire::ShellGestureKind,
     progress: f64,
-    position: Option<Point<f64, Logical>>,
+    _position: Option<Point<f64, Logical>>,
 ) -> bool {
     let Some(gesture) = state.shell_gestures.begin(source, kind, progress) else {
         info!(
@@ -2770,6 +2796,7 @@ fn process_input_event(
     #[cfg(feature = "flutter")]
     let device_kinds = state.input_devices.kinds();
     if let InputEvent::DeviceAdded { device } = &mut event {
+        info!(device = %device.name(), node = device.sysname(), "input device added");
         tablet_clients_changed = tablet::register_device(state, device);
         #[cfg(feature = "flutter")]
         if Device::has_capability(device, DeviceCapability::Touch) {
@@ -2858,6 +2885,7 @@ fn process_input_event(
     }
 
     if let InputEvent::DeviceRemoved { device } = &event {
+        info!(device = %device.name(), node = device.sysname(), "input device removed");
         #[cfg(feature = "flutter")]
         state.power_button.remove_device(device.sysname());
         tablet_clients_changed = tablet::unregister_device(state, device);

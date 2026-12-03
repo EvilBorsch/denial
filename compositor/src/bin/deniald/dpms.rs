@@ -461,14 +461,15 @@ pub(super) fn synchronize_idle_dpms(scanouts: &[Scanout], events: &mut RuntimeSt
         info!("automatic suspend may try again after the system did not sleep");
     }
     if suspend {
+        let sleep = events.idle_policy.idle_sleep();
         if events
             .system_controls
             .as_ref()
-            .is_some_and(system_controls::SystemControls::suspend)
+            .is_some_and(|controls| controls.sleep(sleep))
         {
-            info!("requested system suspend after inactivity");
+            info!(?sleep, "requested system sleep after inactivity");
         } else {
-            warn!("could not request system suspend after inactivity");
+            warn!(?sleep, "could not request system sleep after inactivity");
         }
     }
 }
@@ -500,6 +501,7 @@ pub(super) fn synchronize_idle_dpms_configuration(
             .suspend_mode
             .kernel_value()
             .unwrap_or("system-default"),
+        idle_sleep = ?configuration.idle_sleep,
         power_button_action = ?configuration.power_button_action,
         "configured automatic inactivity policy"
     );
@@ -618,7 +620,11 @@ pub(super) fn apply_output_power_requests(
         let mut failure = None;
         for &(output, scanout_index, framebuffer_index) in &targets {
             match scanouts[scanout_index].surface.clear() {
-                Ok(()) => cleared.push((output, scanout_index, framebuffer_index)),
+                Ok(()) => {
+                    // The wake (or a rollback) commits the user's mode.
+                    scanouts[scanout_index].refresh_mode = None;
+                    cleared.push((output, scanout_index, framebuffer_index));
+                }
                 Err(error) => {
                     failure = Some((scanout_index, error.to_string()));
                     break;

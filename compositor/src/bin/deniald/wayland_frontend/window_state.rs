@@ -880,6 +880,8 @@ impl WaylandFrontend {
         });
         #[cfg(feature = "flutter")]
         let center_welcome = center_welcome && !self.window_on_phone(window);
+        // Denial's own dialogs float pinned in every layout.
+        let center_welcome = center_welcome || super::own_dialogs::from_dialog(&root);
         let should_place = center_welcome
             || should_place_auxiliary_toplevel_at_pointer(
                 self.window_has_transient_parent(window),
@@ -1026,11 +1028,23 @@ impl WaylandFrontend {
                     .fractional_scale()
             })
             .unwrap_or(1.0);
+        // The output's transform, so a client can draw its buffers already
+        // turned for the panel (Android's transform hint, through Droidloom):
+        // such a buffer then goes on a plane without rotation.
+        let output_transform = output_index
+            .map(|index| self.outputs[index].output.current_transform())
+            .unwrap_or(smithay::utils::Transform::Normal);
         window.with_surfaces(|surface, states| {
             let preferred_scale = Self::client_preferred_scale(surface, output_scale);
             with_fractional_scale(states, |fractional_scale| {
                 fractional_scale.set_preferred_scale(preferred_scale);
             });
+            smithay::wayland::compositor::send_surface_state(
+                surface,
+                states,
+                preferred_scale.ceil() as i32,
+                output_transform,
+            );
         });
         self.refresh_color_feedback();
         if let Some(toplevel) = window.toplevel() {
@@ -1731,6 +1745,7 @@ impl WaylandFrontend {
             self.hidden_surface_frames.remove(&object_id);
             self.forget_minimized_window(&object_id);
             self.pending_layer_frame_callback_roots.remove(&object_id);
+            self.parked_wallpaper_frame_roots.remove(&object_id);
             self.pending_input_method_frame_callbacks.remove(&object_id);
             self.pending_cursor_frame_callback_roots.remove(&object_id);
             self.pending_shm_snapshots.remove(&object_id);
