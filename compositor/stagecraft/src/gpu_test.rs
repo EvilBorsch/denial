@@ -3182,3 +3182,179 @@ fn pipeline_build_times() {
     }
     println!("all pipelines: {:.1} ms", total.as_secs_f64() * 1e3);
 }
+
+/// Непересекающиеся свежие материалы, собранные в один батч `record_batch`,
+/// и перекрывающиеся материалы дают побитово тот же результат, что и
+/// последовательная отрисовка по одному.
+#[test]
+#[ignore = "needs a GPU"]
+fn disjoint_and_overlapping_fresh_materials_match_reference() {
+    let rig = rig(1, false);
+    let mut frame = Frame::new(&rig.gpu).expect("frame");
+    let rects = [
+        [10.0, 10.0, 70.0, 50.0],
+        [170.0, 10.0, 240.0, 50.0],
+        [10.0, 78.0, 70.0, 118.0],
+        [170.0, 78.0, 240.0, 118.0],
+    ];
+    let (draws, base_steps) = scene(&rig, 1, false);
+
+    // Эталон: каждый из 4 материалов в отдельном кадре с последующим объединением
+    // области его прямоугольника (материалы не пересекаются).
+    let mut expected = vec![0u8; (W * H * 4) as usize];
+    submit_and_wait(&rig, &mut frame, &draws, &[], &base_steps);
+    rig.target_buffer
+        .map(0, 0, W, H, |m| {
+            let s = m.stride() as usize;
+            let b = m.buffer();
+            for y in 0..H as usize {
+                expected[y * W as usize * 4..(y + 1) * W as usize * 4]
+                    .copy_from_slice(&b[y * s..y * s + W as usize * 4]);
+            }
+        })
+        .expect("map base");
+
+    let mut glasses = Vec::new();
+    let mut batched_steps = scene(&rig, 1, false).1;
+    for (idx, &rect) in rects.iter().enumerate() {
+        let record::MaterialDraw { glass, plan, .. } = blur_material(&rig, rect, 4.0);
+        let frost = Arc::new(Frost::new(&rig.gpu, plan).expect("frost"));
+        // Эталон одного материала
+        let mut single_steps = scene(&rig, 1, false).1;
+        single_steps.push(Step::Material(MaterialStep {
+            record: 0,
+            plan,
+            frost: Some(Arc::clone(&frost)),
+            fresh: true,
+            below: 0,
+            made: 0,
+            frozen: None,
+            window: None,
+        }));
+        submit_and_wait(&rig, &mut frame, &draws, &[glass], &single_steps);
+        rig.target_buffer
+            .map(0, 0, W, H, |m| {
+                let s = m.stride() as usize;
+                let b = m.buffer();
+                for y in 0..H {
+                    let ty = H - 1 - y;
+                    if (ty as f32) < rect[1] || (ty as f32) >= rect[3] {
+                        continue;
+                    }
+                    for x in 0..W {
+                        if (x as f32) < rect[0] || (x as f32) >= rect[2] {
+                            continue;
+                        }
+                        let src = y as usize * s + x as usize * 4;
+                        let dst = (y * W + x) as usize * 4;
+                        expected[dst..dst + 4].copy_from_slice(&b[src..src + 4]);
+                    }
+                }
+            })
+            .expect("map single");
+
+        glasses.push(glass);
+        batched_steps.push(Step::Material(MaterialStep {
+            record: idx as u32,
+            plan,
+            frost: Some(frost),
+            fresh: true,
+            below: 0,
+            made: 0,
+            frozen: None,
+            window: None,
+        }));
+    }
+
+    // Батчевая отрисовка всех 4 материалов в одном кадре
+    submit_and_wait(&rig, &mut frame, &draws, &glasses, &batched_steps);
+    let mut diffs = 0usize;
+    let mut first_diff = None;
+    rig.target_buffer
+        .map(0, 0, W, H, |m| {
+            let s = m.stride() as usize;
+            let b = m.buffer();
+            for y in 0..H {
+                for x in 0..W {
+                    let src = y as usize * s + x as usize * 4;
+                    let dst = (y * W + x) as usize * 4;
+                    if b[src..src + 4] != expected[dst..dst + 4] {
+                        diffs += 1;
+                        first_diff.get_or_insert((
+                            x,
+                            y,
+                            b[src..src + 4].to_vec(),
+                            expected[dst..dst + 4].to_vec(),
+                        ));
+                    }
+                }
+            }
+        })
+        .expect("map batched");
+    assert_eq!(diffs, 0, "batched disjoint materials differ: {first_diff:?}");
+
+    // Проверка остановки батчинга при перекрытии: материал B поверх материала A
+    // должен прочитать размытый A, а не исходный фон.
+    let mut overlap_steps = scene(&rig, 1, false).1;
+    let record::MaterialDraw {
+        glass: g_a,
+        plan: p_a,
+        ..
+    } = blur_material(&rig, [20.0, 20.0, 200.0, 108.0], 6.0);
+    let record::MaterialDraw {
+        glass: g_b,
+        plan: p_b,
+        ..
+    } = blur_material(&rig, [60.0, 35.0, 160.0, 93.0], 0.0);
+    let f_a = Arc::new(Frost::new(&rig.gpu, p_a).expect("frost a"));
+    let f_b = Arc::new(Frost::new(&rig.gpu, p_b).expect("frost b"));
+    overlap_steps.push(Step::Material(MaterialStep {
+        record: 0,
+        plan: p_a,
+        frost: Some(f_a),
+        fresh: true,
+        below: 0,
+        made: 0,
+        frozen: None,
+        window: None,
+    }));
+    overlap_steps.push(Step::Material(MaterialStep {
+        record: 1,
+        plan: p_b,
+        frost: Some(f_b),
+        fresh: true,
+        below: 0,
+        made: 0,
+        frozen: None,
+        window: None,
+    }));
+    submit_and_wait(&rig, &mut frame, &draws, &[g_a, g_b], &overlap_steps);
+    let mut single_a_steps = base_steps;
+    let f_a2 = Arc::new(Frost::new(&rig.gpu, p_a).expect("frost a2"));
+    single_a_steps.push(Step::Material(MaterialStep {
+        record: 0,
+        plan: p_a,
+        frost: Some(f_a2),
+        fresh: true,
+        below: 0,
+        made: 0,
+        frozen: None,
+        window: None,
+    }));
+    let mut got_overlap = [0u8; 4];
+    rig.target_buffer
+        .map(0, 0, W, H, |m| {
+            let at = (H / 2) as usize * m.stride() as usize + (W / 2) as usize * 4;
+            got_overlap.copy_from_slice(&m.buffer()[at..at + 4]);
+        })
+        .expect("map overlap");
+    submit_and_wait(&rig, &mut frame, &draws, &[g_a], &single_a_steps);
+    let mut got_a = [0u8; 4];
+    rig.target_buffer
+        .map(0, 0, W, H, |m| {
+            let at = (H / 2) as usize * m.stride() as usize + (W / 2) as usize * 4;
+            got_a.copy_from_slice(&m.buffer()[at..at + 4]);
+        })
+        .expect("map a");
+    assert_eq!(got_overlap, got_a, "overlapping material B must sample blurred A");
+}

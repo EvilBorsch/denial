@@ -3096,8 +3096,10 @@ impl Frame {
             }
         };
         let empty = |rect: vk::Rect2D| rect.extent.width == 0 || rect.extent.height == 0;
-        let area = rect(area);
+        let area_px = area;
+        let area = rect(area_px);
         let draws_target = !empty(area);
+        let backdrop_reads_px = backdrop.map(|(_, reads)| reads);
         let backdrop = backdrop
             .map(|(image, reads)| (image, rect(reads)))
             .filter(|&(image, reads)| draws_target && !empty(reads) && image.size == target.size);
@@ -3764,6 +3766,7 @@ impl Frame {
             // before.
             let run = |into: &Image,
                        area: vk::Rect2D,
+                       area_px: [i32; 4],
                        pipelines: &Pipelines,
                        from: u32,
                        frosts: bool,
@@ -3777,11 +3780,12 @@ impl Frame {
                 begin(into, area, vk::AttachmentLoadOp::CLEAR);
                 pipeline.set(vk::Pipeline::null());
                 let mut bound: Option<(vk::ImageView, bool, vk::ImageView)> = None;
+                let mut prepared = vec![false; steps.len()];
                 // A transparent overlay draws from draw `from` up: whatever lies
                 // below, materials included, shows on another plane. Materials
                 // count from the cover's batch on.
                 let mut reached = from == 0;
-                for step in steps {
+                for (step_idx, step) in steps.iter().enumerate() {
                     if let Step::Draws(batch) = step {
                         reached |= batch.first + batch.count >= from;
                     }
@@ -3848,13 +3852,118 @@ impl Frame {
                             let Some(frost) = &material.frost else {
                                 unreachable!("checked above");
                             };
-                            if material.fresh && frosts {
+                            if material.fresh && frosts && !prepared[step_idx] {
                                 d.cmd_end_rendering(command);
-                                material::record(&gpu, command, into, frost, &material.plan)?;
+                                // Собираем в одну пачку все последующие свежие материалы,
+                                // чья область чтения `plan.region` не пересекается ни с чем,
+                                // что будет нарисовано после текущего шага.
+                                let mut dirty: Vec<[i32; 4]> = Vec::new();
+                                let mut batch: Vec<(&material::Frost, &record::FrostPlan)> =
+                                    Vec::new();
+                                let mut batch_indices: Vec<usize> = Vec::new();
+                                for (j, later) in steps.iter().enumerate().skip(step_idx) {
+                                    match later {
+                                        Step::Draws(draws_batch) => {
+                                            if draws_batch.first + draws_batch.count <= from {
+                                                continue;
+                                            }
+                                            let first = draws_batch.first.max(from);
+                                            for k in first..draws_batch.first + draws_batch.count {
+                                                dirty.push(draws[k as usize].bounds(into.size));
+                                            }
+                                        }
+                                        Step::Material(later_mat) => {
+                                            if later_mat.fresh
+                                                && let Some(later_frost) = &later_mat.frost
+                                            {
+                                                if j > step_idx {
+                                                    let overlaps = dirty.iter().any(|&r| {
+                                                        record::rects_intersect(
+                                                            later_mat.plan.region,
+                                                            r,
+                                                        )
+                                                    });
+                                                    let aliases = batch.iter().any(|(prev, _)| {
+                                                        std::ptr::eq(*prev, later_frost.as_ref())
+                                                    });
+                                                    if overlaps || aliases {
+                                                        break;
+                                                    }
+                                                }
+                                                batch.push((later_frost.as_ref(), &later_mat.plan));
+                                                batch_indices.push(j);
+                                            }
+                                            dirty.push(match &later_mat.window {
+                                                Some(win) => {
+                                                    draws[win.draw as usize].bounds(into.size)
+                                                }
+                                                None => {
+                                                    glasses[later_mat.record as usize]
+                                                        .bounds(into.size)
+                                                }
+                                            });
+                                        }
+                                    }
+                                }
+                                material::record_batch(&gpu, command, into, &batch)?;
+                                for &idx in &batch_indices {
+                                    prepared[idx] = true;
+                                }
                                 stamp(Some(gpu_timing::FROST));
                                 // The frost passes bound the blur pipeline.
                                 pipeline.set(vk::Pipeline::null());
-                                begin(into, area, vk::AttachmentLoadOp::LOAD);
+                                // Сужаем render_area подпрохода LOAD до объединения всех
+                                // рисунков до следующего свежего материала (с запасом 1 px).
+                                let mut sub_px = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+                                let mut include = |b: [i32; 4]| {
+                                    sub_px[0] = sub_px[0].min(b[0].saturating_sub(1));
+                                    sub_px[1] = sub_px[1].min(b[1].saturating_sub(1));
+                                    sub_px[2] = sub_px[2].max(b[2].saturating_add(1));
+                                    sub_px[3] = sub_px[3].max(b[3].saturating_add(1));
+                                };
+                                for (j, later) in steps.iter().enumerate().skip(step_idx) {
+                                    match later {
+                                        Step::Draws(draws_batch) => {
+                                            if draws_batch.first + draws_batch.count <= from {
+                                                continue;
+                                            }
+                                            let first = draws_batch.first.max(from);
+                                            for k in first..draws_batch.first + draws_batch.count {
+                                                include(draws[k as usize].bounds(into.size));
+                                            }
+                                        }
+                                        Step::Material(later_mat) => {
+                                            if j > step_idx
+                                                && later_mat.fresh
+                                                && later_mat.frost.is_some()
+                                                && !prepared[j]
+                                            {
+                                                break;
+                                            }
+                                            include(match &later_mat.window {
+                                                Some(win) => {
+                                                    draws[win.draw as usize].bounds(into.size)
+                                                }
+                                                None => {
+                                                    glasses[later_mat.record as usize]
+                                                        .bounds(into.size)
+                                                }
+                                            });
+                                        }
+                                    }
+                                }
+                                let clamped = [
+                                    sub_px[0].max(area_px[0]),
+                                    sub_px[1].max(area_px[1]),
+                                    sub_px[2].min(area_px[2]),
+                                    sub_px[3].min(area_px[3]),
+                                ];
+                                let sub_area = rect(clamped);
+                                begin(
+                                    into,
+                                    if empty(sub_area) { area } else { sub_area },
+                                    vk::AttachmentLoadOp::LOAD,
+                                );
                             }
                             bound = None;
                             if let Some(window) = &material.window {
@@ -3916,11 +4025,20 @@ impl Frame {
                             |step| matches!(step, Step::Material(material) if material.fresh),
                         )
                         .map_or(0, |last| last + 1);
-                    run(image, reads, pipelines, 0, true, &steps[..last])?;
+                    run(
+                        image,
+                        reads,
+                        backdrop_reads_px.unwrap_or(area_px),
+                        pipelines,
+                        0,
+                        true,
+                        &steps[..last],
+                    )?;
                 }
                 run(
                     target,
                     area,
+                    area_px,
                     &target_pipelines,
                     from,
                     backdrop.is_none(),
