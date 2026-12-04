@@ -48,9 +48,16 @@ pub(super) struct ClipRecord {
     rect: [f32; 4],
     radii_top: [f32; 4],
     radii_bottom: [f32; 4],
-    /// A path clip: its first edge, edge count, 1 for even-odd, 1 for a
-    /// path. Zeros for a rectangle.
+    /// A path clip: its first edge, edge count, 1 for even-odd, and mode
+    /// (1 for linear edge scan, >= 2 for Y-band count). Zeros for a rectangle.
     path: [u32; 4],
+}
+
+#[cfg(test)]
+impl ClipRecord {
+    pub(super) fn path_bands(&self) -> u32 {
+        self.path[3]
+    }
 }
 
 /// One draw; std430 layout of `Draw` in `shaders/draw.glsl`.
@@ -118,6 +125,232 @@ pub(super) fn intern_clips(
         first: first as u32,
         count: clips.len() as u32,
     }
+}
+
+/// Порог числа рёбер, начиная с которого контур индексируется по Y-полосам.
+const PATH_BAND_MIN_EDGES: u32 = 8;
+/// Максимум горизонтальных полос в индексе одного контура.
+const PATH_MAX_BANDS: usize = 64;
+
+/// Разбивает многоугольные клипы (> 8 рёбер) на горизонтальные Y-полосы
+/// и вычисляет для каждой полосы гарантированно внутренний X-интервал
+/// (`safe_l`, `safe_r`), чтобы фрагментный шейдер (`pathCoverage`) не обходил
+/// все рёбра на каждом пикселе окна. Результат побитово эквивалентен линейному
+/// обходу для любых контуров (выпуклых, вогнутых, с дырками, even-odd и nonzero).
+pub(super) fn index_path_clips(clips: &mut [ClipRecord], edges: &mut Vec<[f32; 4]>) {
+    if !clips
+        .iter()
+        .any(|clip| clip.path[3] == 1 && clip.path[1] > PATH_BAND_MIN_EDGES)
+    {
+        return;
+    }
+    let raw_all = std::mem::take(edges);
+    let mut out = Vec::with_capacity(raw_all.len() * 3);
+    // Одинаковые контуры (например, окно и его стекло) делят один индекс.
+    let mut built: Vec<([u32; 7], [u32; 4])> = Vec::new();
+    let mut forbidden: Vec<(f64, f64)> = Vec::new();
+    let mut ys: Vec<f64> = Vec::new();
+
+    for clip in clips.iter_mut() {
+        let [first, count, even_odd, mode] = clip.path;
+        if mode != 1 {
+            continue;
+        }
+        let key = [
+            first,
+            count,
+            even_odd,
+            clip.rect[0].to_bits(),
+            clip.rect[1].to_bits(),
+            clip.rect[2].to_bits(),
+            clip.rect[3].to_bits(),
+        ];
+        if let Some(&(_, mapped)) = built.iter().find(|(k, _)| *k == key) {
+            clip.path = mapped;
+            continue;
+        }
+        let Some(raw) = raw_all.get(first as usize..first as usize + count as usize) else {
+            continue;
+        };
+        let bounds = clip.rect;
+        let valid_bounds = bounds.iter().all(|v| v.is_finite())
+            && bounds[2] > bounds[0]
+            && bounds[3] > bounds[1]
+            && raw.iter().all(|e| e.iter().all(|v| v.is_finite()));
+        if count <= PATH_BAND_MIN_EDGES || !valid_bounds {
+            let new_first = out.len() as u32;
+            out.extend_from_slice(raw);
+            let mapped = [new_first, count, even_odd, 1];
+            clip.path = mapped;
+            built.push((key, mapped));
+            continue;
+        }
+
+        let bands = (count as usize).clamp(4, PATH_MAX_BANDS);
+        let base = out.len();
+        out.resize(base + bands, [0.0; 4]);
+        let (bx0, by0, bx1, by1) = (
+            f64::from(bounds[0]),
+            f64::from(bounds[1]),
+            f64::from(bounds[2]),
+            f64::from(bounds[3]),
+        );
+        let x_span = bx1 - bx0;
+        let y_span = by1 - by0;
+        let band_h = y_span / bands as f64;
+        // Запас перекрытия полос перекрывает погрешность float-деления в шейдере.
+        let y_pad = (band_h * 1e-3).max(y_span * 1e-5);
+        let x_pad = (x_span * 1e-4).max(1e-6);
+        let is_even_odd = even_odd != 0;
+        let mut overflow = false;
+
+        for b in 0..bands {
+            let y_lo = (by0 + b as f64 * band_h - y_pad).max(by0);
+            let y_hi = (by0 + (b + 1) as f64 * band_h + y_pad).min(by1);
+            let band_start = out.len();
+            for &edge in raw {
+                if edge[1] == edge[3] {
+                    continue;
+                }
+                let ey_min = f64::from(edge[1].min(edge[3]));
+                let ey_max = f64::from(edge[1].max(edge[3]));
+                if ey_max >= y_lo && ey_min <= y_hi {
+                    out.push(edge);
+                }
+            }
+            let band_edges = &out[band_start..];
+            let rel_first = band_start - base;
+            let band_count = band_edges.len();
+            // Целые индексы передаются через f32 без денормализованных чисел (точно до 2^24).
+            if rel_first >= (1 << 24) || band_count >= (1 << 24) {
+                overflow = true;
+                break;
+            }
+            let (safe_l, safe_r) = band_safe_inside(
+                band_edges,
+                (bx0, bx1, y_lo, y_hi, by1),
+                x_pad,
+                is_even_odd,
+                &mut forbidden,
+                &mut ys,
+            );
+            out[base + b] = [rel_first as f32, band_count as f32, safe_l, safe_r];
+        }
+
+        let mapped = if overflow {
+            out.truncate(base);
+            out.extend_from_slice(raw);
+            [base as u32, count, even_odd, 1]
+        } else {
+            [base as u32, (out.len() - base) as u32, even_odd, bands as u32]
+        };
+        clip.path = mapped;
+        built.push((key, mapped));
+    }
+
+    *edges = out;
+}
+
+fn band_safe_inside(
+    band_edges: &[[f32; 4]],
+    (bx0, bx1, y_lo, y_hi, by1): (f64, f64, f64, f64, f64),
+    x_pad: f64,
+    even_odd: bool,
+    forbidden: &mut Vec<(f64, f64)>,
+    ys: &mut Vec<f64>,
+) -> (f32, f32) {
+    if band_edges.is_empty() {
+        return (1.0, 0.0);
+    }
+    forbidden.clear();
+    ys.clear();
+    ys.push(y_lo);
+    ys.push(y_hi);
+
+    for &[x0, y0, x1, y1] in band_edges {
+        let (x0, y0, x1, y1) = (f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1));
+        if y0 > y_lo && y0 < y_hi {
+            ys.push(y0);
+        }
+        if y1 > y_lo && y1 < y_hi {
+            ys.push(y1);
+        }
+        let ya = y_lo.max(y0.min(y1));
+        let yb = y_hi.min(y0.max(y1));
+        let dy = y1 - y0;
+        let xa = x0 + (ya - y0) * (x1 - x0) / dy;
+        let xb = x0 + (yb - y0) * (x1 - x0) / dy;
+        let xl = (xa.min(xb) - x_pad).max(bx0);
+        let xr = (xa.max(xb) + x_pad).min(bx1);
+        if xr > xl {
+            forbidden.push((xl, xr));
+        }
+    }
+
+    forbidden.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    ys.sort_unstable_by(f64::total_cmp);
+    ys.dedup();
+
+    // Ищем самый широкий X-промежуток внутри [bx0, bx1], гарантированно
+    // лежащий внутри контура во всех Y-подынтервалах полосы.
+    let mut best = (1.0f32, 0.0f32);
+    let mut best_w = 0.0f64;
+    let mut cursor = bx0;
+    let mut check_gap = |gl: f64, gr: f64| {
+        let w = gr - gl;
+        if w <= best_w || (gr as f32) <= (gl as f32) {
+            return;
+        }
+        let mid_x = 0.5 * (gl + gr);
+        let inside_at = |y: f64| {
+            let mut winding = 0i32;
+            for &[x0, y0, x1, y1] in band_edges {
+                let (x0, y0, x1, y1) =
+                    (f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1));
+                if (y0 <= y) != (y1 <= y) {
+                    let x = x0 + (y - y0) * (x1 - x0) / (y1 - y0);
+                    if x > mid_x {
+                        winding += if y1 > y0 { 1 } else { -1 };
+                    }
+                }
+            }
+            if even_odd {
+                (winding & 1) != 0
+            } else {
+                winding != 0
+            }
+        };
+        for pair in ys.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a < by1 && !inside_at(a) {
+                return;
+            }
+            if !inside_at(0.5 * (a + b)) {
+                return;
+            }
+        }
+        if let Some(&last) = ys.last()
+            && last < by1
+            && !inside_at(last)
+        {
+            return;
+        }
+        best_w = w;
+        best = (gl as f32, gr as f32);
+    };
+
+    for &(fl, fr) in forbidden.iter() {
+        if fl > cursor {
+            check_gap(cursor, fl);
+        }
+        if fr > cursor {
+            cursor = fr;
+        }
+    }
+    if bx1 > cursor {
+        check_gap(cursor, bx1);
+    }
+    best
 }
 
 impl Draw {
@@ -2067,6 +2300,105 @@ pub(super) mod tests {
         assert_eq!((b, records.len()), (ClipSpan { first: 2, count: 1 }, 3));
         let c = intern_clips(&[clip(5.0)], b, &mut records);
         assert_eq!((c, records.len()), (ClipSpan { first: 3, count: 1 }, 4));
+    }
+
+    #[test]
+    fn indexed_path_clips_match_linear_coverage_and_dedup() {
+        use denial_flutter_engine::scene::ClipPath;
+        // 64-сегментный суперэллипс (как DesktopWindowSquircleRevealClipper).
+        let n = 64usize;
+        let pts: Vec<[f32; 2]> = (0..n)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                let ca = a.cos();
+                let sa = a.sin();
+                [
+                    (100.0 + 80.0 * ca.signum() * ca.abs().powf(0.4)) as f32,
+                    (60.0 + 50.0 * sa.signum() * sa.abs().powf(0.4)) as f32,
+                ]
+            })
+            .collect();
+        let raw_edges: Vec<[f32; 4]> = (0..n)
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % n]);
+                [a[0], a[1], b[0], b[1]]
+            })
+            .collect();
+        let clip = Clip {
+            scene_to_clip: Matrix3::IDENTITY,
+            rect: Rect {
+                left: 10.0,
+                top: 5.0,
+                right: 190.0,
+                bottom: 115.0,
+            },
+            radii: [[0.0; 2]; 4],
+            path: Some(ClipPath {
+                first: 0,
+                count: n as u32,
+                even_odd: false,
+            }),
+        };
+        let mut clips = vec![clip_record(&clip), clip_record(&clip)];
+        let mut edges = raw_edges.clone();
+        index_path_clips(&mut clips, &mut edges);
+        // Оба клипа делят один индекс, полос 64.
+        assert_eq!(clips[0].path, clips[1].path);
+        assert_eq!(clips[0].path[3], 64);
+
+        let eval_linear = |qx: f32, qy: f32| {
+            let mut w = 0i32;
+            for &[x0, y0, x1, y1] in &raw_edges {
+                if (y0 <= qy) != (y1 <= qy) {
+                    let x = x0 + (qy - y0) * (x1 - x0) / (y1 - y0);
+                    if x > qx {
+                        w += if y1 > y0 { 1 } else { -1 };
+                    }
+                }
+            }
+            w != 0
+        };
+        let [base, _, _, bands] = clips[0].path;
+        let bounds = clips[0].rect;
+        let mut fast_hits = 0usize;
+        for y in 0..120 {
+            for x in 0..200 {
+                let (qx, qy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let ref_in = qx >= bounds[0]
+                    && qx < bounds[2]
+                    && qy >= bounds[1]
+                    && qy < bounds[3]
+                    && eval_linear(qx, qy);
+                let got_in = if qx < bounds[0] || qx >= bounds[2] || qy < bounds[1] || qy >= bounds[3]
+                {
+                    false
+                } else {
+                    let t = (qy - bounds[1]) / (bounds[3] - bounds[1]);
+                    let b = ((t * bands as f32).floor().max(0.0) as u32).min(bands - 1);
+                    let hdr = edges[(base + b) as usize];
+                    if qx > hdr[2] && qx < hdr[3] {
+                        fast_hits += 1;
+                        true
+                    } else {
+                        let first = (base + hdr[0] as u32) as usize;
+                        let end = first + hdr[1] as usize;
+                        let mut w = 0i32;
+                        for &[x0, y0, x1, y1] in &edges[first..end] {
+                            if (y0 <= qy) != (y1 <= qy) {
+                                let ix = x0 + (qy - y0) * (x1 - x0) / (y1 - y0);
+                                if ix > qx {
+                                    w += if y1 > y0 { 1 } else { -1 };
+                                }
+                            }
+                        }
+                        w != 0
+                    }
+                };
+                assert_eq!(got_in, ref_in, "mismatch at ({qx}, {qy})");
+            }
+        }
+        // Подавляющее большинство внутренних пикселей попадает в быстрый путь.
+        assert!(fast_hits > 10_000, "too few safe-inside hits: {fast_hits}");
     }
 
     #[test]

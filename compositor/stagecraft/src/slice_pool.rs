@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use super::device::Image;
 
 /// A pooled image unused this long is destroyed.
-const IDLE: Duration = Duration::from_secs(1);
+/// 10 с удерживают буферы между обычными жестами (убирает паузу 15–25 мс
+/// на обнуление 38 МБ страниц ядром), но всё равно освобождают память в простое.
+const IDLE: Duration = Duration::from_secs(10);
 
 /// At most this many bytes stay pooled; the oldest go first.
 /// На панели 3392×2400 один полноэкранный слайс RGBA8 занимает около 33 МБ.
@@ -25,6 +27,7 @@ pub(super) struct SlicePool {
 struct Shared {
     entries: Mutex<Entries>,
     wake: Condvar,
+    idle: Duration,
 }
 
 #[derive(Default)]
@@ -43,9 +46,14 @@ fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Entries> {
 
 impl SlicePool {
     pub(super) fn new() -> Self {
+        Self::with_idle(IDLE)
+    }
+
+    pub(super) fn with_idle(idle: Duration) -> Self {
         let shared = Arc::new(Shared {
             entries: Mutex::new(Entries::default()),
             wake: Condvar::new(),
+            idle,
         });
         let janitor = std::thread::Builder::new()
             .name("stagecraft-pool".into())
@@ -122,14 +130,14 @@ impl Drop for SlicePool {
     }
 }
 
-/// Takes the images idle for `IDLE` at `now` out of the pool.
-fn expired(entries: &mut Entries, now: Instant) -> Vec<(Instant, Image)> {
-    let idle = entries
+/// Takes the images idle for `idle` at `now` out of the pool.
+fn expired(entries: &mut Entries, now: Instant, idle: Duration) -> Vec<(Instant, Image)> {
+    let count = entries
         .images
         .iter()
-        .take_while(|(retired, _)| now.duration_since(*retired) >= IDLE)
+        .take_while(|(retired, _)| now.duration_since(*retired) >= idle)
         .count();
-    entries.images.drain(..idle).collect()
+    entries.images.drain(..count).collect()
 }
 
 fn janitor(shared: &Shared) {
@@ -138,7 +146,7 @@ fn janitor(shared: &Shared) {
         if entries.closing {
             return;
         }
-        let gone = expired(&mut entries, Instant::now());
+        let gone = expired(&mut entries, Instant::now(), shared.idle);
         if !gone.is_empty() {
             // Destroyed outside the pool's lock.
             drop(entries);
@@ -152,7 +160,7 @@ fn janitor(shared: &Shared) {
                 .wait(entries)
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             Some((retired, _)) => {
-                let wait = IDLE.saturating_sub(retired.elapsed());
+                let wait = shared.idle.saturating_sub(retired.elapsed());
                 shared
                     .wake
                     .wait_timeout(entries, wait)
@@ -169,8 +177,12 @@ impl SlicePool {
         lock(&self.shared).images.len()
     }
 
-    /// Expires as if `IDLE` had passed since every image retired.
+    /// Expires as if `idle` had passed since every image retired.
     pub(super) fn expire_all(&self) {
-        drop(expired(&mut lock(&self.shared), Instant::now() + IDLE));
+        drop(expired(
+            &mut lock(&self.shared),
+            Instant::now() + self.shared.idle,
+            self.shared.idle,
+        ));
     }
 }
