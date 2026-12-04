@@ -9,12 +9,28 @@ layout(std430, set = 0, binding = 3) restrict readonly buffer Edges {
 // stencil fill: in or out. Edges count where they cross the ray from `q`
 // towards +x, each row half-open (an edge holds its upper end, not its
 // lower), signed by direction for the nonzero rule.
+//
+// При path.w >= 2u по смещению path.x лежат path.w заголовков Y-полос:
+// (rel_first, count, safe_l, safe_r). Внутри (safe_l, safe_r) пиксель
+// гарантированно внутри контура и не требует обхода рёбер.
 float pathCoverage(uvec4 path, vec4 bounds, vec2 q) {
   if (q.x < bounds.x || q.x >= bounds.z || q.y < bounds.y || q.y >= bounds.w) {
     return 0.0;
   }
+  uint first = path.x;
+  uint end = path.x + path.y;
+  if (path.w > 1u) {
+    const float t = (q.y - bounds.y) / (bounds.w - bounds.y);
+    const uint band = min(uint(max(floor(t * float(path.w)), 0.0)), path.w - 1u);
+    const vec4 hdr = edges[path.x + band];
+    if (q.x > hdr.z && q.x < hdr.w) {
+      return 1.0;
+    }
+    first = path.x + uint(hdr.x);
+    end = first + uint(hdr.y);
+  }
   int winding = 0;
-  for (uint i = path.x; i < path.x + path.y; ++i) {
+  for (uint i = first; i < end; ++i) {
     const vec4 e = edges[i];
     if ((e.y <= q.y) != (e.w <= q.y)) {
       const float x = e.x + (q.y - e.y) * (e.z - e.x) / (e.w - e.y);

@@ -2312,6 +2312,122 @@ fn a_path_clip_fills_by_its_rule_at_pixel_centres() {
     }
 }
 
+/// Индексация path-клипов по Y-полосам (`record::index_path_clips`) даёт
+/// побитово то же изображение на GPU, что и линейный обход всех рёбер:
+/// для 64-сегментного сквиркла, вогнутой звезды и бублика even-odd с дыркой.
+#[test]
+#[ignore = "needs a GPU"]
+fn banded_path_clip_matches_linear_reference() {
+    use denial_flutter_engine::scene::{Clip, ClipPath};
+    let rig = rig(1, false);
+    let mut frame = Frame::new(&rig.gpu).expect("frame");
+
+    let ring = |n: usize, cx: f64, cy: f64, rx: f64, ry: f64, exp: f64| -> Vec<[f32; 4]> {
+        let pts: Vec<[f32; 2]> = (0..n)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                let (ca, sa) = (a.cos(), a.sin());
+                [
+                    (cx + rx * ca.signum() * ca.abs().powf(exp)) as f32,
+                    (cy + ry * sa.signum() * sa.abs().powf(exp)) as f32,
+                ]
+            })
+            .collect();
+        (0..n)
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % n]);
+                [a[0], a[1], b[0], b[1]]
+            })
+            .collect()
+    };
+
+    // 1) 64-сегментный сквиркл (как при открытии окна на десктопе).
+    let squircle = ring(64, 128.3, 64.2, 100.0, 52.0, 0.4);
+    // 2) Вогнутая 10-лучевая звезда (20 рёбер).
+    let star_pts: Vec<[f32; 2]> = (0..20)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / 20.0 + 0.07;
+            let r = if i % 2 == 0 { 58.0 } else { 24.0 };
+            [(128.4 + r * a.cos()) as f32, (64.1 + r * a.sin()) as f32]
+        })
+        .collect();
+    let star: Vec<[f32; 4]> = (0..20)
+        .map(|i| {
+            let (a, b) = (star_pts[i], star_pts[(i + 1) % 20]);
+            [a[0], a[1], b[0], b[1]]
+        })
+        .collect();
+    // 3) Бублик even-odd (внешний и внутренний контуры в одном направлении).
+    let mut donut = ring(32, 128.0, 64.0, 90.0, 50.0, 1.0);
+    donut.extend(ring(32, 128.0, 64.0, 42.0, 22.0, 1.0));
+
+    for (name, raw_edges, even_odd) in [
+        ("squircle", squircle, false),
+        ("concave_star", star, false),
+        ("even_odd_donut", donut, true),
+    ] {
+        let clip = Clip {
+            scene_to_clip: Matrix3::IDENTITY,
+            rect: Rect {
+                left: 10.0,
+                top: 4.0,
+                right: 246.0,
+                bottom: 124.0,
+            },
+            radii: [[0.0; 2]; 4],
+            path: Some(ClipPath {
+                first: 0,
+                count: raw_edges.len() as u32,
+                even_odd,
+            }),
+        };
+
+        let mut render = |indexed: bool| {
+            let (mut draws, batches) = scene(&rig, 1, false);
+            let mut clips = Vec::new();
+            let span = record::intern_clips(&[clip], ClipSpan::default(), &mut clips);
+            let mut edges = raw_edges.clone();
+            if indexed {
+                record::index_path_clips(&mut clips, &mut edges);
+                assert!(clips[0].path_bands() >= 2, "{name}: expected banded path");
+            }
+            record::inside_material(&mut draws[0], span, 1.0, &Matrix3::IDENTITY);
+            let done = frame
+                .submit(
+                    1,
+                    &rig.target,
+                    &draws,
+                    &[],
+                    &clips,
+                    &edges,
+                    &[],
+                    &batches,
+                    &[],
+                    WHOLE,
+                    0,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("submit");
+            if let Some(done) = done {
+                assert!(wait_fd(done.as_fd(), 5000), "submission did not complete");
+            }
+            assert!(frame.idle());
+            snapshot(&rig.target_buffer)
+        };
+
+        let reference = render(false);
+        let banded = render(true);
+        let diffs = reference
+            .iter()
+            .zip(banded.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(diffs, 0, "{name}: banded path clip differed on {diffs} pixels");
+    }
+}
+
 /// The target's bytes, memory row by memory row.
 fn snapshot(buffer: &GbmBuffer) -> Vec<[u8; 4]> {
     buffer
@@ -3048,7 +3164,7 @@ fn slice_steps_are_multiples_of_64_about_a_fifth_apart() {
 fn the_slice_pool_serves_a_larger_image_and_gives_idle_ones_back() {
     let fd = node();
     let gpu = Gpu::new(fd.as_fd()).expect("Stagecraft device");
-    let pool = super::slice_pool::SlicePool::new();
+    let pool = super::slice_pool::SlicePool::with_idle(std::time::Duration::from_millis(200));
     let usage = ash::vk::ImageUsageFlags::SAMPLED;
     pool.put(gpu.slice_image((256, 128), usage).unwrap());
     // Too small, then too large for the request.
@@ -3064,7 +3180,7 @@ fn the_slice_pool_serves_a_larger_image_and_gives_idle_ones_back() {
     // On a still screen nothing reaps: the pool's thread gives it back.
     pool.put(gpu.slice_image((256, 128), usage).unwrap());
     assert_eq!(pool.len(), 1);
-    std::thread::sleep(std::time::Duration::from_millis(1300));
+    std::thread::sleep(std::time::Duration::from_millis(350));
     assert_eq!(pool.len(), 0);
     assert_eq!(gpu.memory_report().own, (0, 0));
 }

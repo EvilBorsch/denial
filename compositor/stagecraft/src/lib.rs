@@ -3205,6 +3205,7 @@ impl SceneComposer {
                     }
                 }
             }
+            record::index_path_clips(&mut staged.clips, &mut staged.edges);
             cull(&mut staged, (width, height));
             if observing {
                 staged.direct = observer.finish(&staged, (width, height));
