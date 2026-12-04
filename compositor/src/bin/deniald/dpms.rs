@@ -214,13 +214,65 @@ fn synchronize_phone_with_desk(events: &mut RuntimeState, now: Instant) {
     }
 }
 
-pub(super) fn synchronize_power_button(scanouts: &[Scanout], events: &mut RuntimeState) {
+// Пока экран только включается через KMS и в короткое окно сразу после подачи
+// первого кадра, повторное нажатие кнопки питания не должно усыплять планшет.
+const POWER_BUTTON_WAKE_GRACE: Duration = Duration::from_millis(800);
+
+#[derive(Debug, Default)]
+pub(super) struct PowerButtonWakeGuard {
+    waking: bool,
+    grace_until: Option<Instant>,
+}
+
+impl PowerButtonWakeGuard {
+    pub(super) fn note_wake_started(&mut self, now: Instant) {
+        self.waking = true;
+        self.grace_until = Some(now + POWER_BUTTON_WAKE_GRACE);
+    }
+
+    pub(super) fn note_powered_off(&mut self) {
+        self.waking = false;
+        self.grace_until = None;
+    }
+
+    pub(super) fn sync(&mut self, power_on_pending: bool, now: Instant) {
+        if power_on_pending {
+            self.waking = true;
+            self.grace_until = Some(now + POWER_BUTTON_WAKE_GRACE);
+        } else if self.waking {
+            // Отсчитываем окно защиты от момента реальной отправки первого KMS-кадра.
+            self.waking = false;
+            self.grace_until = Some(now + POWER_BUTTON_WAKE_GRACE);
+        } else if self.grace_until.is_some_and(|deadline| now >= deadline) {
+            self.grace_until = None;
+        }
+    }
+
+    pub(super) fn suppressing_off(&self, now: Instant) -> bool {
+        self.waking || self.grace_until.is_some_and(|deadline| now < deadline)
+    }
+}
+
+pub(super) fn synchronize_power_button(
+    scanouts: &[Scanout],
+    scheduler: &output_scheduler::OutputScheduler,
+    events: &mut RuntimeState,
+) {
+    let now = Instant::now();
     if events.power_button.take_screenshot() {
         events.screenshot_requested = true;
     }
     #[cfg(feature = "flutter")]
-    synchronize_phone_with_desk(events, Instant::now());
+    synchronize_phone_with_desk(events, now);
     let phone = events.idle_policy.phone_output();
+    let power_on_pending = scanouts
+        .iter()
+        .filter(|scanout| phone.is_none_or(|phone| scanout.output.id == phone))
+        .any(|scanout| {
+            scheduler.power_on_pending(scanout.output.id)
+                || events.output_power_requests.get(&scanout.output.id) == Some(&true)
+        });
+    events.power_button_wake_guard.sync(power_on_pending, now);
     // In the mobile shell a lit screen goes dark on release, so Volume Down
     // can still make the press a screenshot. A dark screen wakes at once.
     let mobile = events
@@ -249,7 +301,7 @@ pub(super) fn synchronize_power_button(scanouts: &[Scanout], events: &mut Runtim
         events.idle_policy.power_button_long_press()
     };
     let has_long_press = long_press != idle_policy::PowerButtonLongPress::Nothing;
-    if has_long_press && events.power_button.take_long_press(Instant::now()) {
+    if has_long_press && events.power_button.take_long_press(now) {
         if let Some(action) = long_press.system_action() {
             if events
                 .system_controls
@@ -269,11 +321,17 @@ pub(super) fn synchronize_power_button(scanouts: &[Scanout], events: &mut Runtim
         }
         return;
     }
-    // A lit screen acts on release while a long press can still come.
-    if !events
-        .power_button
-        .take_toggle(lit && (mobile || has_long_press))
-    {
+    let pressed = if lit {
+        // A lit screen acts on release while a long press can still come.
+        events.power_button.take_toggle(mobile || has_long_press)
+    } else {
+        events.power_button.take_wake()
+    };
+    if !pressed {
+        return;
+    }
+    if lit && events.power_button_wake_guard.suppressing_off(now) {
+        info!("ignored power button press while display wake is still settling");
         return;
     }
     let action = events.idle_policy.power_button_action();
@@ -703,6 +761,8 @@ pub(super) fn apply_output_power_requests(
     }
 
     if !power_on.is_empty() {
+        let wake_now = Instant::now();
+        events.power_button_wake_guard.note_wake_started(wake_now);
         // Resume Flutter to build the lock UI, but KMS remains off until a
         // frame tagged after its layout acknowledgement passes the wake gate.
         runtime.prepare_locked_wake()?;
@@ -720,7 +780,7 @@ pub(super) fn apply_output_power_requests(
                     .ok_or("DPMS wake has no physical output pools")?,
             )?;
             scanouts[scanout_index].powered = true;
-            events.dpms_topology.note_wake(output, Instant::now());
+            events.dpms_topology.note_wake(output, wake_now);
             events.topology_dirty = true;
             power_changed = true;
             events.output_control_dirty = true;
@@ -738,6 +798,9 @@ pub(super) fn apply_output_power_requests(
     let dark = !scanouts
         .iter()
         .any(|scanout| scanout.powered && !events.ambient_display.refreshing(scanout.output.id));
+    if dark {
+        events.power_button_wake_guard.note_powered_off();
+    }
     events.idle_policy.note_outputs_dark(dark, Instant::now());
     Ok(power_changed)
 }

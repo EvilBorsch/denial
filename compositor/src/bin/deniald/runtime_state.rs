@@ -289,6 +289,8 @@ pub(super) struct RuntimeState {
     #[cfg(feature = "flutter")]
     pub(super) power_button: idle_policy::PowerButton,
     #[cfg(feature = "flutter")]
+    pub(super) power_button_wake_guard: dpms::PowerButtonWakeGuard,
+    #[cfg(feature = "flutter")]
     /// KEY_WAKEUP was pressed since the last frame.
     pub(super) wake_key_pressed: bool,
 }
