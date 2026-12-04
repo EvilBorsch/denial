@@ -17,6 +17,7 @@ class T3InstallPaths {
     required this.launchPath,
     required this.nodeRuntimePath,
     required this.nodeIsElectron,
+    this.extraNodePaths = const <String>[],
   });
 
   final String installDir;
@@ -25,8 +26,16 @@ class T3InstallPaths {
   final String? launchPath;
   final String nodeRuntimePath;
   final bool nodeIsElectron;
+  final List<String> extraNodePaths;
 
-  bool get exists => File(serverBinPath).existsSync();
+  bool get exists {
+    if (File(serverBinPath).existsSync()) return true;
+    final asarIdx = serverBinPath.indexOf('.asar/');
+    if (asarIdx > 0) {
+      return File(serverBinPath.substring(0, asarIdx + 5)).existsSync();
+    }
+    return false;
+  }
 }
 
 /// Callback invoked when the T3 Code Effect RPC stream emits a shell or thread
@@ -95,6 +104,25 @@ class T3CodeClient {
     return trimmed;
   }
 
+  static const String _packagedShellDir = '/opt/T3 Code (Beta)';
+  static const String _packagedShellBin = '$_packagedShellDir/t3code';
+  static const String _packagedAppAsar = '$_packagedShellDir/resources/app.asar';
+
+  static String? _activeHotBundleServerBin(String stateDir) {
+    final activeFile = File('$stateDir/hot-bundles/active.json');
+    if (!activeFile.existsSync()) return null;
+    try {
+      final raw = jsonDecode(activeFile.readAsStringSync());
+      if (raw is! Map) return null;
+      final bundleDir = (raw['bundleDir'] as String?)?.trim() ?? '';
+      if (bundleDir.isEmpty) return null;
+      final serverBin = '$bundleDir/apps/server/dist/bin.mjs';
+      return File(serverBin).existsSync() ? serverBin : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Resolves the local T3 Code installation from [settings] or standard paths.
   static T3InstallPaths? discoverInstall(ShellT3CodeSettings settings) {
     final candidates = <String>[
@@ -103,28 +131,79 @@ class T3CodeClient {
       '$homeDir/.local/share/t3code-evilborsch',
       '$homeDir/.t3code',
     ];
+    final hasPackagedShell =
+        File(_packagedShellBin).existsSync() &&
+        File(_packagedAppAsar).existsSync();
     for (final root in candidates) {
-      final serverBin = '$root/app/apps/server/dist/bin.mjs';
-      if (!File(serverBin).existsSync()) continue;
       final stateDir = Directory('$root/state').existsSync()
           ? '$root/state'
           : '$homeDir/.t3';
       final launch = File('$root/launch').existsSync() ? '$root/launch' : null;
+      final hotServerBin = _activeHotBundleServerBin(stateDir);
+      if (hotServerBin != null && hasPackagedShell) {
+        return T3InstallPaths(
+          installDir: root,
+          stateDir: stateDir,
+          serverBinPath: hotServerBin,
+          launchPath: launch,
+          nodeRuntimePath: _packagedShellBin,
+          nodeIsElectron: true,
+          extraNodePaths: const <String>[
+            '$_packagedAppAsar/node_modules',
+            '$_packagedShellDir/resources/node_modules',
+          ],
+        );
+      }
+      if (hasPackagedShell &&
+          (launch != null || Directory(root).existsSync())) {
+        return T3InstallPaths(
+          installDir: root,
+          stateDir: stateDir,
+          serverBinPath: '$_packagedAppAsar/apps/server/dist/bin.mjs',
+          launchPath: launch,
+          nodeRuntimePath: _packagedShellBin,
+          nodeIsElectron: true,
+        );
+      }
+      final legacyServerBin = '$root/app/apps/server/dist/bin.mjs';
+      if (!File(legacyServerBin).existsSync()) continue;
       final runtime = _findNodeRuntime(root);
       if (runtime == null) continue;
       return T3InstallPaths(
         installDir: root,
         stateDir: stateDir,
-        serverBinPath: serverBin,
+        serverBinPath: legacyServerBin,
         launchPath: launch,
         nodeRuntimePath: runtime.$1,
         nodeIsElectron: runtime.$2,
+      );
+    }
+    if (hasPackagedShell) {
+      final stateDir = '$homeDir/.t3';
+      final hotServerBin = _activeHotBundleServerBin(stateDir);
+      return T3InstallPaths(
+        installDir: _packagedShellDir,
+        stateDir: stateDir,
+        serverBinPath:
+            hotServerBin ?? '$_packagedAppAsar/apps/server/dist/bin.mjs',
+        launchPath: _packagedShellBin,
+        nodeRuntimePath: _packagedShellBin,
+        nodeIsElectron: true,
+        extraNodePaths: hotServerBin != null
+            ? const <String>[
+                '$_packagedAppAsar/node_modules',
+                '$_packagedShellDir/resources/node_modules',
+              ]
+            : const <String>[],
       );
     }
     return null;
   }
 
   static (String, bool)? _findNodeRuntime(String installRoot) {
+    if (File(_packagedShellBin).existsSync()) {
+      return (_packagedShellBin, true);
+    }
     final directElectron = <String>[
       '$installRoot/app/apps/desktop/node_modules/electron/dist/electron',
       '$installRoot/app/node_modules/electron/dist/electron',
@@ -232,6 +311,23 @@ class T3CodeClient {
     return env;
   }
 
+  static Map<String, String> _nodeEnvironment(T3InstallPaths paths) {
+    final env = <String, String>{
+      ...Platform.environment,
+      'T3CODE_HOME': paths.stateDir,
+      if (paths.nodeIsElectron) 'ELECTRON_RUN_AS_NODE': '1',
+    };
+    if (paths.extraNodePaths.isNotEmpty) {
+      final existing = env['NODE_PATH']?.trim() ?? '';
+      final parts = <String>[
+        if (existing.isNotEmpty) existing,
+        ...paths.extraNodePaths,
+      ];
+      env['NODE_PATH'] = parts.join(':');
+    }
+    return env;
+  }
+
   /// Launches T3 Code Desktop (or server) when installed but not yet running.
   Future<bool> launchT3Code(T3InstallPaths paths) async {
     try {
@@ -253,11 +349,7 @@ class T3CodeClient {
             '--port',
             '$_defaultPort',
           ],
-          environment: <String, String>{
-            ...Platform.environment,
-            'T3CODE_HOME': paths.stateDir,
-            if (paths.nodeIsElectron) 'ELECTRON_RUN_AS_NODE': '1',
-          },
+          environment: _nodeEnvironment(paths),
           mode: ProcessStartMode.detached,
         );
       }
@@ -316,11 +408,6 @@ class T3CodeClient {
         return cached;
       }
     }
-    final env = <String, String>{
-      ...Platform.environment,
-      'T3CODE_HOME': paths.stateDir,
-      if (paths.nodeIsElectron) 'ELECTRON_RUN_AS_NODE': '1',
-    };
     final result = await Process.run(
       paths.nodeRuntimePath,
       <String>[
@@ -336,7 +423,7 @@ class T3CodeClient {
         '30d',
         '--token-only',
       ],
-      environment: env,
+      environment: _nodeEnvironment(paths),
     ).timeout(const Duration(seconds: 20));
     if (result.exitCode != 0) {
       throw StateError(
