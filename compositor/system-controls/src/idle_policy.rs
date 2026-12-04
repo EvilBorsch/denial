@@ -516,6 +516,9 @@ fn decode_timeout(
 pub struct PowerButton {
     held_devices: BTreeSet<String>,
     toggle_pending: bool,
+    // Два нажатия в одном пакете после пробуждения не должны взаимно гасить
+    // включение тёмного экрана.
+    wake_press_seen: bool,
     volume_down_held: bool,
     /// Volume Down's press waits for Power, which may follow at once.
     volume_down_held_back: bool,
@@ -552,6 +555,7 @@ impl PowerButton {
                     self.long_press_at = None;
                 } else {
                     self.toggle_pending = !self.toggle_pending;
+                    self.wake_press_seen = true;
                     self.long_press_at = now.checked_add(LONG_PRESS);
                 }
             }
@@ -581,6 +585,7 @@ impl PowerButton {
         if !self.held_devices.is_empty() {
             // Power's toggle waits for its release; the chord cancels it.
             self.toggle_pending = false;
+            self.wake_press_seen = false;
             self.long_press_at = None;
             self.screenshot_requested = true;
             self.volume_down_taken = true;
@@ -620,6 +625,7 @@ impl PowerButton {
         }
         self.long_press_at = None;
         self.toggle_pending = false;
+        self.wake_press_seen = false;
         true
     }
 
@@ -637,7 +643,16 @@ impl PowerButton {
         if wait_for_release && !self.held_devices.is_empty() {
             return false;
         }
+        self.wake_press_seen = false;
         std::mem::take(&mut self.toggle_pending)
+    }
+
+    /// Любое одиночное или повторное нажатие кнопки питания при тёмном экране
+    /// будит экран, даже если два нажатия пришли в одном пакете после разморозки.
+    pub fn take_wake(&mut self) -> bool {
+        self.toggle_pending = false;
+        self.long_press_at = None;
+        std::mem::take(&mut self.wake_press_seen)
     }
 
     pub fn take_screenshot(&mut self) -> bool {
