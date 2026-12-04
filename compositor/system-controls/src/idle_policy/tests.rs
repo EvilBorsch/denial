@@ -252,6 +252,18 @@ fn two_power_presses_in_one_dispatch_leave_power_unchanged() {
 }
 
 #[test]
+fn two_power_presses_in_one_dispatch_still_wake_a_dark_screen() {
+    let mut button = PowerButton::default();
+    for _ in 0..2 {
+        button.note_key("pmic", true, false, Instant::now());
+        button.note_key("pmic", false, false, Instant::now());
+    }
+    assert!(button.take_wake());
+    assert!(!button.take_wake());
+    assert!(!button.take_toggle(false));
+}
+
+#[test]
 fn power_then_volume_down_takes_a_screenshot_instead_of_the_toggle() {
     let mut button = PowerButton::default();
     button.note_key("pmic", true, true, Instant::now());
