@@ -107,6 +107,10 @@ pub struct ConnectedOutput {
     pub mode: Mode,
     pub transform: OutputTransform,
     pub vrr_enabled: bool,
+    /// Переменная частота панели повторяет целые кадры её режима (ступенчатая
+    /// AVR, настройка `vrr_stepped=`): кадры остаются на сетке частоты режима, а
+    /// когда их нет, панель сама снижает частоту ступенями до своего минимума.
+    pub vrr_stepped: bool,
     /// The scale used when the configuration names none for this output.
     pub default_scale_120: u32,
 }

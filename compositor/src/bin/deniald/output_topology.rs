@@ -50,6 +50,7 @@ pub(super) struct RuntimeOutputConfiguration {
     /// the persistent panel-mount baseline.
     pub(super) sensor_rotation: OutputTransform,
     pub(super) vrr_outputs: BTreeSet<String>,
+    pub(super) vrr_stepped_outputs: BTreeSet<String>,
     pub(super) disabled_outputs: BTreeSet<String>,
     /// Transient lid position. It shapes which outputs are lit, but it is
     /// never saved with the output preferences.
@@ -60,6 +61,8 @@ pub(super) struct RuntimeOutputConfiguration {
 pub(super) struct ConnectedConnector {
     pub(super) info: connector::Info,
     pub(super) crtc: crtc::Handle,
+    /// Коннектор сообщает о поддержке переменной частоты (`vrr_capable`).
+    pub(super) vrr_capable: bool,
 }
 
 impl RuntimeOutputConfiguration {
@@ -96,6 +99,7 @@ impl RuntimeOutputConfiguration {
             scrolling_layout_axes: options.scrolling_layout_axes.clone(),
             sensor_rotation: OutputTransform::Normal,
             vrr_outputs: options.vrr_outputs.clone(),
+            vrr_stepped_outputs: options.vrr_stepped_outputs.clone(),
             disabled_outputs: options.disabled_outputs.clone(),
             lid_closed: false,
         }
@@ -189,16 +193,20 @@ pub(super) fn scan_connected_connectors(
             ),
         }
     }
-    Ok(current_connected_connectors(scanner))
+    Ok(current_connected_connectors(scanner, drm))
 }
 
-fn current_connected_connectors(scanner: &DrmScanner<SimpleCrtcMapper>) -> Vec<ConnectedConnector> {
+fn current_connected_connectors(
+    scanner: &DrmScanner<SimpleCrtcMapper>,
+    drm: &DrmDevice,
+) -> Vec<ConnectedConnector> {
     let mut connected = scanner
         .crtcs()
         .filter(|(connector, _)| connector.state() == connector::State::Connected)
         .map(|(connector, crtc)| ConnectedConnector {
             info: connector.clone(),
             crtc,
+            vrr_capable: connector_vrr_capable(drm, connector.handle()),
         })
         .collect::<Vec<_>>();
 
@@ -249,7 +257,17 @@ pub(super) fn configured_outputs(
     let outputs = named
         .into_iter()
         .map(|(name, connector)| {
-            let vrr_enabled = configuration.vrr_outputs.contains(&name);
+            // Выбор VRR переживает ядро или монитор без него: такой экран
+            // просто работает с постоянной частотой.
+            let vrr_configured = configuration.vrr_outputs.contains(&name);
+            if vrr_configured && !connector.vrr_capable {
+                warn!(
+                    output = name,
+                    "variable refresh rate is configured, but the display does not support it; using a fixed refresh rate"
+                );
+            }
+            let vrr_enabled = vrr_configured && connector.vrr_capable;
+            let vrr_stepped = configuration.vrr_stepped_outputs.contains(&name);
             let mode_preference = configuration.modes.get(&name).copied();
             let mode = select_output_mode(&connector.info, mode_preference).ok_or_else(|| {
                 mode_preference.map_or_else(
@@ -311,6 +329,7 @@ pub(super) fn configured_outputs(
                 mode,
                 transform,
                 vrr_enabled,
+                vrr_stepped,
                 default_scale_120,
             })
         })
@@ -325,6 +344,7 @@ pub(super) fn configured_outputs(
 #[cfg(feature = "flutter")]
 pub(super) fn output_control_state(
     scanner: &DrmScanner<SimpleCrtcMapper>,
+    drm: &DrmDevice,
     scanouts: &[Scanout],
     topology: &TopologyManager,
     configuration: &RuntimeOutputConfiguration,
@@ -340,7 +360,7 @@ pub(super) fn output_control_state(
             i32::try_from(output.logical_rect().width.ceil() as i64)?,
         )?;
     }
-    for connector in current_connected_connectors(scanner) {
+    for connector in current_connected_connectors(scanner, drm) {
         let name = format!(
             "{}-{}",
             connector.info.interface().as_str(),
@@ -388,22 +408,13 @@ pub(super) fn output_control_state(
             .info
             .size()
             .map_or((None, None), |(width, height)| (Some(width), Some(height)));
-        let adaptive_sync = scanout
-            .map(|scanout| scanout.output.vrr_enabled)
-            .unwrap_or_else(|| configuration.vrr_outputs.contains(&name));
-        let adaptive_sync_supported = scanout.is_some_and(|scanout| {
-            match scanout.surface.vrr_supported(connector.info.handle()) {
-                Ok(support) => support != VrrSupport::NotSupported,
-                Err(error) => {
-                    warn!(
-                        output = name,
-                        %error,
-                        "could not query variable refresh rate support"
-                    );
-                    false
-                }
-            }
-        });
+        // Экран без VRR показывает сохранённый выбор: иначе любое применение
+        // настроек стёрло бы его до загрузки с ядром, которое VRR умеет.
+        let adaptive_sync = match scanout {
+            Some(scanout) if connector.vrr_capable => scanout.output.vrr_enabled,
+            _ => configuration.vrr_outputs.contains(&name),
+        };
+        let adaptive_sync_supported = connector.vrr_capable;
 
         outputs.push(output_control::OutputControlOutput {
             monitor_id: i64::try_from(id.0)?,
@@ -825,6 +836,18 @@ pub(super) fn configuration_from_output_request(
     Ok((staged, power))
 }
 
+fn connector_vrr_capable(drm: &DrmDevice, connector: connector::Handle) -> bool {
+    let Ok(properties) = drm.get_properties(connector) else {
+        return false;
+    };
+    properties.into_iter().any(|(property, value)| {
+        value != 0
+            && drm
+                .get_property(property)
+                .is_ok_and(|property| property.name().to_str() == Ok("vrr_capable"))
+    })
+}
+
 pub(super) fn stage_output_vrr(
     surface: &DrmSurface,
     output: &ConnectedOutput,
@@ -1088,6 +1111,7 @@ mod tests {
             scrolling_layout_axes: BTreeMap::new(),
             sensor_rotation: OutputTransform::Rotate270,
             vrr_outputs: BTreeSet::new(),
+            vrr_stepped_outputs: BTreeSet::new(),
             disabled_outputs: BTreeSet::new(),
             lid_closed: false,
         };
