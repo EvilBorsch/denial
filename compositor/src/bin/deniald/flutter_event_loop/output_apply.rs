@@ -756,6 +756,7 @@ impl Session<'_, '_> {
         let Self {
             output_control,
             drm_scanner,
+            drm,
             scanouts,
             topology,
             output_configuration,
@@ -782,6 +783,7 @@ impl Session<'_, '_> {
             output_control.publish_if_dirty(&mut events.output_control_dirty, || {
                 output_control_state(
                     drm_scanner,
+                    drm,
                     scanouts,
                     topology,
                     output_configuration,

@@ -528,7 +528,8 @@ struct OutputPipeline {
     /// The blanking limit KMS last reported for this output's CRTC.
     blanking: Duration,
     /// Variable refresh: the panel waits for each frame, so there is no
-    /// fixed edge for a late frame to miss.
+    /// fixed edge for a late frame to miss. Ступенчатой панели (`vrr_stepped`)
+    /// это не касается: её кадры остаются на сетке частоты режима.
     vrr: bool,
     /// On a variable refresh output, how long the panel may go without a new
     /// frame before Denial shows the current one again (`refresh_idle_vrr`).
@@ -547,7 +548,8 @@ const VRR_FALLBACK_MINIMUM_HZ: u32 = 60;
 /// schedule; the first frames after the wait then miss a refresh. Showing
 /// the current frame again just inside the minimum keeps the panel in range.
 fn vrr_hold(scanout: &Scanout) -> Option<Duration> {
-    if !scanout.output.vrr_enabled {
+    // Ступенчатая панель сама повторяет кадр, не выходя из своего диапазона.
+    if !scanout.output.vrr_enabled || scanout.output.vrr_stepped {
         return None;
     }
     let edid = crate::output_color::minimum_refresh(scanout.surface.device_fd(), scanout.output.id);
@@ -1569,7 +1571,7 @@ impl OutputScheduler {
                     request: plane_commit(scanout, pool.size)?,
                     production: ProductionEstimate::default(),
                     blanking: Duration::ZERO,
-                    vrr: scanout.output.vrr_enabled,
+                    vrr: scanout.output.vrr_enabled && !scanout.output.vrr_stepped,
                     vrr_hold: vrr_hold(scanout),
                     last_scanout_at: Instant::now(),
                 })
@@ -2970,7 +2972,7 @@ impl OutputScheduler {
             request: plane_commit(output, pool.size)?,
             production: ProductionEstimate::default(),
             blanking: Duration::ZERO,
-            vrr: output.output.vrr_enabled,
+            vrr: output.output.vrr_enabled && !output.output.vrr_stepped,
             vrr_hold: vrr_hold(output),
             last_scanout_at: Instant::now(),
         });

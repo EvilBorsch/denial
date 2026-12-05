@@ -187,6 +187,7 @@ pub(super) struct Options {
     pub(super) transforms: BTreeMap<String, OutputTransform>,
     pub(super) scrolling_layout_axes: BTreeMap<String, ScrollingLayoutAxis>,
     pub(super) vrr_outputs: BTreeSet<String>,
+    pub(super) vrr_stepped_outputs: BTreeSet<String>,
     pub(super) disabled_outputs: BTreeSet<String>,
     pub(super) next_positions: BTreeMap<String, LogicalPoint>,
     pub(super) reconfigure_at_frame: Option<u64>,
@@ -230,6 +231,7 @@ impl Options {
             transforms: BTreeMap::new(),
             scrolling_layout_axes: BTreeMap::new(),
             vrr_outputs: BTreeSet::new(),
+            vrr_stepped_outputs: BTreeSet::new(),
             disabled_outputs: BTreeSet::new(),
             next_positions: BTreeMap::new(),
             reconfigure_at_frame: None,
@@ -267,6 +269,7 @@ impl Options {
         let mut transforms = BTreeMap::new();
         let mut scrolling_layout_axes = BTreeMap::new();
         let mut vrr_outputs = BTreeSet::new();
+        let mut vrr_stepped_outputs = BTreeSet::new();
         let mut disabled_outputs = BTreeSet::new();
         let mut next_positions = BTreeMap::new();
         let mut reconfigure_at_frame = None;
@@ -457,6 +460,7 @@ impl Options {
             transforms = configured.transforms;
             scrolling_layout_axes = configured.scrolling_layout_axes;
             vrr_outputs = configured.vrr_outputs;
+            vrr_stepped_outputs = configured.vrr_stepped_outputs;
             disabled_outputs = configured.disabled_outputs;
             system_bar = configured.system_bar;
             maximize_padding = configured.maximize_padding;
@@ -549,6 +553,7 @@ impl Options {
             transforms,
             scrolling_layout_axes,
             vrr_outputs,
+            vrr_stepped_outputs,
             disabled_outputs,
             next_positions,
             reconfigure_at_frame,
@@ -683,6 +688,7 @@ struct OutputConfig {
     transforms: BTreeMap<String, OutputTransform>,
     scrolling_layout_axes: BTreeMap<String, ScrollingLayoutAxis>,
     vrr_outputs: BTreeSet<String>,
+    vrr_stepped_outputs: BTreeSet<String>,
     disabled_outputs: BTreeSet<String>,
     system_bar: Option<SystemBarOptions>,
     maximize_padding: Option<f64>,
@@ -1044,6 +1050,27 @@ fn parse_output_config(contents: &str) -> Result<OutputConfig, String> {
             }
             if !config.vrr_outputs.insert(output.to_owned()) {
                 return Err(format!("line {}: duplicate VRR output {output}", index + 1));
+            }
+            continue;
+        }
+        if let Some((key, output)) = line.split_once('=')
+            && key.trim() == "vrr_stepped"
+        {
+            let output = output.trim();
+            if output.is_empty() {
+                return Err(format!("line {}: stepped VRR output name is empty", index + 1));
+            }
+            if config.vrr_stepped_outputs.len() == MAX_CONFIGURED_OUTPUTS {
+                return Err(format!(
+                    "line {}: output config exceeds the {MAX_CONFIGURED_OUTPUTS}-output stepped VRR limit",
+                    index + 1
+                ));
+            }
+            if !config.vrr_stepped_outputs.insert(output.to_owned()) {
+                return Err(format!(
+                    "line {}: duplicate stepped VRR output {output}",
+                    index + 1
+                ));
             }
             continue;
         }
@@ -1524,7 +1551,7 @@ fn output_directive_name(raw_line: &str) -> Option<&str> {
     let (key, value) = line.split_once('=')?;
     let key = key.trim();
     match key {
-        "primary" | "system_bar" | "maximize_padding" => None,
+        "primary" | "system_bar" | "maximize_padding" | "vrr_stepped" => None,
         "disabled" | "vrr" => Some(value.trim()),
         "mode" | "scale" | "transform" | "scrolling_axis" => value.split(',').next().map(str::trim),
         _ => Some(key),
@@ -1698,6 +1725,35 @@ mod tests {
         assert!(rendered.contains("scrolling_axis=DP-1,horizontal"));
         assert!(!rendered.contains("scrolling_axis=DP-2"));
         assert!(rendered.contains("scrolling_axis=UNPLUGGED,vertical"));
+    }
+
+    #[test]
+    fn stepped_vrr_panel_keeps_its_kind_when_the_user_turns_vrr_off() {
+        let machine = "mode=DSI-1,3392,2400,120000\nvrr=DSI-1\nvrr_stepped=DSI-1\n";
+        let config = parse_output_config(machine).unwrap();
+        assert!(config.vrr_outputs.contains("DSI-1"));
+        assert!(config.vrr_stepped_outputs.contains("DSI-1"));
+
+        let panel = PersistedOutput {
+            name: "DSI-1".to_owned(),
+            enabled: true,
+            x: 0,
+            y: 0,
+            width: 3392,
+            height: 2400,
+            refresh_millihz: 120_000,
+            scale_120: 240,
+            transform: OutputTransform::Normal,
+            scrolling_layout_axis: ScrollingLayoutAxis::Auto,
+            adaptive_sync: false,
+        };
+        let rendered = render_persisted_output_config(machine, &[panel], None).unwrap();
+        let saved = parse_output_config(&rendered).unwrap();
+
+        assert!(saved.vrr_outputs.is_empty());
+        assert!(saved.vrr_stepped_outputs.contains("DSI-1"));
+        assert!(parse_output_config("vrr_stepped=\n").is_err());
+        assert!(parse_output_config("vrr_stepped=DSI-1\nvrr_stepped=DSI-1\n").is_err());
     }
 
     #[test]
