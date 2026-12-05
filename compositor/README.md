@@ -209,7 +209,11 @@ the highest refresh rate. Use
 `transform=NAME,normal|90|180|270|flipped|flipped-90|flipped-180|flipped-270`
 for rotation and reflection; angles follow Wayland's counterclockwise
 convention. Add `vrr=NAME` for each output that should use variable refresh
-rate. Use `scrolling_axis=NAME,auto|horizontal|vertical` to choose the scrolling
+rate; on a display that does not advertise VRR it runs at a fixed rate. Add
+`vrr_stepped=NAME` for a panel whose variable refresh repeats whole frames of
+its mode (a DSI panel with stepped AVR): frames stay on the mode's grid, so
+Denial schedules them as at the fixed rate and sends no idle repeats, and the
+panel lowers its refresh on its own. Saving display settings keeps that line. Use `scrolling_axis=NAME,auto|horizontal|vertical` to choose the scrolling
 layout axis per output; an omitted or `auto` value follows the output transform.
 Use `disabled=NAME` to leave a connected output outside the KMS and
 Wayland topology. Flutter projects transformed outputs directly
