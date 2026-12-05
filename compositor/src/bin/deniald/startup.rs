@@ -772,6 +772,7 @@ pub(super) fn run(options: Options) -> Result<(), Box<dyn Error>> {
 
         let initial = output_control_state(
             &drm_scanner,
+            &kms.drm,
             &kms.scanouts,
             &topology,
             &output_configuration,
