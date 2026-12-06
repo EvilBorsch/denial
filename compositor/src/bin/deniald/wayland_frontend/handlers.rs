@@ -15,7 +15,9 @@ use super::window_management::{
     tiled_client_resize_allowed,
 };
 use super::*;
+use smithay::backend::allocator::dmabuf::{DmabufBlocker, DmabufSource};
 use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+use smithay::reexports::calloop::EventSource;
 #[cfg(feature = "flutter")]
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::wayland::selection::{SelectionSource, SelectionTarget};
@@ -23,7 +25,7 @@ use smithay::wayland::xdg_activation::{
     XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
 };
 use std::collections::HashSet;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tracing::debug;
@@ -812,10 +814,11 @@ fn install_surface_readiness_hook(surface: &WlSurface) {
         }
 
         // Clients without wp_linux_drm_syncobj_v1 still publish their producer
-        // write fence through the DMA-BUF reservation object. Delay the surface
-        // transaction until the exclusive fence is readable, matching the old
-        // C++ compositor's implicit-sync fallback.
-        let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else {
+        // write fence through the DMA-BUF reservation object. Export a unique
+        // sync_file snapshot per plane (DMA_BUF_IOCTL_EXPORT_SYNC_FILE) instead
+        // of polling the shared DMA-BUF fd directly, which collides with EEXIST
+        // in epoll whenever a buffer is recommitted while still pending.
+        let Some((blocker, source)) = generate_implicit_dmabuf_read_blocker(&dmabuf) else {
             #[cfg(feature = "flutter")]
             if let Some(target) = frame_target {
                 state
@@ -849,6 +852,8 @@ fn install_surface_readiness_hook(surface: &WlSurface) {
         let deadline_handle = loop_handle.clone();
         #[cfg(feature = "flutter")]
         let source_surface = surface.id();
+        #[cfg(feature = "flutter")]
+        let mut failed_deadline = frame_deadline_blocker.clone();
         match loop_handle.insert_source(source, move |_, _, state| {
             #[cfg(feature = "flutter")]
             if let (Some(deadline), Some(target)) = (frame_deadline_blocker.as_mut(), frame_target)
@@ -869,6 +874,14 @@ fn install_surface_readiness_hook(surface: &WlSurface) {
         }) {
             Ok(_) => add_blocker(surface, blocker),
             Err(error) => {
+                #[cfg(feature = "flutter")]
+                if let (Some(deadline), Some(target)) = (failed_deadline.as_mut(), frame_target)
+                    && deadline.miss(&loop_handle).is_some()
+                {
+                    state
+                        .frontend_mut()
+                        .frame_target_missed(target, surface.id());
+                }
                 error!(
                     ?error,
                     surface_id = ?surface.id(),
@@ -2735,5 +2748,345 @@ fn handle_xdg_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
         // drained. Reject that popup without escalating a stale resource into
         // a compositor-wide panic.
         warn!(%error, surface_id = ?surface.id(), "initial XDG popup configure failed");
+    }
+}
+
+const DMA_BUF_SYNC_READ: u32 = 1 << 0;
+// _IOWR('b', 2, struct dma_buf_export_sync_file) from linux/dma-buf.h
+const DMA_BUF_IOCTL_EXPORT_SYNC_FILE: libc::c_ulong = 0xC008_6202;
+
+#[repr(C)]
+struct DmaBufExportSyncFile {
+    flags: u32,
+    fd: libc::c_int,
+}
+
+#[derive(Debug)]
+struct SyncFileBlocker(Arc<AtomicBool>);
+
+impl Blocker for SyncFileBlocker {
+    fn state(&self) -> BlockerState {
+        if self.0.load(Ordering::SeqCst) {
+            BlockerState::Released
+        } else {
+            BlockerState::Pending
+        }
+    }
+}
+
+enum SyncSubsource {
+    Empty,
+    Active(Generic<OwnedFd>),
+    Done(Generic<OwnedFd>),
+}
+
+struct SyncFileSource {
+    signal: Arc<AtomicBool>,
+    sources: Vec<SyncSubsource>,
+}
+
+impl SyncFileSource {
+    fn from_fds(fds: Vec<OwnedFd>) -> Option<(SyncFileBlocker, Self)> {
+        let mut sources = Vec::with_capacity(fds.len());
+        for fd in fds {
+            let mut pfd = libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: pfd points to one valid pollfd struct with an owned fd.
+            let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
+            if ready > 0 && (pfd.revents & libc::POLLIN) != 0 {
+                continue;
+            }
+            sources.push(SyncSubsource::Active(Generic::new(
+                fd,
+                Interest::READ,
+                PollMode::OneShot,
+            )));
+        }
+        if sources.is_empty() {
+            return None;
+        }
+        let signal = Arc::new(AtomicBool::new(false));
+        Some((SyncFileBlocker(signal.clone()), Self { signal, sources }))
+    }
+}
+
+impl EventSource for SyncFileSource {
+    type Event = ();
+    type Metadata = ();
+    type Ret = Result<(), std::io::Error>;
+    type Error = std::io::Error;
+
+    fn process_events<F>(
+        &mut self,
+        readiness: smithay::reexports::calloop::Readiness,
+        token: smithay::reexports::calloop::Token,
+        mut callback: F,
+    ) -> Result<PostAction, Self::Error>
+    where
+        F: FnMut(Self::Event, &mut Self::Metadata) -> Self::Ret,
+    {
+        for entry in &mut self.sources {
+            let done = match entry {
+                SyncSubsource::Active(source) => matches!(
+                    source.process_events(readiness, token, |_, _| Ok(PostAction::Remove)),
+                    Ok(PostAction::Remove)
+                ),
+                SyncSubsource::Done(_) | SyncSubsource::Empty => false,
+            };
+            if done
+                && let SyncSubsource::Active(source) =
+                    std::mem::replace(entry, SyncSubsource::Empty)
+            {
+                *entry = SyncSubsource::Done(source);
+            }
+        }
+
+        if self
+            .sources
+            .iter()
+            .all(|entry| !matches!(entry, SyncSubsource::Active(_)))
+        {
+            self.signal.store(true, Ordering::SeqCst);
+            callback((), &mut ())?;
+            Ok(PostAction::Remove)
+        } else {
+            Ok(PostAction::Reregister)
+        }
+    }
+
+    fn register(
+        &mut self,
+        poll: &mut smithay::reexports::calloop::Poll,
+        token_factory: &mut smithay::reexports::calloop::TokenFactory,
+    ) -> smithay::reexports::calloop::Result<()> {
+        for entry in &mut self.sources {
+            if let SyncSubsource::Active(source) = entry {
+                source.register(poll, token_factory)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn reregister(
+        &mut self,
+        poll: &mut smithay::reexports::calloop::Poll,
+        token_factory: &mut smithay::reexports::calloop::TokenFactory,
+    ) -> smithay::reexports::calloop::Result<()> {
+        for entry in &mut self.sources {
+            match entry {
+                SyncSubsource::Active(source) => source.reregister(poll, token_factory)?,
+                SyncSubsource::Done(source) => {
+                    let _ = source.unregister(poll);
+                }
+                SyncSubsource::Empty => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn unregister(
+        &mut self,
+        poll: &mut smithay::reexports::calloop::Poll,
+    ) -> smithay::reexports::calloop::Result<()> {
+        for entry in &mut self.sources {
+            match entry {
+                SyncSubsource::Active(source) => source.unregister(poll)?,
+                SyncSubsource::Done(source) => {
+                    let _ = source.unregister(poll);
+                }
+                SyncSubsource::Empty => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+enum ImplicitAcquireBlocker {
+    SyncFiles(SyncFileBlocker),
+    Dmabuf(DmabufBlocker),
+}
+
+impl Blocker for ImplicitAcquireBlocker {
+    fn state(&self) -> BlockerState {
+        match self {
+            Self::SyncFiles(blocker) => blocker.state(),
+            Self::Dmabuf(blocker) => blocker.state(),
+        }
+    }
+}
+
+enum ImplicitAcquireSource {
+    SyncFiles(SyncFileSource),
+    Dmabuf(DmabufSource),
+}
+
+impl EventSource for ImplicitAcquireSource {
+    type Event = ();
+    type Metadata = ();
+    type Ret = Result<(), std::io::Error>;
+    type Error = std::io::Error;
+
+    fn process_events<F>(
+        &mut self,
+        readiness: smithay::reexports::calloop::Readiness,
+        token: smithay::reexports::calloop::Token,
+        mut callback: F,
+    ) -> Result<PostAction, Self::Error>
+    where
+        F: FnMut(Self::Event, &mut Self::Metadata) -> Self::Ret,
+    {
+        match self {
+            Self::SyncFiles(source) => source.process_events(readiness, token, callback),
+            Self::Dmabuf(source) => {
+                source.process_events(readiness, token, |event, _| callback(event, &mut ()))
+            }
+        }
+    }
+
+    fn register(
+        &mut self,
+        poll: &mut smithay::reexports::calloop::Poll,
+        token_factory: &mut smithay::reexports::calloop::TokenFactory,
+    ) -> smithay::reexports::calloop::Result<()> {
+        match self {
+            Self::SyncFiles(source) => source.register(poll, token_factory),
+            Self::Dmabuf(source) => source.register(poll, token_factory),
+        }
+    }
+
+    fn reregister(
+        &mut self,
+        poll: &mut smithay::reexports::calloop::Poll,
+        token_factory: &mut smithay::reexports::calloop::TokenFactory,
+    ) -> smithay::reexports::calloop::Result<()> {
+        match self {
+            Self::SyncFiles(source) => source.reregister(poll, token_factory),
+            Self::Dmabuf(source) => source.reregister(poll, token_factory),
+        }
+    }
+
+    fn unregister(
+        &mut self,
+        poll: &mut smithay::reexports::calloop::Poll,
+    ) -> smithay::reexports::calloop::Result<()> {
+        match self {
+            Self::SyncFiles(source) => source.unregister(poll),
+            Self::Dmabuf(source) => source.unregister(poll),
+        }
+    }
+}
+
+fn generate_implicit_dmabuf_read_blocker(
+    dmabuf: &Dmabuf,
+) -> Option<(ImplicitAcquireBlocker, ImplicitAcquireSource)> {
+    let mut seen: [RawFd; 4] = [-1; 4];
+    let mut seen_len = 0usize;
+    let mut sync_fds = Vec::new();
+    let mut fallback = false;
+
+    for handle in dmabuf.handles() {
+        let raw = handle.as_raw_fd();
+        if seen[..seen_len].contains(&raw) {
+            continue;
+        }
+        if seen_len < seen.len() {
+            seen[seen_len] = raw;
+            seen_len += 1;
+        }
+        let mut req = DmaBufExportSyncFile {
+            flags: DMA_BUF_SYNC_READ,
+            fd: -1,
+        };
+        // SAFETY: req matches kernel struct dma_buf_export_sync_file for DMA_BUF_IOCTL_EXPORT_SYNC_FILE.
+        let rc = unsafe { libc::ioctl(raw, DMA_BUF_IOCTL_EXPORT_SYNC_FILE as _, &mut req) };
+        if rc == 0 && req.fd >= 0 {
+            // SAFETY: kernel returned a newly allocated sync_file fd owned by us.
+            sync_fds.push(unsafe { OwnedFd::from_raw_fd(req.fd) });
+        } else {
+            fallback = true;
+            break;
+        }
+    }
+
+    if !fallback {
+        return SyncFileSource::from_fds(sync_fds).map(|(blocker, source)| {
+            (
+                ImplicitAcquireBlocker::SyncFiles(blocker),
+                ImplicitAcquireSource::SyncFiles(source),
+            )
+        });
+    }
+
+    dmabuf.generate_blocker(Interest::READ).ok().map(|(blocker, source)| {
+        (
+            ImplicitAcquireBlocker::Dmabuf(blocker),
+            ImplicitAcquireSource::Dmabuf(source),
+        )
+    })
+}
+
+#[cfg(test)]
+mod implicit_acquire_tests {
+    use super::*;
+
+    fn make_eventfd(initial: u32) -> OwnedFd {
+        // SAFETY: valid flags for eventfd.
+        let fd = unsafe { libc::eventfd(initial, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        assert!(fd >= 0);
+        // SAFETY: fd is newly created and owned.
+        unsafe { OwnedFd::from_raw_fd(fd) }
+    }
+
+    #[test]
+    fn sync_file_source_skips_already_signaled_fds() {
+        let fd = make_eventfd(1);
+        assert!(SyncFileSource::from_fds(vec![fd]).is_none());
+    }
+
+    #[test]
+    fn sync_file_source_releases_blocker_when_signaled_without_eexist() {
+        let mut event_loop: EventLoop<usize> = EventLoop::try_new().unwrap();
+        let handle = event_loop.handle();
+        let fd1 = make_eventfd(0);
+        let fd2 = make_eventfd(0);
+        let raw1 = fd1.as_raw_fd();
+        let raw2 = fd2.as_raw_fd();
+
+        let (blocker1, source1) = SyncFileSource::from_fds(vec![fd1]).unwrap();
+        let (blocker2, source2) = SyncFileSource::from_fds(vec![fd2]).unwrap();
+        assert_eq!(blocker1.state(), BlockerState::Pending);
+        assert_eq!(blocker2.state(), BlockerState::Pending);
+
+        handle
+            .insert_source(source1, |_, _, count| {
+                *count += 1;
+                Ok(())
+            })
+            .unwrap();
+        handle
+            .insert_source(source2, |_, _, count| {
+                *count += 1;
+                Ok(())
+            })
+            .unwrap();
+
+        // Signal both fds via dup-free raw fd writes while both are registered.
+        let val: u64 = 1;
+        unsafe {
+            assert_eq!(libc::write(raw1, (&val as *const u64).cast(), 8), 8);
+            assert_eq!(libc::write(raw2, (&val as *const u64).cast(), 8), 8);
+        }
+
+        let mut fired = 0usize;
+        event_loop
+            .dispatch(Some(Duration::from_millis(50)), &mut fired)
+            .unwrap();
+        assert_eq!(fired, 2);
+        assert_eq!(blocker1.state(), BlockerState::Released);
+        assert_eq!(blocker2.state(), BlockerState::Released);
     }
 }
