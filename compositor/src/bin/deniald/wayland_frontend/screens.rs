@@ -247,6 +247,39 @@ impl WaylandFrontend {
         changed
     }
 
+    /// Marks windows placed on off-screen slots of the desktop `Screens` strip
+    /// as off-screen and synchronizes their xdg `suspended` state and frame pace.
+    #[cfg(feature = "flutter")]
+    pub(super) fn sync_screens_offscreen_suspension(&mut self) {
+        for record in self.window_registry.values_mut() {
+            record.offscreen_in_screens = false;
+        }
+        if self.window_layout.kind() == WindowLayoutKind::Screens && !self.desktop_layout_dormant()
+        {
+            let mut offscreen_roots = std::collections::HashSet::new();
+            for (_, output) in self.output_screens() {
+                for screen in output.screens {
+                    if screen.rect.intersection(output.output).is_none() {
+                        offscreen_roots.extend(screen.windows);
+                    }
+                }
+            }
+            let floating_offscreen = self
+                .screen_floats
+                .iter()
+                .filter(|(_, float)| offscreen_roots.contains(&float.anchor))
+                .map(|(window, _)| window.clone())
+                .collect::<Vec<_>>();
+            offscreen_roots.extend(floating_offscreen);
+            for root in offscreen_roots {
+                if let Some(record) = self.window_record_for_surface_mut(&root) {
+                    record.offscreen_in_screens = true;
+                }
+            }
+        }
+        self.sync_window_suspension();
+    }
+
     /// Joins `window` to the screen of `target`, splitting that tile on
     /// `side`. Refused outside the full-screen apps layout, for windows the
     /// layout does not hold, and for a screen that already has four tiles.

@@ -1301,10 +1301,13 @@ impl WaylandFrontend {
             }
             // Desks arrange their own windows.
             if !self.phone_with_desk() {
+                self.sync_screens_offscreen_suspension();
                 return false;
             }
         }
         if !self.window_layout.manages_geometry() {
+            #[cfg(feature = "flutter")]
+            self.sync_screens_offscreen_suspension();
             return false;
         }
         let ownership_changed = self.reconcile_layout_workspace_ownership();
@@ -1359,6 +1362,8 @@ impl WaylandFrontend {
             changed |= self.reconcile_xdg_transient_descendant_placements(&parent);
         }
         changed |= self.keep_floats_over_screens();
+        #[cfg(feature = "flutter")]
+        self.sync_screens_offscreen_suspension();
         changed
     }
 
