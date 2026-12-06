@@ -171,6 +171,11 @@ impl FlutterRuntime {
             || self.output_rotation_animation_active()
     }
 
+    /// Whether Flutter itself (not only client texture damage) wants a tick.
+    pub fn wants_shell_ticks(&self) -> bool {
+        self.handler.has_pending_vsync() || self.output_rotation_animation_active()
+    }
+
     /// Advances only the synthetic output projection. The engine applies this
     /// to its retained layer tree, so the Dart scene, external textures, EGL
     /// targets and native scanout buffers remain untouched between samples.

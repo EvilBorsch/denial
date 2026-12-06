@@ -119,7 +119,7 @@ impl PriorityRole {
     const fn has_ui_floor(self) -> bool {
         matches!(
             self,
-            Self::Compositor | Self::FlutterDisplay | Self::FlutterRaster
+            Self::Compositor | Self::FlutterDisplay | Self::FlutterRaster | Self::Volition
         )
     }
 
@@ -299,6 +299,11 @@ pub fn outputs_visible(visible: bool) {
 /// The shell started or stopped animating.
 pub fn note_animation(active: bool) {
     hints::note_animation(active);
+}
+
+/// Whether user interaction or a shell animation currently wants the UI floor.
+pub fn ui_interaction_or_animation_active() -> bool {
+    hints::interaction_or_animation_active()
 }
 
 /// Requests DENIAL_UI_CPU_MIN for the realtime frame threads only while the
@@ -1424,5 +1429,11 @@ mod tests {
         assert_eq!(floor.transition(false, start + UI_FLOOR_HOLD), None);
         let idle = Duration::from_secs(5);
         assert_eq!(floor.limit_dispatch_timeout(start, idle), idle);
+    }
+
+    #[test]
+    fn volition_participates_in_ui_floor() {
+        assert!(PriorityRole::Volition.has_ui_floor());
+        assert!(PriorityRole::Compositor.has_ui_floor());
     }
 }
