@@ -397,6 +397,21 @@ impl Session<'_, '_> {
             || events.frontend().wants_frame_ticks()
     }
 
+    /// Whether the shell itself (interaction, animation, Dart frame, cursor, or
+    /// metadata change) wants the UI CPU floor, as opposed to a steady client
+    /// presenting video frames hands-off.
+    fn shell_ui_floor_wanted(&self) -> bool {
+        cpu_scheduling::ui_interaction_or_animation_active()
+            || self.scheduler.cursor_pending()
+            || self.frame_scheduler.flutter_frame_requested()
+            || self.flutter.wants_shell_ticks()
+            || self.events.scene_sync.pending_metadata_revision().is_some()
+            || self
+                .screenshot_manager
+                .as_ref()
+                .is_some_and(|manager| manager.request_id().is_some())
+    }
+
     fn next_dispatch_timeout(&self, now: Instant) -> Option<Duration> {
         let Self {
             flutter: runtime,
@@ -738,10 +753,12 @@ impl Session<'_, '_> {
             let frames_wanted = self.output_ticks_wanted();
             self.frame_scheduler.idle_ticks(!frames_wanted);
             let now = Instant::now();
-            // Frame requests stay pending while every display is powered off, but
-            // nothing can present then, so they do not hold the UI floor raised.
+            // Raise DENIAL_UI_CPU_MIN only while the shell is interacting,
+            // animating, or producing Flutter frames, so passive 30/60 fps
+            // client video does not pin the big cluster to 4 GHz.
             self.ui_floor.update(
-                frames_wanted && self.scanouts.iter().any(|scanout| scanout.powered),
+                self.shell_ui_floor_wanted()
+                    && self.scanouts.iter().any(|scanout| scanout.powered),
                 now,
             );
             let Some(dispatch_timeout) = self.next_dispatch_timeout(now) else {

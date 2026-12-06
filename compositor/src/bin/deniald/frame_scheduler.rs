@@ -790,6 +790,11 @@ impl FrameScheduler {
         self.flutter_request_latched || !self.dirty_outputs.is_empty()
     }
 
+    /// Whether Dart/Flutter requested a new shell frame.
+    pub(super) fn flutter_frame_requested(&self) -> bool {
+        self.flutter_request_latched
+    }
+
     /// Marks the coming event-loop sleep as idle when no tick consumer is
     /// pending, so the output edges no longer bound its timeout.
     pub(super) fn idle_ticks(&mut self, idle: bool) {
