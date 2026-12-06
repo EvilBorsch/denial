@@ -119,8 +119,70 @@ pub(super) struct MinimizedWindows {
 }
 
 impl WaylandFrontend {
+    fn surface_is_hidden_on_phone(&self, root: &ObjectId) -> bool {
+        #[cfg(feature = "flutter")]
+        {
+            self.root_on_phone(root)
+                && self.input_visibility_known
+                && self
+                    .window_record_for_surface(root)
+                    .is_some_and(|record| record.seen_visible && !record.visible)
+        }
+        #[cfg(not(feature = "flutter"))]
+        {
+            let _ = root;
+            false
+        }
+    }
+
+    /// Нужно ли поставить окно на паузу (без frame callbacks).
+    fn surface_is_paused(&self, root: &ObjectId) -> bool {
+        let covered = self.minimized_windows.covered
+            && self.minimized_windows.over_lock.as_ref() != Some(root);
+        let paused_on_phone =
+            (self.surface_is_minimized(root) && self.root_on_phone(root))
+                || self.surface_is_hidden_on_phone(root);
+        covered || paused_on_phone
+    }
+
+    /// Должно ли окно нести состояние xdg `suspended`.
+    pub(super) fn window_should_be_suspended(&self, window: &Window) -> bool {
+        if self.window_over_lock(window) {
+            return false;
+        }
+        let Some(root) = self.window_root_surface(window) else {
+            return self.minimized_windows.covered;
+        };
+        let id = root.id();
+        self.minimized_windows.covered
+            || self.surface_is_minimized(&id)
+            || self.surface_is_hidden_on_phone(&id)
+    }
+
+    /// Синхронизирует xdg `suspended` и припаркованные frame callbacks всех окон.
+    pub(super) fn sync_window_suspension(&mut self) {
+        let windows = self.space.elements().cloned().collect::<Vec<_>>();
+        for window in &windows {
+            let Some(root) = self.window_root_surface(window) else {
+                continue;
+            };
+            let id = root.id();
+            let suspended = self.window_should_be_suspended(window);
+            if let Some(managed) = ManagedWindow::new(window) {
+                managed.prepare_suspended(suspended);
+            }
+            if self.surface_is_paused(&id) {
+                if self.pending_frame_callback_windows.remove(&id) {
+                    self.minimized_windows.parked.insert(id);
+                }
+            } else if self.minimized_windows.parked.remove(&id) {
+                self.pending_frame_callback_windows.insert(id);
+            }
+        }
+    }
+
     fn frame_pace(&self, root: &ObjectId) -> FramePace {
-        if self.surface_is_minimized(root) && self.root_on_phone(root) {
+        if self.surface_is_paused(root) {
             FramePace::Paused
         } else {
             FramePace::Output
@@ -271,17 +333,13 @@ impl WaylandFrontend {
         let previous = std::mem::replace(&mut self.minimized_windows.over_lock, root);
         self.charge_hold_dirty = true;
         if let Some(previous) = previous
-            && let Some(managed) = self
-                .space
-                .elements()
-                .find(|window| {
-                    self.window_root_surface(window)
-                        .is_some_and(|root| root.id() == previous)
-                })
-                .and_then(ManagedWindow::new)
+            && let Some(window) = self.space.elements().find(|window| {
+                self.window_root_surface(window)
+                    .is_some_and(|root| root.id() == previous)
+            })
+            && let Some(managed) = ManagedWindow::new(window)
         {
-            managed
-                .prepare_suspended(self.windows_covered() || self.surface_is_minimized(&previous));
+            managed.prepare_suspended(self.window_should_be_suspended(window));
         }
         let window = window?;
         if let Some(managed) = ManagedWindow::new(&window) {
@@ -290,24 +348,16 @@ impl WaylandFrontend {
         Some(window)
     }
 
-    /// Follows the phone's session lock: suspends every window while the
-    /// lock screen covers it, and gives unlocked windows back their state.
+    /// Следует за блокировкой сеанса: приостанавливает все окна (и на телефоне,
+    /// и на десктопе) под экраном блокировки и восстанавливает их при разблокировке.
     pub(crate) fn set_windows_covered(&mut self, covered: bool) {
-        if !self.mobile_shell || self.minimized_windows.covered == covered {
+        if self.minimized_windows.covered == covered {
             return;
         }
         self.minimized_windows.covered = covered;
         self.minimized_windows.over_lock = None;
         self.charge_hold_dirty = true;
-        for window in self.space.elements() {
-            let Some(managed) = ManagedWindow::new(window) else {
-                continue;
-            };
-            let minimized = self
-                .window_root_surface(window)
-                .is_some_and(|root| self.surface_is_minimized(&root.id()));
-            managed.prepare_suspended(covered || minimized);
-        }
+        self.sync_window_suspension();
     }
 
     #[cfg(feature = "flutter")]

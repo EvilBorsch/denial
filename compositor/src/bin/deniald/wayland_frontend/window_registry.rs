@@ -61,6 +61,10 @@ pub(super) struct WindowRecord {
     pub(super) floating: bool,
     #[cfg(feature = "flutter")]
     pub(super) visible: bool,
+    /// Устанавливается после первого появления окна в input layout Flutter,
+    /// чтобы новые окна не уходили в suspended до первого снимка раскладки.
+    #[cfg(feature = "flutter")]
+    pub(super) seen_visible: bool,
     #[cfg(feature = "flutter")]
     pub(super) workspace: Option<workspace::WorkspaceLocation>,
     #[cfg(feature = "flutter")]
