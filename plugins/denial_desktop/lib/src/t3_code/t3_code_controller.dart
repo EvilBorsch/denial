@@ -22,6 +22,7 @@ class T3CodeController extends Notifier<T3IslandState> {
   final T3CodeClient _client = T3CodeClient();
   Timer? _reconnectTimer;
   Timer? _noticeTimer;
+  int _stoppedPollStreak = 0;
   T3InstallPaths? _paths;
   Future<bool>? _connectFuture;
   final Set<String> _denialCreatedThreadIds = <String>{};
@@ -72,6 +73,9 @@ class T3CodeController extends Notifier<T3IslandState> {
 
   Future<bool> _connectIfAvailable({bool launchIfStopped = false}) async {
     if (!_settings.enabled) return false;
+    if (launchIfStopped) {
+      _stoppedPollStreak = 0;
+    }
     final inFlight = _connectFuture;
     if (inFlight != null) {
       final ok = await inFlight;
@@ -93,19 +97,25 @@ class T3CodeController extends Notifier<T3IslandState> {
       final paths = T3CodeClient.discoverInstall(_settings);
       _paths = paths;
       if (paths == null) {
-        state = state.copyWith(
-          installed: false,
-          installDir: '',
-          connectionState: T3ConnectionState.notInstalled,
-        );
-        _scheduleReconnect(const Duration(seconds: 20));
+        if (state.installed ||
+            state.installDir.isNotEmpty ||
+            state.connectionState != T3ConnectionState.notInstalled) {
+          state = state.copyWith(
+            installed: false,
+            installDir: '',
+            connectionState: T3ConnectionState.notInstalled,
+          );
+        }
+        _scheduleReconnect(const Duration(seconds: 30));
         return false;
       }
 
-      state = state.copyWith(
-        installed: true,
-        installDir: paths.installDir,
-      );
+      if (!state.installed || state.installDir != paths.installDir) {
+        state = state.copyWith(
+          installed: true,
+          installDir: paths.installDir,
+        );
+      }
 
       var origin = await _client.discoverRunningOrigin(paths);
       if (origin == null && launchIfStopped) {
@@ -120,15 +130,24 @@ class T3CodeController extends Notifier<T3IslandState> {
         }
       }
       if (origin == null) {
-        state = state.copyWith(
-          connectionState: T3ConnectionState.serverStopped,
-          clearStatusNotice: true,
-        );
-        _scheduleReconnect(const Duration(seconds: 6));
+        if (state.connectionState != T3ConnectionState.serverStopped ||
+            state.statusNotice != null) {
+          state = state.copyWith(
+            connectionState: T3ConnectionState.serverStopped,
+            clearStatusNotice: true,
+          );
+        }
+        const delays = <int>[6, 12, 24, 30];
+        final delaySec = delays[_stoppedPollStreak.clamp(0, delays.length - 1)];
+        if (_stoppedPollStreak < delays.length - 1) {
+          _stoppedPollStreak++;
+        }
+        _scheduleReconnect(Duration(seconds: delaySec));
         return false;
       }
 
       if (_client.rpcConnected) {
+        _stoppedPollStreak = 0;
         return true;
       }
 
@@ -145,6 +164,7 @@ class T3CodeController extends Notifier<T3IslandState> {
       );
 
       final providers = await _client.fetchProviders();
+      _stoppedPollStreak = 0;
       state = state.copyWith(
         connectionState: T3ConnectionState.connected,
         serverOrigin: origin,
@@ -160,17 +180,26 @@ class T3CodeController extends Notifier<T3IslandState> {
       return true;
     } catch (error) {
       debugPrint('T3CodeController connect failed: $error');
-      state = state.copyWith(
-        connectionState: T3ConnectionState.error,
-        clearStatusNotice: true,
-      );
-      _scheduleReconnect(const Duration(seconds: 8));
+      if (state.connectionState != T3ConnectionState.error ||
+          state.statusNotice != null) {
+        state = state.copyWith(
+          connectionState: T3ConnectionState.error,
+          clearStatusNotice: true,
+        );
+      }
+      const delays = <int>[8, 16, 30];
+      final delaySec = delays[_stoppedPollStreak.clamp(0, delays.length - 1)];
+      if (_stoppedPollStreak < delays.length - 1) {
+        _stoppedPollStreak++;
+      }
+      _scheduleReconnect(Duration(seconds: delaySec));
       return false;
     }
   }
 
   void _handleRpcDisconnect() {
     if (!ref.mounted) return;
+    _stoppedPollStreak = 0;
     state = state.copyWith(
       connectionState: T3ConnectionState.serverStopped,
     );
