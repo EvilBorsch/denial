@@ -226,18 +226,20 @@ pub(super) fn note_interaction() {
     }
 }
 
-/// Called when the shell starts or stops animating. Only a GPU floor uses it;
-/// CPU placement follows input alone.
+/// Called when the shell starts or stops animating. Only a GPU floor uses the
+/// worker event; `UiFloor` reads `ANIMATING` directly.
 pub(super) fn note_animation(active: bool) {
-    if !GPU_FLOOR.load(Ordering::Relaxed) {
+    let changed = ANIMATING.swap(active, Ordering::Relaxed) != active;
+    if !GPU_FLOOR.load(Ordering::Relaxed) || !changed {
         return;
     }
-    let Some(sender) = SENDER.get() else {
-        return;
-    };
-    if ANIMATING.swap(active, Ordering::Relaxed) != active {
+    if let Some(sender) = SENDER.get() {
         let _ = sender.send(Event::Animation(active));
     }
+}
+
+pub(super) fn interaction_or_animation_active() -> bool {
+    INTERACTING.load(Ordering::Relaxed) || ANIMATING.load(Ordering::Relaxed)
 }
 
 fn epoch() -> Instant {
@@ -578,9 +580,9 @@ impl Worker {
     }
 
     fn idle_floor(&self) -> u32 {
-        self.config
-            .focus
-            .max(super::capacity::configured().unwrap_or(0))
+        // Keep idle focused UI threads off a little core's lowest clock without
+        // pinning them to DENIAL_UI_CPU_MIN (which can be 1024 / max big clock).
+        self.config.focus
     }
 
     fn interaction_deadline(&self) -> Instant {
@@ -1529,5 +1531,11 @@ mod tests {
         assert_eq!(get_attr(tid).unwrap().sched_util_max, UTIL_MAX);
         finish();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn idle_floor_uses_configured_focus_floor_without_maxing_to_ui_capacity() {
+        let worker = Worker::new(Config::from_lookup(|_| None));
+        assert_eq!(worker.idle_floor(), DEFAULT_FOCUS_MINIMUM);
     }
 }
