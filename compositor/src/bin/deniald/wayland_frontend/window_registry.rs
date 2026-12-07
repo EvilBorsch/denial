@@ -62,6 +62,13 @@ pub(super) struct WindowRecord {
     pub(super) pinned: bool,
     #[cfg(feature = "flutter")]
     pub(super) visible: bool,
+    /// True once Flutter's input layout has reported this window visible at least once,
+    /// so newly mapped windows are not suspended before their first layout snapshot.
+    #[cfg(feature = "flutter")]
+    pub(super) seen_visible: bool,
+    /// True while desktop `Screens` layout places this window off every output.
+    #[cfg(feature = "flutter")]
+    pub(super) offscreen_in_screens: bool,
     #[cfg(feature = "flutter")]
     pub(super) workspace: Option<workspace::WorkspaceLocation>,
     #[cfg(feature = "flutter")]

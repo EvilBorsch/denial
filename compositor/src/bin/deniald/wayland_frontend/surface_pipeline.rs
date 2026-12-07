@@ -2316,14 +2316,17 @@ impl WaylandFrontend {
                 };
                 let root = self.toplevel_candidate_surface(surface);
                 if let Some(window_id) = self.input_root_ids.get(&root.id()).copied() {
-                    self.window_registry
-                        .ensure(WindowId::new(window_id))
-                        .visible = true;
+                    let record = self.window_registry.ensure(WindowId::new(window_id));
+                    record.visible = true;
+                    record.seen_visible = true;
                 }
             }
             self.invalidate_idle_inhibition();
         }
         self.input_visibility_known = true;
+        if visibility_changed || presentation_changed {
+            self.sync_window_suspension();
+        }
         let previous = self.input_layout.replace(layout);
         if routing_changed {
             self.client_input_route_cache = None;

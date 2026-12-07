@@ -333,6 +333,7 @@ impl WaylandFrontend {
             for window in &windows {
                 self.configure_mobile_window(window);
             }
+            self.sync_screens_offscreen_suspension();
         } else {
             // Filter before changing the mode so system UI and unmanaged X11
             // surfaces retain their independent placement policy.
