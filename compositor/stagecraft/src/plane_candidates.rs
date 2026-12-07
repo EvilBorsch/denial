@@ -408,6 +408,16 @@ pub fn accept(view_id: i64, serial: u64) {
     }
 }
 
+/// Clears `view_id`'s accepted arrangement and cached overlay state when its
+/// output pipeline is rebuilt or powered off, so the new `PlaneProbe` probes
+/// and claims its overlay plane before direct frames resume.
+pub fn reset(view_id: i64) {
+    if let Some(view) = views().iter_mut().find(|view| view.view_id == view_id) {
+        view.accepted = 0;
+        view.overlay = None;
+    }
+}
+
 /// What wants composed frames for a while.
 #[derive(Clone, Copy, Debug)]
 pub enum Block {
@@ -1246,5 +1256,37 @@ mod tests {
             layer_corners([0.0, 0.0, 0.0, 1.0], uv, quad, (1080, 2386)),
             None
         );
+    }
+
+    #[test]
+    fn reset_clears_accepted_and_overlay_state() {
+        let view_id = 0x5245_5345_5401;
+        {
+            let mut list = views();
+            list.retain(|view| view.view_id != view_id);
+            list.push(View {
+                view_id,
+                serial: 7,
+                observed: Observed {
+                    cover: Cover::Absent,
+                    videos: Vec::new(),
+                },
+                since: Instant::now() - SETTLE,
+                accepted: 7,
+                overlay: Some(0xdead_beef),
+            });
+        }
+        reset(view_id);
+        {
+            let mut list = views();
+            let view = list
+                .iter()
+                .find(|view| view.view_id == view_id)
+                .expect("reset view present");
+            assert_eq!(view.accepted, 0);
+            assert_eq!(view.overlay, None);
+            assert_eq!(view.serial, 7);
+            list.retain(|view| view.view_id != view_id);
+        }
     }
 }
