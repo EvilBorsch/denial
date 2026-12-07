@@ -676,6 +676,17 @@ impl Worker {
             Some(_) => return,
             None => Source::Remote,
         };
+        if let Source::Native(pid) = source
+            && let Some(process) = self
+                .focused
+                .filter(|process| process.pid == pid)
+                .or_else(|| Process::identify(pid))
+        {
+            // Clear any interaction/focus floor before game mode takes over,
+            // otherwise expire() skips this process and leaves a stale boost
+            // floor pinned on threads that game demand does not track.
+            self.apply_frame_floor(process, 0);
+        }
         self.game = Some(Game::new(key, source));
     }
 
@@ -1481,5 +1492,36 @@ mod tests {
     fn idle_floor_uses_configured_focus_floor_without_maxing_to_ui_capacity() {
         let worker = Worker::new(Config::from_lookup(|_| None));
         assert_eq!(worker.idle_floor(), DEFAULT_FOCUS_MINIMUM);
+    }
+
+    #[test]
+    fn entering_game_mode_clears_active_interaction_floor() {
+        let domain = sched_getaffinity(Pid::from_raw(std::process::id() as i32)).unwrap();
+        let mut little = CpuSet::new();
+        little.set(
+            (0..CpuSet::MAX_CPU)
+                .find(|&cpu| domain.is_set(cpu))
+                .unwrap(),
+        );
+        let mut worker = Worker::new(Config::from_lookup(|key| {
+            (key == "DENIAL_CPU_HINTS_PIN").then(|| "0".to_owned())
+        }));
+        worker.topology = Some(Topology {
+            domain,
+            little: Some((little, 222)),
+        });
+        let app = App::start();
+        worker.focus(Some(app.root.pid));
+        worker.interaction_started();
+        let boosted = get_attr(app.root.pid).unwrap();
+        if boosted.sched_util_min != 223 || boosted.sched_policy != libc::SCHED_OTHER as u32 {
+            // Without kernel uclamp support (e.g. WSL), verify game ownership state only.
+            worker.game_start(1, Some(app.root.pid));
+            assert!(worker.game.as_ref().is_some_and(|g| g.owns(app.root.pid)));
+            return;
+        }
+
+        worker.game_start(1, Some(app.root.pid));
+        assert_eq!(get_attr(app.root.pid).unwrap().sched_util_min, 0);
     }
 }
