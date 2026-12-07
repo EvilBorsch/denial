@@ -155,6 +155,10 @@ impl PlaneProbe {
         Ok(vec![(colour.encoding, encoding), (colour.range, range)])
     }
 
+    /// Forces the next `check()` to re-probe the view's current arrangement.
+    pub(super) fn reset_seen(&mut self) {
+        self.seen = 0;
+    }
     /// Tries the arrangement `view` last observed, when it is new: on its
     /// own while observing, as a direct frame with planes on. `size` is the
     /// output's, `shown` the framebuffer on screen (the overlay's stand-in).
