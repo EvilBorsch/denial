@@ -165,6 +165,11 @@ impl PlaneProbe {
         self.overlay.is_some()
     }
 
+    /// Forces the next `check()` to re-probe the view's current arrangement.
+    pub(super) fn reset_seen(&mut self) {
+        self.seen = 0;
+    }
+
     /// The overlay plane's part of a commit: `framebuffer`'s `rect` (memory
     /// rows, the same on screen), or the plane off. None while direct frames
     /// have not needed an overlay.

@@ -1553,6 +1553,7 @@ impl OutputScheduler {
                 let pool = swapchains
                     .for_output(scanout.output.id)
                     .ok_or("output scheduler has no native framebuffer pool")?;
+                plane_candidates::reset(pool.render_view_id.get());
                 Ok(OutputPipeline {
                     cursor: HardwareCursor::discover(scanout),
                     planes: PlaneProbe::new(scanout),
@@ -2074,39 +2075,65 @@ impl OutputScheduler {
                 .and_then(|frame| frame.direct.as_mut())
                 && hold.framebuffer.is_none()
             {
-                let imported = scanouts
-                    .get(pipeline.scanout_index)
-                    .ok_or_else(|| "the output has no scanout".to_owned())
-                    .and_then(|scanout| {
+                enum DirectImportError {
+                    PipelineNotReady(&'static str),
+                    BufferRefused(String),
+                }
+                let imported = match scanouts.get(pipeline.scanout_index) {
+                    None => Err(DirectImportError::PipelineNotReady(
+                        "the output has no scanout",
+                    )),
+                    Some(scanout) => {
                         if hold.direct.overlay.is_some() && !pipeline.planes.has_overlay() {
-                            return Err("no overlay plane was tried".to_owned());
+                            Err(DirectImportError::PipelineNotReady(
+                                "no overlay plane was tried",
+                            ))
+                        } else {
+                            pipeline
+                                .planes
+                                .primary_colour(scanout, &hold.direct.buffer)
+                                .and_then(|colour| {
+                                    pipeline
+                                        .planes
+                                        .framebuffer(scanout, &hold.direct.buffer.dmabuf)
+                                        .map(|framebuffer| (framebuffer, colour))
+                                })
+                                .map_err(DirectImportError::BufferRefused)
                         }
-                        let colour = pipeline
-                            .planes
-                            .primary_colour(scanout, &hold.direct.buffer)?;
-                        pipeline
-                            .planes
-                            .framebuffer(scanout, &hold.direct.buffer.dmabuf)
-                            .map(|framebuffer| (framebuffer, colour))
-                    });
+                    }
+                };
                 match imported {
                     Ok((framebuffer, colour)) => {
                         hold.framebuffer = Some(framebuffer);
                         hold.colour = colour;
                     }
                     Err(error) => {
-                        // Its output buffer holds only the region above the
-                        // cover: show nothing of it, and compose this
-                        // buffer's shape from now on.
-                        warn!(%error, "planes: cannot show a direct frame");
-                        plane_candidates::refuse(
-                            &hold.direct.buffer,
-                            "a direct frame could not be shown",
-                        );
                         let fence_pool_index = ready_fences
                             .iter()
                             .position(|pool| pool.output_id == pipeline.output_id)
                             .ok_or("output pipeline lost its render-fence pool")?;
+                        match error {
+                            DirectImportError::PipelineNotReady(reason) => {
+                                // The pipeline was rebuilt or resumed while a direct frame
+                                // was already staged: reset acceptance so PlaneProbe re-probes
+                                // instead of permanently blacklisting a valid buffer shape.
+                                warn!(reason, "planes: discarding stale direct frame before plane probe");
+                                plane_candidates::reset(
+                                    ready_fences[fence_pool_index].render_view_id.get(),
+                                );
+                                pipeline.planes.reset_seen();
+                            }
+                            DirectImportError::BufferRefused(error) => {
+                                // Its output buffer holds only the region above the
+                                // cover: show nothing of it, and compose this
+                                // buffer's shape from now on.
+                                warn!(%error, "planes: cannot show a direct frame");
+                                plane_candidates::refuse(
+                                    &hold.direct.buffer,
+                                    "a direct frame could not be shown",
+                                );
+                            }
+                        }
                         let stale = pipeline
                             .frames
                             .take_ready()
@@ -2863,6 +2890,13 @@ impl OutputScheduler {
         }
 
         let mut pipeline = self.pipelines.remove(index);
+        if let Some(fences) = self
+            .ready_fences
+            .iter()
+            .find(|pool| pool.output_id == output)
+        {
+            plane_candidates::reset(fences.render_view_id.get());
+        }
         if let Some(ready) = pipeline.frames.take_ready() {
             let fences = self
                 .ready_fences
@@ -2954,6 +2988,7 @@ impl OutputScheduler {
         if pool.current != framebuffer_index {
             return Err("DPMS wake pool disagrees with scheduler scanout".into());
         }
+        plane_candidates::reset(pool.render_view_id.get());
         self.pipelines.push(OutputPipeline {
             cursor: HardwareCursor::discover(output),
             planes: PlaneProbe::new(output),
