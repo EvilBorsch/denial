@@ -75,6 +75,10 @@ static INTERACTING: AtomicBool = AtomicBool::new(false);
 /// Set once a GPU floor exists, so animation reports cost nothing elsewhere.
 static GPU_FLOOR: AtomicBool = AtomicBool::new(false);
 static ANIMATING: AtomicBool = AtomicBool::new(false);
+/// Milliseconds since `EPOCH` when the current shell animation started (`0`
+/// while idle). Bounds `UiFloor` to [`ANIMATION_LIMIT`], matching the GPU
+/// floor so a looping indicator cannot pin big cores indefinitely.
+static ANIMATION_STARTED_MS: AtomicU64 = AtomicU64::new(0);
 /// Whether the CPU hints run, and the floor the focused application's frame
 /// threads have while the user interacts, for clients that pass it on to the
 /// threads that make their content (`focused_floor`). Between interactions it
@@ -227,9 +231,14 @@ pub(super) fn note_interaction() {
 }
 
 /// Called when the shell starts or stops animating. Only a GPU floor uses the
-/// worker event; `UiFloor` reads `ANIMATING` directly.
+/// worker event; `UiFloor` reads `ANIMATION_STARTED_MS` directly, bounded by
+/// [`ANIMATION_LIMIT`] just like the GPU floor.
 pub(super) fn note_animation(active: bool) {
     let changed = ANIMATING.swap(active, Ordering::Relaxed) != active;
+    if changed {
+        let started = if active { now_ms().max(1) } else { 0 };
+        ANIMATION_STARTED_MS.store(started, Ordering::Relaxed);
+    }
     if !GPU_FLOOR.load(Ordering::Relaxed) || !changed {
         return;
     }
@@ -238,8 +247,13 @@ pub(super) fn note_animation(active: bool) {
     }
 }
 
+fn animation_within_limit(started_ms: u64, now_ms: u64) -> bool {
+    started_ms != 0 && now_ms.saturating_sub(started_ms) < ANIMATION_LIMIT.as_millis() as u64
+}
+
 pub(super) fn interaction_or_animation_active() -> bool {
-    INTERACTING.load(Ordering::Relaxed) || ANIMATING.load(Ordering::Relaxed)
+    INTERACTING.load(Ordering::Relaxed)
+        || animation_within_limit(ANIMATION_STARTED_MS.load(Ordering::Relaxed), now_ms())
 }
 
 fn epoch() -> Instant {
@@ -445,6 +459,10 @@ fn frame_thread_name(name: &str, extra: &[String]) -> bool {
             "Renderer" | "RenderThread" | "QSGRenderThread" | "VizCompositorTh"
         )
         || extra.iter().any(|extra| extra == name)
+}
+
+fn compositor_driver_thread(name: &str) -> bool {
+    name.contains(":gdrv") || matches!(name, "IplrVkFenceWait" | "denial-gpu-tran")
 }
 
 /// Flutter engine threads are named "io.flutter[.N].ui" and
@@ -803,10 +821,12 @@ impl Worker {
             .iter()
             .map(|slot| slot.load(Ordering::Acquire))
             .filter(|tid| *tid > 0);
-        // The driver's submit queue is unregistered but submits every frame.
+        // Unregistered driver/GPU threads that sit on the frame submission and
+        // fence-wait path (Mesa submit queue, Impeller Vulkan fence waiter,
+        // KMS GPU transfer worker).
         let drivers = threads(self.own_pid)
             .into_iter()
-            .filter(|(_, name)| name.contains(":gdrv"))
+            .filter(|(_, name)| compositor_driver_thread(name))
             .map(|(tid, _)| tid);
         for tid in registered.chain(drivers).collect::<Vec<_>>() {
             // A realtime compositor thread already fits only the CPUs that
@@ -1215,6 +1235,26 @@ mod tests {
                 .next_deadline()
                 .is_some_and(|hold| hold > Instant::now())
         );
+    }
+
+    #[test]
+    fn looping_animation_ui_floor_expires_at_animation_limit() {
+        let limit_ms = ANIMATION_LIMIT.as_millis() as u64;
+        assert!(!animation_within_limit(0, 100));
+        assert!(animation_within_limit(100, 100));
+        assert!(animation_within_limit(100, 100 + limit_ms - 1));
+        assert!(!animation_within_limit(100, 100 + limit_ms));
+        assert!(!animation_within_limit(100, 100 + limit_ms + 5_000));
+    }
+
+    #[test]
+    fn recognizes_compositor_driver_threads() {
+        for name in ["deniald:gdrv0", "IplrVkFenceWait", "denial-gpu-tran"] {
+            assert!(compositor_driver_thread(name), "{name}");
+        }
+        for name in ["deniald:disk$0", "stagecraft-pool", "de:fd_bo_free0", "DartWorker"] {
+            assert!(!compositor_driver_thread(name), "{name}");
+        }
     }
 
     #[test]

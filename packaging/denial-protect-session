@@ -60,8 +60,17 @@ case "$cgroup" in
     chown root "/sys/fs/cgroup$cgroup"
     ;;
   *.scope|*.service)
+    unit="${cgroup##*/}"
     # systemd writes the mark together with a resource setting, not alone.
-    systemctl set-property --runtime "${cgroup##*/}" \
+    systemctl set-property --runtime "$unit" \
       ManagedOOMPreference=omit MemoryAccounting=yes
+    # Keep the compositor out of swap, preserve its working set under memory
+    # pressure (when parent slices propagate MemoryLow), and give its non-RT
+    # GPU/Vulkan helper threads scheduling and I/O priority over app.slice.
+    # Applied individually and best-effort so systems lacking a controller
+    # still keep the OOM exemption above.
+    for prop in MemorySwapMax=0 MemoryLow=512M CPUWeight=1000 IOWeight=1000; do
+      systemctl set-property --runtime "$unit" "$prop" >/dev/null 2>&1 || true
+    done
     ;;
 esac
