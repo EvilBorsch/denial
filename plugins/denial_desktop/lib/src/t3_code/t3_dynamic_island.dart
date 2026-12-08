@@ -170,8 +170,11 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill>
     final running = state.runningThreads;
     final hasUnread = state.unreadCompletedThreadIds.isNotEmpty;
     final primary = state.primaryThread;
-    final activePulse = state.isVoiceActive || running.isNotEmpty;
-    _syncPulse(activePulse);
+    // Keep the 120 Hz ticker only for short active voice recording (which
+    // already animates the waveform). Long-running background threads must not
+    // tick every vblank: doing so forces 120 FPS shell redraws, blocks stepped
+    // panel VRR (30 Hz idle), and keeps compositor CPU/GPU floors awake.
+    _syncPulse(state.isVoiceActive);
 
     final accent = context.shellTheme.accentPalette.primary;
     final pillHeight = widget.compact ? 24.0 : 30.0;
@@ -303,25 +306,18 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill>
       inner = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          AnimatedBuilder(
-            animation: _pulse,
-            builder: (_, _) => Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: Color.lerp(
-                  accent,
-                  Colors.white,
-                  _pulse.value * 0.65,
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Color.lerp(accent, Colors.white, 0.35),
+              boxShadow: [
+                BoxShadow(
+                  color: accent.withValues(alpha: 0.65),
+                  blurRadius: 6,
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: accent.withValues(alpha: 0.45 + _pulse.value * 0.35),
-                    blurRadius: 6,
-                  ),
-                ],
-              ),
+              ],
             ),
           ),
           const SizedBox(width: 7),

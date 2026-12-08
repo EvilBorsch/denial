@@ -261,7 +261,9 @@ void main() {
       await tester.pumpWidget(wrap(idleState, compact: true));
       expect(find.byType(GestureDetector), findsNothing);
 
-      // Running thread -> visible capsule with thread title.
+      // Running thread -> visible capsule with thread title, without starting a
+      // continuous 120 Hz frame ticker that would block idle VRR and heat the
+      // tablet during long background tasks.
       final activeState = T3IslandState(
         installed: true,
         connectionState: T3ConnectionState.connected,
@@ -269,6 +271,8 @@ void main() {
       );
       await tester.pumpWidget(wrap(activeState, compact: false));
       expect(find.text('Активная задача'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.binding.hasScheduledFrame, isFalse);
     },
   );
 
