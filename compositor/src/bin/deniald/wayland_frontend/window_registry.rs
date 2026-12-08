@@ -60,6 +60,9 @@ pub(super) struct WindowRecord {
     pub(super) minimized_in_tablet: bool,
     #[cfg(feature = "flutter")]
     pub(super) pinned: bool,
+    /// Out of the layouts, by a window rule.
+    #[cfg(feature = "flutter")]
+    pub(super) floating: bool,
     #[cfg(feature = "flutter")]
     pub(super) visible: bool,
     /// True once Flutter's input layout has reported this window visible at least once,

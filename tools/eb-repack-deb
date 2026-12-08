@@ -91,10 +91,23 @@ libinput_needed=''
 replaced=()
 if [[ -n "$DENIALD" ]]; then
     install -m755 -- "$DENIALD" "$stage/denial/usr/bin/deniald"
+    # Защита сеанса от OOM (добавлена после v0.6.13): ставим вместе с новым deniald.
+    sh -n "$ROOT/packaging/denial-protect-session"
+    install -Dm755 -- "$ROOT/packaging/denial-protect-session" \
+        "$stage/denial/usr/lib/denial/denial-protect-session"
+    install -Dm644 -- "$ROOT/packaging/denial-protect@.service" \
+        "$stage/denial/usr/lib/systemd/system/denial-protect@.service"
+    install -Dm644 -- "$ROOT/packaging/denial-protect.rules" \
+        "$stage/denial/usr/share/polkit-1/rules.d/50-denial-protect.rules"
     replaced+=("$DENIALD")
 fi
 if [[ -n "$PORTAL" ]]; then
     install -m755 -- "$PORTAL" "$stage/denial/usr/bin/denial-portal"
+    # Обновляем манифесты портала под RemoteDesktop/EIS (добавлено после v0.6.13).
+    install -Dm644 -- "$ROOT/packaging/arch/denial-portals.conf" \
+        "$stage/denial/usr/share/xdg-desktop-portal/denial-portals.conf"
+    install -Dm644 -- "$ROOT/packaging/arch/denial.portal" \
+        "$stage/denial/usr/share/xdg-desktop-portal/portals/denial.portal"
     replaced+=("$PORTAL")
 fi
 if [[ -n "$SETTINGS" ]]; then

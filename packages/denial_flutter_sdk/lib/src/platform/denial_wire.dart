@@ -118,6 +118,16 @@ class DenialWireCodec {
     ),
   );
 
+  Uint8List? encodeSettingsPages(String pagesJson) => _encodeEnvelope(
+    generated.PayloadTypeId.PluginSettingsPages,
+    generated.PluginSettingsPagesObjectBuilder(pagesJson: pagesJson),
+  );
+
+  Uint8List? encodeWindowRules(String rulesJson) => _encodeEnvelope(
+    generated.PayloadTypeId.PluginWindowRules,
+    generated.PluginWindowRulesObjectBuilder(rulesJson: rulesJson),
+  );
+
   /// The hold a pet the user drags takes if let go now, or none.
   Uint8List? encodePetHold(int petId, DenialPetHold? hold) {
     if (petId <= 0 ||
@@ -1966,6 +1976,7 @@ class DenialWireCodec {
             : null,
         keyboardInset: window.keyboardInset,
         clientTitleBar: window.clientTitleBar,
+        wantsAttention: window.wantsAttention,
         layoutScreen: window.layoutScreen,
         layoutScreenRect: switch (window.layoutScreenRect) {
           final rect? when window.layoutScreen > 0 => Rect.fromLTWH(

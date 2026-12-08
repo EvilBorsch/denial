@@ -619,6 +619,7 @@ pub(super) enum SettingsControlCommand {
         expected_revision: u64,
         mouse: MouseSettings,
     },
+    ReadPluginPages,
     ReadShortcuts,
     ValidateShortcut {
         shortcut: ShortcutBinding,
@@ -1984,6 +1985,9 @@ fn handle_connection(
                 },
                 events,
             )
+        }
+        "settings.plugins.get" => {
+            queue_settings(request.id, SettingsControlCommand::ReadPluginPages, events)
         }
         "settings.shortcuts.get" => {
             queue_settings(request.id, SettingsControlCommand::ReadShortcuts, events)

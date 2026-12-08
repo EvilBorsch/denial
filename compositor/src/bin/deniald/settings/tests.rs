@@ -1128,6 +1128,43 @@ fn the_middle_button_switch_is_on_by_default_validated_and_persisted() {
 }
 
 #[test]
+fn focus_follows_cursor_is_off_until_set_and_persists() {
+    let temporary = TemporaryDirectory::new("settings-focus-follows-cursor");
+    let path = temporary.settings_path();
+    let mut manager = SettingsManager::load_path(path.clone()).unwrap();
+    assert!(!manager.focus_follows_cursor());
+    for enabled in [true, false] {
+        let update = manager
+            .prepare_shell_update(
+                manager.revision(),
+                &shell_document(serde_json::json!({
+                    "appearance": {"colorSchemePreference": "preferDark"},
+                    "layout": {"focusFollowsCursor": enabled}
+                })),
+            )
+            .unwrap();
+        manager.commit(update).unwrap();
+        assert_eq!(manager.focus_follows_cursor(), enabled);
+        assert_eq!(
+            SettingsManager::load_path(path.clone())
+                .unwrap()
+                .focus_follows_cursor(),
+            enabled
+        );
+    }
+    for invalid in [Value::Null, Value::from(1), Value::from("true")] {
+        let document = shell_document(serde_json::json!({
+            "appearance": {"colorSchemePreference": "preferDark"},
+            "layout": {"focusFollowsCursor": invalid}
+        }));
+        assert!(matches!(
+            manager.prepare_shell_update(manager.revision(), &document),
+            Err(SettingsError::Document(_))
+        ));
+    }
+}
+
+#[test]
 fn a_save_that_leaves_out_the_middle_button_switch_keeps_it() {
     let temporary = TemporaryDirectory::new("settings-middle-button-kept");
     let path = temporary.settings_path();

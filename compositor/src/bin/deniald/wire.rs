@@ -1011,6 +1011,8 @@ pub struct WindowDescription {
     /// The client draws its own title bar; the shell's frame leaves its
     /// title bar out.
     pub client_title_bar: bool,
+    /// The client asked for the user and has not had the focus since.
+    pub wants_attention: bool,
     /// Full-screen apps layout: the one-based place of the window's screen
     /// in its strip and that screen's scene rectangle. 0 and `None` else.
     pub layout_screen: u32,
@@ -1141,6 +1143,8 @@ pub struct WireBridge {
     pending_theme_accent: Option<u32>,
     pending_shell_presentation: Option<denial_core::portal_protocol::DesktopPresentation>,
     pending_plugin_actions: Option<crate::plugin_actions::ActionCatalog>,
+    pending_settings_pages: Option<Vec<serde_json::Value>>,
+    pending_window_rules: Option<Vec<crate::wayland_frontend::WindowRule>>,
     pending_work_area: Option<WorkAreaOptions>,
     next_sequence: u64,
 }
@@ -1184,6 +1188,8 @@ impl WireBridge {
             pending_theme_accent: None,
             pending_shell_presentation: None,
             pending_plugin_actions: None,
+            pending_settings_pages: None,
+            pending_window_rules: None,
             pending_work_area: None,
             next_sequence: 1,
         })
@@ -1235,13 +1241,21 @@ impl WireBridge {
         self.pending_settings_commands.drain(..)
     }
 
-    /// Takes the latest resolved shell accent. Theme state is intentionally
-    /// last-writer-wins: wallpaper extraction and setting changes may finish
-    /// in the same event-loop turn, and only the final color is observable.
     pub fn take_plugin_actions(&mut self) -> Option<crate::plugin_actions::ActionCatalog> {
         self.pending_plugin_actions.take()
     }
 
+    pub fn take_settings_pages(&mut self) -> Option<Vec<serde_json::Value>> {
+        self.pending_settings_pages.take()
+    }
+
+    pub fn take_window_rules(&mut self) -> Option<Vec<crate::wayland_frontend::WindowRule>> {
+        self.pending_window_rules.take()
+    }
+
+    /// Takes the latest resolved shell accent. Theme state is intentionally
+    /// last-writer-wins: wallpaper extraction and setting changes may finish
+    /// in the same event-loop turn, and only the final color is observable.
     pub fn take_theme_accent(&mut self) -> Option<u32> {
         self.pending_theme_accent.take()
     }

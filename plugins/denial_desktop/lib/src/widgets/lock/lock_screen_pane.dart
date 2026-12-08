@@ -726,6 +726,11 @@ class _LockScreenPaneState extends ConsumerState<_LockScreenPane>
                           child: _LockGlyph(area: face.area),
                         ),
                     ],
+                    if (widget.authenticationEnabled)
+                      _AmbientHidden(
+                        opacity: _ambientHidden,
+                        child: _LockPluginWidgets(phone: !widget.desktop),
+                      ),
                     if (widget.desktop &&
                         widget.authenticationEnabled &&
                         !simPending &&
@@ -1022,6 +1027,48 @@ class _LockSwipeDrag implements Drag {
 
   @override
   void cancel() => onCancel();
+}
+
+/// What the selected plugins show on the lock screen.
+class _LockPluginWidgets extends ConsumerWidget {
+  const _LockPluginWidgets({required this.phone});
+
+  final bool phone;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final places = <Alignment, List<ShellLockWidget>>{};
+    for (final widget in ref.watch(lockWidgetsProvider)) {
+      final alignment = widget.alignment(phone: phone);
+      if (alignment != null) (places[alignment] ??= []).add(widget);
+    }
+    return IgnorePointer(
+      child: ExcludeFocus(
+        child: SafeArea(
+          minimum: EdgeInsets.all(phone ? 16 : 32),
+          child: Stack(
+            children: [
+              for (final MapEntry(key: alignment, value: widgets)
+                  in places.entries)
+                Align(
+                  alignment: alignment,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final widget in widgets)
+                        KeyedSubtree(
+                          key: ValueKey(widget.id),
+                          child: Builder(builder: widget.build),
+                        ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _DesktopUnlockPrompt extends StatelessWidget {

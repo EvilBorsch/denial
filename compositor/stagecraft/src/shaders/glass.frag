@@ -25,7 +25,7 @@ layout(location = 0) out vec4 frag_color;
 void main() {
   glass_index = pass.record;
   float clip = 1.0;
-  if (hasGlassFeature(kGlassFeatureClips)) {
+  if (hasGlassFeature(kGlassFeatureClips) && GLASS.clip_count > 0u) {
     const vec3 p = vec3(v_target, 1.0);
     const vec3 scene = vec3(dot(GLASS.scene0.xyz, p), dot(GLASS.scene1.xyz, p),
                             dot(GLASS.scene2.xyz, p));
