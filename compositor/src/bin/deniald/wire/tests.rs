@@ -1683,6 +1683,7 @@ fn scene_window(id: u64) -> WindowDescription {
         pet: None,
         keyboard_inset: false,
         client_title_bar: false,
+        wants_attention: false,
         layout_screen: 0,
         layout_screen_rect: None,
         layout_screen_floating: false,

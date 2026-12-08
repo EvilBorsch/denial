@@ -1421,7 +1421,9 @@ enum PayloadTypeId {
   PetRequest(22),
   TextPredictionRequest(23),
   TextPrediction(24),
-  ShellPresentation(25);
+  PluginSettingsPages(25),
+  PluginWindowRules(26),
+  ShellPresentation(27);
 
   final int value;
   const PayloadTypeId(this.value);
@@ -1453,7 +1455,9 @@ enum PayloadTypeId {
       case 22: return PayloadTypeId.PetRequest;
       case 23: return PayloadTypeId.TextPredictionRequest;
       case 24: return PayloadTypeId.TextPrediction;
-      case 25: return PayloadTypeId.ShellPresentation;
+      case 25: return PayloadTypeId.PluginSettingsPages;
+      case 26: return PayloadTypeId.PluginWindowRules;
+      case 27: return PayloadTypeId.ShellPresentation;
       default: throw StateError('Invalid value $value for bit flag enum');
     }
   }
@@ -1462,7 +1466,7 @@ enum PayloadTypeId {
       value == null ? null : PayloadTypeId.fromValue(value);
 
   static const int minValue = 0;
-  static const int maxValue = 25;
+  static const int maxValue = 27;
   static const fb.Reader<PayloadTypeId> reader = _PayloadTypeIdReader();
 }
 
@@ -2502,17 +2506,18 @@ class Window {
   ClientTexture? get clientTexture => ClientTexture.reader.vTableGetNullable(_bc, _bcOffset, 106);
   bool get keyboardInset => const fb.BoolReader().vTableGet(_bc, _bcOffset, 108, false);
   bool get clientTitleBar => const fb.BoolReader().vTableGet(_bc, _bcOffset, 110, false);
-  int get layoutScreen => const fb.Uint32Reader().vTableGet(_bc, _bcOffset, 112, 0);
-  WireRect? get layoutScreenRect => WireRect.reader.vTableGetNullable(_bc, _bcOffset, 114);
-  bool get layoutScreenFloating => const fb.BoolReader().vTableGet(_bc, _bcOffset, 116, false);
-  int get splitViewPartnerId => const fb.Uint64Reader().vTableGet(_bc, _bcOffset, 118, 0);
-  double get splitViewRatio => const fb.Float64Reader().vTableGet(_bc, _bcOffset, 120, 0.0);
-  bool get onPhone => const fb.BoolReader().vTableGet(_bc, _bcOffset, 122, false);
-  List<WireRect>? get translucentRects => const fb.ListReader<WireRect>(WireRect.reader).vTableGetNullable(_bc, _bcOffset, 124);
+  bool get wantsAttention => const fb.BoolReader().vTableGet(_bc, _bcOffset, 112, false);
+  int get layoutScreen => const fb.Uint32Reader().vTableGet(_bc, _bcOffset, 114, 0);
+  WireRect? get layoutScreenRect => WireRect.reader.vTableGetNullable(_bc, _bcOffset, 116);
+  bool get layoutScreenFloating => const fb.BoolReader().vTableGet(_bc, _bcOffset, 118, false);
+  int get splitViewPartnerId => const fb.Uint64Reader().vTableGet(_bc, _bcOffset, 120, 0);
+  double get splitViewRatio => const fb.Float64Reader().vTableGet(_bc, _bcOffset, 122, 0.0);
+  bool get onPhone => const fb.BoolReader().vTableGet(_bc, _bcOffset, 124, false);
+  List<WireRect>? get translucentRects => const fb.ListReader<WireRect>(WireRect.reader).vTableGetNullable(_bc, _bcOffset, 126);
 
   @override
   String toString() {
-    return 'Window{objectId: ${objectId}, objectKind: ${objectKind}, surfaceId: ${surfaceId}, windowId: ${windowId}, textureId: ${textureId}, title: ${title}, appId: ${appId}, width: ${width}, height: ${height}, surfaceX: ${surfaceX}, surfaceY: ${surfaceY}, surfaceWidth: ${surfaceWidth}, surfaceHeight: ${surfaceHeight}, textureSourceX: ${textureSourceX}, textureSourceY: ${textureSourceY}, textureSourceWidth: ${textureSourceWidth}, textureSourceHeight: ${textureSourceHeight}, geometryX: ${geometryX}, geometryY: ${geometryY}, geometryWidth: ${geometryWidth}, geometryHeight: ${geometryHeight}, monitorId: ${monitorId}, transform: ${transform}, scale120: ${scale120}, statusColorArgb: ${statusColorArgb}, hasStatusColor: ${hasStatusColor}, contentX: ${contentX}, contentY: ${contentY}, contentWidth: ${contentWidth}, contentHeight: ${contentHeight}, surfaces: ${surfaces}, pinned: ${pinned}, suppressAnimations: ${suppressAnimations}, serverSideDecorated: ${serverSideDecorated}, opacity: ${opacity}, contentKind: ${contentKind}, opacityClass: ${opacityClass}, workspaceId: ${workspaceId}, minimized: ${minimized}, fullscreen: ${fullscreen}, maximized: ${maximized}, transientParentId: ${transientParentId}, heldByWindowId: ${heldByWindowId}, heldHold: ${heldHold}, heldShare: ${heldShare}, petAnchorX: ${petAnchorX}, petAnchorY: ${petAnchorY}, petBelow: ${petBelow}, pet: ${pet}, petHolds: ${petHolds}, petDragged: ${petDragged}, clientTexture: ${clientTexture}, keyboardInset: ${keyboardInset}, clientTitleBar: ${clientTitleBar}, layoutScreen: ${layoutScreen}, layoutScreenRect: ${layoutScreenRect}, layoutScreenFloating: ${layoutScreenFloating}, splitViewPartnerId: ${splitViewPartnerId}, splitViewRatio: ${splitViewRatio}, onPhone: ${onPhone}, translucentRects: ${translucentRects}}';
+    return 'Window{objectId: ${objectId}, objectKind: ${objectKind}, surfaceId: ${surfaceId}, windowId: ${windowId}, textureId: ${textureId}, title: ${title}, appId: ${appId}, width: ${width}, height: ${height}, surfaceX: ${surfaceX}, surfaceY: ${surfaceY}, surfaceWidth: ${surfaceWidth}, surfaceHeight: ${surfaceHeight}, textureSourceX: ${textureSourceX}, textureSourceY: ${textureSourceY}, textureSourceWidth: ${textureSourceWidth}, textureSourceHeight: ${textureSourceHeight}, geometryX: ${geometryX}, geometryY: ${geometryY}, geometryWidth: ${geometryWidth}, geometryHeight: ${geometryHeight}, monitorId: ${monitorId}, transform: ${transform}, scale120: ${scale120}, statusColorArgb: ${statusColorArgb}, hasStatusColor: ${hasStatusColor}, contentX: ${contentX}, contentY: ${contentY}, contentWidth: ${contentWidth}, contentHeight: ${contentHeight}, surfaces: ${surfaces}, pinned: ${pinned}, suppressAnimations: ${suppressAnimations}, serverSideDecorated: ${serverSideDecorated}, opacity: ${opacity}, contentKind: ${contentKind}, opacityClass: ${opacityClass}, workspaceId: ${workspaceId}, minimized: ${minimized}, fullscreen: ${fullscreen}, maximized: ${maximized}, transientParentId: ${transientParentId}, heldByWindowId: ${heldByWindowId}, heldHold: ${heldHold}, heldShare: ${heldShare}, petAnchorX: ${petAnchorX}, petAnchorY: ${petAnchorY}, petBelow: ${petBelow}, pet: ${pet}, petHolds: ${petHolds}, petDragged: ${petDragged}, clientTexture: ${clientTexture}, keyboardInset: ${keyboardInset}, clientTitleBar: ${clientTitleBar}, wantsAttention: ${wantsAttention}, layoutScreen: ${layoutScreen}, layoutScreenRect: ${layoutScreenRect}, layoutScreenFloating: ${layoutScreenFloating}, splitViewPartnerId: ${splitViewPartnerId}, splitViewRatio: ${splitViewRatio}, onPhone: ${onPhone}, translucentRects: ${translucentRects}}';
   }
 }
 
@@ -2530,7 +2535,7 @@ class WindowBuilder {
   final fb.Builder fbBuilder;
 
   void begin() {
-    fbBuilder.startTable(61);
+    fbBuilder.startTable(62);
   }
 
   int addObjectId(int? objectId) {
@@ -2749,32 +2754,36 @@ class WindowBuilder {
     fbBuilder.addBool(53, clientTitleBar);
     return fbBuilder.offset;
   }
+  int addWantsAttention(bool? wantsAttention) {
+    fbBuilder.addBool(54, wantsAttention);
+    return fbBuilder.offset;
+  }
   int addLayoutScreen(int? layoutScreen) {
-    fbBuilder.addUint32(54, layoutScreen);
+    fbBuilder.addUint32(55, layoutScreen);
     return fbBuilder.offset;
   }
   int addLayoutScreenRect(int offset) {
-    fbBuilder.addStruct(55, offset);
+    fbBuilder.addStruct(56, offset);
     return fbBuilder.offset;
   }
   int addLayoutScreenFloating(bool? layoutScreenFloating) {
-    fbBuilder.addBool(56, layoutScreenFloating);
+    fbBuilder.addBool(57, layoutScreenFloating);
     return fbBuilder.offset;
   }
   int addSplitViewPartnerId(int? splitViewPartnerId) {
-    fbBuilder.addUint64(57, splitViewPartnerId);
+    fbBuilder.addUint64(58, splitViewPartnerId);
     return fbBuilder.offset;
   }
   int addSplitViewRatio(double? splitViewRatio) {
-    fbBuilder.addFloat64(58, splitViewRatio);
+    fbBuilder.addFloat64(59, splitViewRatio);
     return fbBuilder.offset;
   }
   int addOnPhone(bool? onPhone) {
-    fbBuilder.addBool(59, onPhone);
+    fbBuilder.addBool(60, onPhone);
     return fbBuilder.offset;
   }
   int addTranslucentRectsOffset(int? offset) {
-    fbBuilder.addOffset(60, offset);
+    fbBuilder.addOffset(61, offset);
     return fbBuilder.offset;
   }
 
@@ -2838,6 +2847,7 @@ class WindowObjectBuilder extends fb.ObjectBuilder {
   final ClientTextureObjectBuilder? _clientTexture;
   final bool? _keyboardInset;
   final bool? _clientTitleBar;
+  final bool? _wantsAttention;
   final int? _layoutScreen;
   final WireRectObjectBuilder? _layoutScreenRect;
   final bool? _layoutScreenFloating;
@@ -2901,6 +2911,7 @@ class WindowObjectBuilder extends fb.ObjectBuilder {
     ClientTextureObjectBuilder? clientTexture,
     bool? keyboardInset,
     bool? clientTitleBar,
+    bool? wantsAttention,
     int? layoutScreen,
     WireRectObjectBuilder? layoutScreenRect,
     bool? layoutScreenFloating,
@@ -2963,6 +2974,7 @@ class WindowObjectBuilder extends fb.ObjectBuilder {
         _clientTexture = clientTexture,
         _keyboardInset = keyboardInset,
         _clientTitleBar = clientTitleBar,
+        _wantsAttention = wantsAttention,
         _layoutScreen = layoutScreen,
         _layoutScreenRect = layoutScreenRect,
         _layoutScreenFloating = layoutScreenFloating,
@@ -2983,7 +2995,7 @@ class WindowObjectBuilder extends fb.ObjectBuilder {
     final int? clientTextureOffset = _clientTexture?.getOrCreateOffset(fbBuilder);
     final int? translucentRectsOffset = _translucentRects == null ? null
         : fbBuilder.writeListOfStructs(_translucentRects!);
-    fbBuilder.startTable(61);
+    fbBuilder.startTable(62);
     fbBuilder.addUint64(0, _objectId);
     fbBuilder.addUint8(1, _objectKind?.value);
     fbBuilder.addUint64(2, _surfaceId);
@@ -3038,15 +3050,16 @@ class WindowObjectBuilder extends fb.ObjectBuilder {
     fbBuilder.addOffset(51, clientTextureOffset);
     fbBuilder.addBool(52, _keyboardInset);
     fbBuilder.addBool(53, _clientTitleBar);
-    fbBuilder.addUint32(54, _layoutScreen);
+    fbBuilder.addBool(54, _wantsAttention);
+    fbBuilder.addUint32(55, _layoutScreen);
     if (_layoutScreenRect != null) {
-      fbBuilder.addStruct(55, _layoutScreenRect!.finish(fbBuilder));
+      fbBuilder.addStruct(56, _layoutScreenRect!.finish(fbBuilder));
     }
-    fbBuilder.addBool(56, _layoutScreenFloating);
-    fbBuilder.addUint64(57, _splitViewPartnerId);
-    fbBuilder.addFloat64(58, _splitViewRatio);
-    fbBuilder.addBool(59, _onPhone);
-    fbBuilder.addOffset(60, translucentRectsOffset);
+    fbBuilder.addBool(57, _layoutScreenFloating);
+    fbBuilder.addUint64(58, _splitViewPartnerId);
+    fbBuilder.addFloat64(59, _splitViewRatio);
+    fbBuilder.addBool(60, _onPhone);
+    fbBuilder.addOffset(61, translucentRectsOffset);
     return fbBuilder.endTable();
   }
 
@@ -7954,6 +7967,152 @@ class PluginActionCatalogObjectBuilder extends fb.ObjectBuilder {
     return fbBuilder.buffer;
   }
 }
+class PluginSettingsPages {
+  PluginSettingsPages._(this._bc, this._bcOffset);
+  factory PluginSettingsPages(List<int> bytes) {
+    final rootRef = fb.BufferContext.fromBytes(bytes);
+    return reader.read(rootRef, 0);
+  }
+
+  static const fb.Reader<PluginSettingsPages> reader = _PluginSettingsPagesReader();
+
+  final fb.BufferContext _bc;
+  final int _bcOffset;
+
+  String? get pagesJson => const fb.StringReader().vTableGetNullable(_bc, _bcOffset, 4);
+
+  @override
+  String toString() {
+    return 'PluginSettingsPages{pagesJson: ${pagesJson}}';
+  }
+}
+
+class _PluginSettingsPagesReader extends fb.TableReader<PluginSettingsPages> {
+  const _PluginSettingsPagesReader();
+
+  @override
+  PluginSettingsPages createObject(fb.BufferContext bc, int offset) => 
+    PluginSettingsPages._(bc, offset);
+}
+
+class PluginSettingsPagesBuilder {
+  PluginSettingsPagesBuilder(this.fbBuilder);
+
+  final fb.Builder fbBuilder;
+
+  void begin() {
+    fbBuilder.startTable(1);
+  }
+
+  int addPagesJsonOffset(int? offset) {
+    fbBuilder.addOffset(0, offset);
+    return fbBuilder.offset;
+  }
+
+  int finish() {
+    return fbBuilder.endTable();
+  }
+}
+
+class PluginSettingsPagesObjectBuilder extends fb.ObjectBuilder {
+  final String? _pagesJson;
+
+  PluginSettingsPagesObjectBuilder({
+    String? pagesJson,
+  })
+      : _pagesJson = pagesJson;
+
+  /// Finish building, and store into the [fbBuilder].
+  @override
+  int finish(fb.Builder fbBuilder) {
+    final int? pagesJsonOffset = _pagesJson == null ? null
+        : fbBuilder.writeString(_pagesJson!);
+    fbBuilder.startTable(1);
+    fbBuilder.addOffset(0, pagesJsonOffset);
+    return fbBuilder.endTable();
+  }
+
+  /// Convenience method to serialize to byte list.
+  @override
+  Uint8List toBytes([String? fileIdentifier]) {
+    final fbBuilder = fb.Builder(deduplicateTables: false);
+    fbBuilder.finish(finish(fbBuilder), fileIdentifier);
+    return fbBuilder.buffer;
+  }
+}
+class PluginWindowRules {
+  PluginWindowRules._(this._bc, this._bcOffset);
+  factory PluginWindowRules(List<int> bytes) {
+    final rootRef = fb.BufferContext.fromBytes(bytes);
+    return reader.read(rootRef, 0);
+  }
+
+  static const fb.Reader<PluginWindowRules> reader = _PluginWindowRulesReader();
+
+  final fb.BufferContext _bc;
+  final int _bcOffset;
+
+  String? get rulesJson => const fb.StringReader().vTableGetNullable(_bc, _bcOffset, 4);
+
+  @override
+  String toString() {
+    return 'PluginWindowRules{rulesJson: ${rulesJson}}';
+  }
+}
+
+class _PluginWindowRulesReader extends fb.TableReader<PluginWindowRules> {
+  const _PluginWindowRulesReader();
+
+  @override
+  PluginWindowRules createObject(fb.BufferContext bc, int offset) => 
+    PluginWindowRules._(bc, offset);
+}
+
+class PluginWindowRulesBuilder {
+  PluginWindowRulesBuilder(this.fbBuilder);
+
+  final fb.Builder fbBuilder;
+
+  void begin() {
+    fbBuilder.startTable(1);
+  }
+
+  int addRulesJsonOffset(int? offset) {
+    fbBuilder.addOffset(0, offset);
+    return fbBuilder.offset;
+  }
+
+  int finish() {
+    return fbBuilder.endTable();
+  }
+}
+
+class PluginWindowRulesObjectBuilder extends fb.ObjectBuilder {
+  final String? _rulesJson;
+
+  PluginWindowRulesObjectBuilder({
+    String? rulesJson,
+  })
+      : _rulesJson = rulesJson;
+
+  /// Finish building, and store into the [fbBuilder].
+  @override
+  int finish(fb.Builder fbBuilder) {
+    final int? rulesJsonOffset = _rulesJson == null ? null
+        : fbBuilder.writeString(_rulesJson!);
+    fbBuilder.startTable(1);
+    fbBuilder.addOffset(0, rulesJsonOffset);
+    return fbBuilder.endTable();
+  }
+
+  /// Convenience method to serialize to byte list.
+  @override
+  Uint8List toBytes([String? fileIdentifier]) {
+    final fbBuilder = fb.Builder(deduplicateTables: false);
+    fbBuilder.finish(finish(fbBuilder), fileIdentifier);
+    return fbBuilder.buffer;
+  }
+}
 class PluginActionInvocation {
   PluginActionInvocation._(this._bc, this._bcOffset);
   factory PluginActionInvocation(List<int> bytes) {
@@ -8212,7 +8371,9 @@ class Envelope {
       case 22: return PetRequest.reader.vTableGetNullable(_bc, _bcOffset, 12);
       case 23: return TextPredictionRequest.reader.vTableGetNullable(_bc, _bcOffset, 12);
       case 24: return TextPrediction.reader.vTableGetNullable(_bc, _bcOffset, 12);
-      case 25: return ShellPresentation.reader.vTableGetNullable(_bc, _bcOffset, 12);
+      case 25: return PluginSettingsPages.reader.vTableGetNullable(_bc, _bcOffset, 12);
+      case 26: return PluginWindowRules.reader.vTableGetNullable(_bc, _bcOffset, 12);
+      case 27: return ShellPresentation.reader.vTableGetNullable(_bc, _bcOffset, 12);
       default: return null;
     }
   }

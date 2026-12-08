@@ -234,7 +234,6 @@ pub(super) unsafe fn record_batch(
         ));
     }
     dependency(&barriers);
-
     let blit = |source: vk::Image,
                 source_layer: u32,
                 from: [vk::Offset3D; 2],
@@ -299,7 +298,6 @@ pub(super) unsafe fn record_batch(
             },
         );
     }
-
     for level in 1..max_levels {
         barriers.clear();
         for &(frost, plan) in items {
@@ -420,7 +418,6 @@ pub(super) unsafe fn record_batch(
             d.cmd_end_rendering(command);
         }
     };
-
     let make_pass_params = |frost: &Frost, plan: &FrostPlan, horizontal: bool| {
         let last = plan.levels() - 1;
         let (width, height) = plan.level_size(last);
@@ -428,6 +425,9 @@ pub(super) unsafe fn record_batch(
             offset: vk::Offset2D { x: 0, y: 0 },
             extent: vk::Extent2D { width, height },
         };
+        // Both passes read and write the plan's texels at the top left of the
+        // last level's storage, clamped to them as the sampler clamps at an
+        // image's edges.
         let (storage_width, storage_height) = frost.last_storage();
         let (sw, sh) = (storage_width as f32, storage_height as f32);
         let (step, sigma, radius) = if horizontal {
@@ -435,6 +435,34 @@ pub(super) unsafe fn record_batch(
         } else {
             ([0.0, 1.0 / sh], plan.sigma[1], plan.radius[1])
         };
+        let sigma = sigma.max(0.0001);
+        let radius = radius.clamp(0.0, 64.0);
+        let mut pairs = [[0.0f32; 2]; 10];
+        let mut pair_count = 0u32;
+        let mut center_weight = 1.0f32;
+        if radius <= 20.0 {
+            let falloff = -0.5 / (sigma * sigma);
+            let mut total = 1.0f32;
+            let mut i = 1.0f32;
+            while i <= radius {
+                let near = (i * i * falloff).exp();
+                let far = if i + 1.0 <= radius {
+                    ((i + 1.0) * (i + 1.0) * falloff).exp()
+                } else {
+                    0.0
+                };
+                let weight = near + far;
+                pairs[pair_count as usize] = [i + far / weight, weight];
+                total += 2.0 * weight;
+                pair_count += 1;
+                i += 2.0;
+            }
+            let inv_total = 1.0 / total;
+            center_weight = inv_total;
+            for pair in &mut pairs[..pair_count as usize] {
+                pair[1] *= inv_total;
+            }
+        }
         let constants = BlurPass {
             limits: [
                 0.5 / sw,
@@ -444,8 +472,11 @@ pub(super) unsafe fn record_batch(
             ],
             step,
             scale: [width as f32 / sw, height as f32 / sh],
-            sigma: sigma.max(0.0001),
-            radius: radius.clamp(0.0, 64.0),
+            sigma,
+            radius,
+            center_weight,
+            pair_count,
+            pairs,
         };
         (area, constants)
     };

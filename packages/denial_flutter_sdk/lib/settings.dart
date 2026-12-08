@@ -88,6 +88,7 @@ export 'src/settings/shell_settings.dart'
         ShellOverlaySettings,
         ShellOverlaySurface,
         ShellPhoneTriggerSettings,
+        ShellPluginSettings,
         ShellPowerSettings,
         ShellPresentationMode,
         ShellPresentationSettings,

@@ -73,6 +73,8 @@ pub(super) enum Program {
     /// Slices, client textures and windows, specialized for the
     /// `record::FEATURE_*` its draws use.
     Compose { features: u32 },
+    /// Одноэкземплярный `Compose`: читает `draws[pass.draw]` в preamble без flat-varyings.
+    ComposeSingle { features: u32 },
     /// A material's frost, plain or as glass, specialized for `GLASS_FEATURE_*`.
     Glass { features: u32 },
     /// One direction of the frost's Gaussian; renders frost images.
@@ -95,8 +97,11 @@ pub(super) enum Program {
 
 impl Program {
     /// One per shader pair, in the order of `GpuInner::modules`.
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::Compose {
+            features: record::FEATURES_ALL,
+        },
+        Self::ComposeSingle {
             features: record::FEATURES_ALL,
         },
         Self::Glass {
@@ -122,6 +127,10 @@ impl Program {
                 include_bytes!("shaders/compose.vert.spv"),
                 include_bytes!("shaders/compose.frag.spv"),
             ),
+            Self::ComposeSingle { .. } => (
+                include_bytes!("shaders/window_glass.vert.spv"),
+                include_bytes!("shaders/compose_single.frag.spv"),
+            ),
             Self::Glass { .. } => (
                 include_bytes!("shaders/glass.vert.spv"),
                 include_bytes!("shaders/glass.frag.spv"),
@@ -131,7 +140,7 @@ impl Program {
                 include_bytes!("shaders/blur.frag.spv"),
             ),
             Self::WindowGlass { .. } => (
-                include_bytes!("shaders/compose.vert.spv"),
+                include_bytes!("shaders/window_glass.vert.spv"),
                 include_bytes!("shaders/window_glass.frag.spv"),
             ),
             Self::ComposeLayered { .. } => (
@@ -139,7 +148,7 @@ impl Program {
                 include_bytes!("shaders/compose_layered.frag.spv"),
             ),
             Self::WindowGlassLayered { .. } => (
-                include_bytes!("shaders/compose_layered.vert.spv"),
+                include_bytes!("shaders/window_glass_layered.vert.spv"),
                 include_bytes!("shaders/window_glass_layered.frag.spv"),
             ),
         }
@@ -159,7 +168,7 @@ const LAYERED_COMPONENTS: u32 = (20 + LAYERS as u32 * 3 + 1) * 4;
 /// Frost images are always this format; a blit converts from the target's.
 pub(super) const FROST_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
-/// The blur pass's push constants (`Pass` in blur.frag).
+/// The blur pass's push constants (`Pass` in blur.frag): 128 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct BlurPass {
@@ -168,7 +177,12 @@ pub(super) struct BlurPass {
     pub(super) scale: [f32; 2],
     pub(super) sigma: f32,
     pub(super) radius: f32,
+    pub(super) center_weight: f32,
+    pub(super) pair_count: u32,
+    pub(super) pairs: [[f32; 2]; 10],
 }
+
+const _: () = assert!(std::mem::size_of::<BlurPass>() == 128);
 const DMA_BUF: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
 
 /// How an imported image is used.
@@ -488,7 +502,7 @@ pub(super) struct GpuInner {
     /// blur push constants.
     pub(super) layout: vk::PipelineLayout,
     /// Vertex and fragment module per program, in `Program::ALL` order.
-    modules: [(vk::ShaderModule, vk::ShaderModule); 6],
+    modules: [(vk::ShaderModule, vk::ShaderModule); 7],
     /// Nearest, linear.
     pub(super) samplers: [vk::Sampler; 2],
     command_pool: vk::CommandPool,
@@ -848,7 +862,7 @@ impl Gpu {
             draws_layout: vk::DescriptorSetLayout::null(),
             image_layout: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
-            modules: [(vk::ShaderModule::null(), vk::ShaderModule::null()); 6],
+            modules: [(vk::ShaderModule::null(), vk::ShaderModule::null()); 7],
             samplers: [vk::Sampler::null(); 2],
             command_pool: vk::CommandPool::null(),
             descriptor_pool: vk::DescriptorPool::null(),
@@ -1070,6 +1084,9 @@ impl GpuInner {
             Program::Compose { .. } => (0..=record::FEATURES_ALL)
                 .map(|features| Program::Compose { features })
                 .collect(),
+            Program::ComposeSingle { .. } => (0..=record::FEATURES_ALL)
+                .map(|features| Program::ComposeSingle { features })
+                .collect(),
             Program::ComposeLayered { .. } => (0..=record::FEATURES_ALL)
                 .map(|features| Program::ComposeLayered { features })
                 .collect(),
@@ -1133,7 +1150,9 @@ impl GpuInner {
             .iter()
             .map(|program| {
                 let (draw, glass) = match *program {
-                    Program::Compose { features } | Program::ComposeLayered { features } => {
+                    Program::Compose { features }
+                    | Program::ComposeSingle { features }
+                    | Program::ComposeLayered { features } => {
                         (features, record::GLASS_FEATURES_ALL)
                     }
                     Program::Glass { features } => (record::FEATURES_ALL, features),
@@ -2293,6 +2312,7 @@ pub(super) struct Repair<'a> {
 /// The composer's pipelines for one target format.
 struct Pipelines {
     compose: [vk::Pipeline; record::FEATURES_ALL as usize + 1],
+    compose_single: [vk::Pipeline; record::FEATURES_ALL as usize + 1],
     glass: [vk::Pipeline; record::GLASS_FEATURES_ALL as usize + 1],
     compose_layered: [vk::Pipeline; record::FEATURES_ALL as usize + 1],
 }
@@ -3289,6 +3309,15 @@ impl Frame {
                     format,
                 )?;
             }
+            let mut compose_single = [vk::Pipeline::null(); record::FEATURES_ALL as usize + 1];
+            for (features, slot) in compose_single.iter_mut().enumerate() {
+                *slot = gpu.pipeline(
+                    Program::ComposeSingle {
+                        features: features as u32,
+                    },
+                    format,
+                )?;
+            }
             let mut glass = [vk::Pipeline::null(); record::GLASS_FEATURES_ALL as usize + 1];
             for (features, slot) in glass.iter_mut().enumerate() {
                 *slot = gpu.pipeline(
@@ -3326,6 +3355,7 @@ impl Frame {
             }
             Ok(Pipelines {
                 compose,
+                compose_single,
                 glass,
                 compose_layered,
             })
@@ -3750,7 +3780,9 @@ impl Frame {
                     pipeline.set(wanted);
                 }
             };
-            // The glass program's record index (glass.frag's `GlassPass`).
+            // The glass program's record index (glass.frag's `GlassPass`),
+            // single-instance compose's draw index (`SingleDrawPass`), and
+            // window glass's material + draw indices (`WindowGlassPass`).
             let push_glass = |layout: vk::PipelineLayout, record: u32| {
                 d.cmd_push_constants(
                     command,
@@ -3758,6 +3790,18 @@ impl Frame {
                     vk::ShaderStageFlags::FRAGMENT,
                     0,
                     &record.to_ne_bytes(),
+                );
+            };
+            let push_window_glass = |layout: vk::PipelineLayout, record: u32, draw: u32| {
+                let mut bytes = [0u8; 8];
+                bytes[..4].copy_from_slice(&record.to_ne_bytes());
+                bytes[4..].copy_from_slice(&draw.to_ne_bytes());
+                d.cmd_push_constants(
+                    command,
+                    layout,
+                    vk::ShaderStageFlags::FRAGMENT,
+                    0,
+                    &bytes,
                 );
             };
             // Records `steps` into `into`'s `area` from draw `from` up, with
@@ -3774,6 +3818,7 @@ impl Frame {
              -> Result<()> {
                 let Pipelines {
                     compose,
+                    compose_single,
                     glass,
                     compose_layered,
                 } = pipelines;
@@ -3808,14 +3853,26 @@ impl Frame {
                                 push_layers(layers, batch.nearest);
                                 bound = Some(key);
                             } else {
-                                use_pipeline(match batch.image.ycbcr {
-                                    Some(_) => gpu.pipeline_for(
-                                        Program::Compose { features },
-                                        into.format,
-                                        &batch.image,
-                                    )?,
-                                    None => compose[features as usize],
-                                });
+                                if count == 1 {
+                                    use_pipeline(match batch.image.ycbcr {
+                                        Some(_) => gpu.pipeline_for(
+                                            Program::ComposeSingle { features },
+                                            into.format,
+                                            &batch.image,
+                                        )?,
+                                        None => compose_single[features as usize],
+                                    });
+                                    push_glass(gpu.layout_for(&batch.image), first);
+                                } else {
+                                    use_pipeline(match batch.image.ycbcr {
+                                        Some(_) => gpu.pipeline_for(
+                                            Program::Compose { features },
+                                            into.format,
+                                            &batch.image,
+                                        )?,
+                                        None => compose[features as usize],
+                                    });
+                                }
                                 if bound != Some(key) {
                                     push_images(
                                         &batch.image,
@@ -3874,6 +3931,8 @@ impl Frame {
                                         }
                                         Step::Material(later_mat) => {
                                             if later_mat.fresh
+                                                && later_mat.frozen.is_none()
+                                                && !prepared[j]
                                                 && let Some(later_frost) = &later_mat.frost
                                             {
                                                 if j > step_idx {
@@ -3999,7 +4058,11 @@ impl Frame {
                                     Some(&window.look),
                                     Some(&frost.tile),
                                 );
-                                push_glass(gpu.layout_for(&window.image), material.record);
+                                push_window_glass(
+                                    gpu.layout_for(&window.image),
+                                    material.record,
+                                    window.draw,
+                                );
                                 d.cmd_draw(command, 4, 1, 0, window.draw);
                                 stamp(Some(gpu_timing::WINDOW_GLASS));
                             } else {
