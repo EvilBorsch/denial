@@ -375,12 +375,34 @@ class T3CodeClient {
         '--ozone-platform=wayland',
         if (workspaceRoot != null && workspaceRoot.isNotEmpty) workspaceRoot,
       ];
-      await Process.start(
-        paths.launchPath!,
-        args,
-        environment: _guiEnvironment(),
-        mode: ProcessStartMode.detached,
-      );
+      // Spawn inside user app.slice so Electron's zygote/GPU/renderer
+      // children never inherit deniald's protected session-*.scope
+      // (MemorySwapMax=0, CPUWeight=1000, OOM=omit).
+      final hasSystemdRun = File('/usr/bin/systemd-run').existsSync();
+      if (hasSystemdRun) {
+        await Process.start(
+          '/usr/bin/systemd-run',
+          <String>[
+            '--user',
+            '--scope',
+            '--slice=app.slice',
+            '--property=OOMPolicy=continue',
+            '--property=CollectMode=inactive-or-failed',
+            '--',
+            paths.launchPath!,
+            ...args,
+          ],
+          environment: _guiEnvironment(),
+          mode: ProcessStartMode.detached,
+        );
+      } else {
+        await Process.start(
+          paths.launchPath!,
+          args,
+          environment: _guiEnvironment(),
+          mode: ProcessStartMode.detached,
+        );
+      }
     } catch (_) {}
   }
 
