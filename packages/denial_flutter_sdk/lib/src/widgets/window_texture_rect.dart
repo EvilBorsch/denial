@@ -123,8 +123,11 @@ class WindowTextureRect extends StatelessWidget {
         }
         // The plane rounds its own corners. Clip only a window whose aspect
         // differs from the parent's and therefore overflows it.
-        if (size.width <= parent.width + 0.5 &&
-            size.height <= parent.height + 0.5) {
+        final overflowTolerance = borderRadius == BorderRadius.zero
+            ? 1e-3
+            : 0.5;
+        if (size.width <= parent.width + overflowTolerance &&
+            size.height <= parent.height + overflowTolerance) {
           return covered;
         }
         return borderRadius == BorderRadius.zero

@@ -89,8 +89,10 @@ bool canDrawWindowLayersDirectly({
       right: content.right,
       bottom: content.bottom,
     ),
-    edgeInset:
-        (radius - frameWidth).clamp(0.0, content.shortestSide / 2) + 2 / scale,
+    edgeInset: radius <= 0 && frameWidth <= 0
+        ? 0.0
+        : (radius - frameWidth).clamp(0.0, content.shortestSide / 2) +
+              2 / scale,
     hasBackdrop: hasBackdrop,
     opaque: (layer) => layer.opaque && layer.opacity == 1,
     bounds: (layer) {

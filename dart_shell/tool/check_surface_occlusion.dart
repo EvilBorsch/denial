@@ -58,11 +58,14 @@ void main() {
         bounds: (layer) => layer.rect,
       );
   final interior = layer(2, rect: (left: 12, top: 12, right: 52, bottom: 52));
+  final translucentInterior = layer(2, opaque: false, rect: interior.rect);
   if (!direct([layer(1), interior]) ||
-      direct([layer(1, opaque: false), interior]) ||
-      direct([layer(1), interior], backdrop: true) ||
+      !direct([layer(1, opaque: false), interior]) ||
+      !direct([layer(1), interior], backdrop: true) ||
+      direct([layer(1, opaque: false), translucentInterior]) ||
+      direct([layer(1), translucentInterior], backdrop: true) ||
       direct([layer(1), layer(2)]) ||
-      !direct([layer(1), layer(2, opaque: false, rect: interior.rect)])) {
+      !direct([layer(1), translucentInterior])) {
     throw StateError('Interior direct composition eligibility is incorrect');
   }
 
