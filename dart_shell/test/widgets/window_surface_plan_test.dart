@@ -133,15 +133,39 @@ void main() {
     }
 
     final interior = layer(2, x: 12, y: 12, width: 40, height: 40);
+    final translucentInterior = layer(
+      2,
+      x: 12,
+      y: 12,
+      width: 40,
+      height: 40,
+      opacity: 0.5,
+    );
     expect(direct([layer(1), interior]), isTrue);
-    expect(direct([layer(1, opaque: false), interior]), isFalse);
-    expect(direct([layer(1), interior], backdrop: true), isFalse);
+    expect(direct([layer(1, opaque: false), interior]), isTrue);
+    expect(direct([layer(1), interior], backdrop: true), isTrue);
+    expect(direct([layer(1, opaque: false), interior], backdrop: true), isTrue);
+    expect(direct([layer(1, opaque: false), translucentInterior]), isFalse);
+    expect(direct([layer(1), translucentInterior], backdrop: true), isFalse);
     expect(direct([layer(1), layer(2, width: 40)]), isFalse);
+    expect(direct([layer(1), translucentInterior]), isTrue);
+    // Frameless square window has no corner/frame AA fringe, so an edge-flush
+    // opaque video subsurface stays on the direct Stagecraft path even with
+    // a thresholded backdrop over a translucent base.
+    final squareApp = window([
+      layer(1, opaque: false),
+      layer(2, x: 0, y: 0, width: 100, height: 40),
+    ]);
     expect(
-      direct([
-        layer(1),
-        layer(2, x: 12, y: 12, width: 40, height: 40, opacity: 0.5),
-      ]),
+      canDrawWindowLayersDirectly(
+        window: squareApp,
+        layers: squareApp.paintedMainSurfaceLayers,
+        content: const Rect.fromLTWH(0, 0, 100, 80),
+        radius: 0,
+        frameWidth: 0,
+        presentationScale: 2,
+        hasBackdrop: true,
+      ),
       isTrue,
     );
   });
