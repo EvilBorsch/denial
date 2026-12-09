@@ -232,7 +232,9 @@ class ShadeStatusBar extends ConsumerWidget {
                             right: 120,
                             height: _StatusGeometry.collapsedHeight + 4,
                             child: const Center(
-                              child: T3DynamicIslandPill(compact: true),
+                              child: RepaintBoundary(
+                                child: T3DynamicIslandPill(compact: true),
+                              ),
                             ),
                           ),
                         ],
