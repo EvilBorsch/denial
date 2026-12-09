@@ -156,12 +156,14 @@ class QuickSettingsShade extends ConsumerWidget {
                           child: _ColorOsReferenceViewport(
                             child: ColorOsShadeContentTranslation(
                               progress: contents,
-                              child: _ShadeChrome(
+                              child: BackdropGroup(
+                                child: _ShadeChrome(
                                 progress: contents,
                                 closed: closed,
                                 active: active,
                                 page: page,
                                 onPageChanged: onPageChanged,
+                              ),
                               ),
                             ),
                           ),
