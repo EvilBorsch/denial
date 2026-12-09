@@ -463,6 +463,25 @@ pub(in crate::flutter_runtime) struct ExternalTextureSlot {
 }
 
 impl ExternalTextureSlot {
+    /// True when any live or buffered frame in this slot cannot be reproduced
+    /// by the native window merge pass (non-crop presentation such as a mobile
+    /// inset strip, or pixels requiring color conversion).
+    pub(in crate::flutter_runtime) fn needs_engine_presentation(
+        &self,
+        scene: denial_color::color_space::SceneEncoding,
+        reproduces: impl Fn(&denial_flutter_engine::ExternalTexturePresentation) -> bool,
+    ) -> bool {
+        let check = |src: &Option<ExternalTextureSource>,
+                     pres: &denial_flutter_engine::ExternalTexturePresentation| {
+            src.as_ref().is_some_and(|source| {
+                !reproduces(pres) || source.color().is_some_and(|color| color.needs_pass(scene))
+            })
+        };
+        check(&self.current, &self.presentation)
+            || check(&self.queued, &self.queued_presentation)
+            || check(&self.lookahead, &self.lookahead_presentation)
+    }
+
     pub(in crate::flutter_runtime) fn reset_cursor_queue(&mut self) {
         *self = Self {
             desired_presentation: self.desired_presentation,

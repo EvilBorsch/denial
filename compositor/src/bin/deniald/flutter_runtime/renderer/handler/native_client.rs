@@ -245,6 +245,23 @@ impl FlutterGlHandler {
         changed: &mut Vec<i64>,
     ) {
         let scene = crate::output_color::scene_encoding();
+        // Check already-stored surface slots before locking `native_clients`
+        // (preserving lock order). A surface that did not commit in this tick,
+        // or whose previous non-crop buffer (e.g. a mobile inset strip) is
+        // still current/queued, cannot be staged as a native window until all
+        // live/buffered presentations are crops.
+        let stored_incompatible: HashSet<i64> = {
+            let sources = lock(&self.external_texture_sources);
+            windows
+                .iter()
+                .flat_map(|w| w.surfaces.iter().map(|s| s.texture_id as i64))
+                .filter(|tid| {
+                    sources.get(tid).is_some_and(|slot| {
+                        slot.needs_engine_presentation(scene, reproduces_presentation)
+                    })
+                })
+                .collect()
+        };
         let mut state = lock(&self.native_clients);
         for window in windows {
             window.client_texture = None;
@@ -271,19 +288,23 @@ impl FlutterGlHandler {
                 continue;
             }
             // The pass maps crops only and copies pixels as they are: other
-            // canvases and converted pixels need the engine.
+            // canvases and converted pixels need the engine. Check both the
+            // incoming frame batch and already-stored current/queued slots so
+            // a stale mobile inset strip never stages an unpresentable plan.
             if plan.layers.iter().any(|layer| {
-                frames
-                    .iter()
-                    .find(|frame| frame.texture_id == layer.texture_id)
-                    .is_some_and(|frame| {
-                        frame
-                            .presentation
-                            .as_ref()
-                            .is_some_and(|presentation| !reproduces_presentation(presentation))
-                            || frame.color().is_some_and(|color| color.needs_pass(scene))
-                    })
+                stored_incompatible.contains(&layer.texture_id)
+                    || frames
+                        .iter()
+                        .find(|frame| frame.texture_id == layer.texture_id)
+                        .is_some_and(|frame| {
+                            frame
+                                .presentation
+                                .as_ref()
+                                .is_some_and(|presentation| !reproduces_presentation(presentation))
+                                || frame.color().is_some_and(|color| color.needs_pass(scene))
+                        })
             }) {
+                state.images.remove(&plan.texture_id);
                 continue;
             }
             let previous = state.registry.get(plan.texture_id).map(|p| p.revision);
@@ -685,10 +706,15 @@ impl FlutterGlHandler {
             return self.composer_sampled(input, source, None, grade, bounds);
         }
         // Layers that are not drawn are left out of both.
-        let presented = snapshot
-            .shown()
-            .presented(&snapshot.presentations)
-            .ok_or("native window presentation")?;
+        let Some(presented) = snapshot.shown().presented(&snapshot.presentations) else {
+            // A transient race where an input slot still holds a non-crop
+            // presentation (e.g. mobile inset strip): request a scene re-sync
+            // so `update_native_window_plans` drops `client_texture` cleanly
+            // instead of repeating `scene not staged` fallbacks.
+            self.native_fallback_pending.store(true, Ordering::Release);
+            self.notify_frame_ready();
+            return Err("native window presentation");
+        };
         let NativeSnapshot {
             inputs,
             covered,
@@ -1068,5 +1094,46 @@ mod tests {
         let mut revised = a;
         revised.revision += 1;
         assert!(!key.same(&PixelIdentity::new(&ExternalTextureSource::Shm(revised))));
+    }
+
+    #[test]
+    fn slot_with_stored_or_queued_non_crop_presentation_needs_engine() {
+        let scene = denial_color::color_space::SceneEncoding::SDR;
+        let mut slot = ExternalTextureSlot::default();
+        let crop = denial_flutter_engine::ExternalTexturePresentation::default();
+        let mut inset = crop;
+        inset.width = 3392.0;
+        inset.height = 2400.0;
+        inset.source = [0.0, 0.0, 3392.0, 2304.0];
+        inset.destination = [0.0, 96.0, 3392.0, 2304.0];
+        inset.background = [0.0, 0.0, 3392.0, 96.0];
+        assert!(!reproduces_presentation(&inset));
+
+        let src1 = ExternalTextureSource::Shm(
+            ShmTextureFrame::new_owned(1, 1, 1, vec![255, 255, 255, 255]).unwrap(),
+        );
+        let src2 = ExternalTextureSource::Shm(
+            ShmTextureFrame::new_owned(1, 1, 2, vec![255, 255, 255, 255]).unwrap(),
+        );
+        let now = Instant::now();
+
+        // First buffer arrives with mobile inset strip -> incompatible.
+        slot.queue(src1, false, Some(inset), None, None, now);
+        assert!(slot.needs_engine_presentation(scene, reproduces_presentation));
+
+        // New crop buffer is queued while inset is still current -> still incompatible.
+        slot.queue(
+            src2,
+            false,
+            Some(crop),
+            None,
+            None,
+            now + Duration::from_millis(16),
+        );
+        assert!(slot.needs_engine_presentation(scene, reproduces_presentation));
+
+        // Once the crop buffer promotes into current -> compatible again.
+        assert!(slot.advance(Duration::from_millis(8)));
+        assert!(!slot.needs_engine_presentation(scene, reproduces_presentation));
     }
 }
