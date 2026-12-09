@@ -891,8 +891,23 @@ impl FlutterGlHandler {
             presentations,
             ..
         } = snapshot;
+        let Some(presented) = presented else {
+            // A non-crop presentation (such as a mobile inset strip) is a
+            // transient shell state, not a permanent GPU/import failure.
+            // Republish the original surface tree while it lasts without
+            // permanently blacklisting the window in `state.disabled`.
+            let mut state = lock(&self.native_clients);
+            state.images.remove(&texture_id);
+            debug!(
+                texture_id,
+                "deferring native client composition while input presentation is not a crop"
+            );
+            self.native_fallback_pending.store(true, Ordering::Release);
+            drop(state);
+            self.notify_frame_ready();
+            return None;
+        };
         let result = (|| -> Result<PreparedExternalTexture, String> {
-            let presented = presented.ok_or("native client input presentation is not a crop")?;
             let (pool, disabled) = {
                 let state = lock(&self.native_clients);
                 (

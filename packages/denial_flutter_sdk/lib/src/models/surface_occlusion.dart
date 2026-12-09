@@ -45,8 +45,14 @@ List<T> unoccludedSurfaceLayers<T>(
   return visible.reversed.toList(growable: false);
 }
 
-/// Proves that a fully opaque base plus interior overlays can be drawn without
-/// a composed-input texture. The inset excludes every rounded/AA edge.
+/// Proves that a base layer covering [content] plus interior overlays can be
+/// drawn directly without a composed-input texture.
+///
+/// When there is no backdrop and the base is opaque, overlays may be opaque or
+/// translucent because source-over blending depends only on the base. When a
+/// backdrop is active or the base may be translucent, every overlay must be
+/// opaque so it completely occludes the base and backdrop beneath it. The inset
+/// excludes every rounded/AA edge.
 bool canDrawInteriorSurfaceLayers<T>(
   List<T> layers, {
   required SurfaceBounds content,
@@ -55,7 +61,8 @@ bool canDrawInteriorSurfaceLayers<T>(
   required bool Function(T) opaque,
   required SurfaceBounds Function(T) bounds,
 }) {
-  if (hasBackdrop || layers.length < 2 || !opaque(layers.first)) return false;
+  if (layers.length < 2) return false;
+  final requireOpaqueOverlays = hasBackdrop || !opaque(layers.first);
   final base = bounds(layers.first);
   if (base.left > content.left ||
       base.top > content.top ||
@@ -71,6 +78,9 @@ bool canDrawInteriorSurfaceLayers<T>(
   );
   if (safe.right <= safe.left || safe.bottom <= safe.top) return false;
   for (final layer in layers.skip(1)) {
+    if (requireOpaqueOverlays && !opaque(layer)) {
+      return false;
+    }
     final rect = bounds(layer);
     if (rect.right <= rect.left ||
         rect.bottom <= rect.top ||

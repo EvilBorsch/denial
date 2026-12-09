@@ -1238,7 +1238,7 @@ class _DesktopWindowContent extends ConsumerWidget {
         : null;
     return _DesktopSurfaceTexture(
       window: window,
-      allowDirectLayers: allowDirectLayers,
+      allowDirectLayers: allowDirectLayers && windowOpacity >= 1,
       smooth: smooth,
       presentationScale:
           presentationScale ?? MediaQuery.devicePixelRatioOf(context),
@@ -1360,6 +1360,9 @@ class _DesktopSurfaceTextureState extends State<_DesktopSurfaceTexture> {
                 radius: widget.radius,
                 frameWidth: widget.frameWidth,
                 frameColor: widget.frameColor,
+                backdrop: widget.backdrop,
+                translucentRegion: widget.translucentRegion,
+                materialReach: widget.materialReach,
                 filterQuality: filterQuality,
                 presentationScale: widget.presentationScale,
                 pixelGridOrigin: widget.pixelGridOrigin,
