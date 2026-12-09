@@ -807,25 +807,99 @@ impl Gpu {
                 supported11.uniform_and_storage_buffer16_bit_access == vk::TRUE,
             )
             .sampler_ycbcr_conversion(ycbcr_conversion);
+        let global_priority_ext = [
+            ash::khr::global_priority::NAME,
+            ash::ext::global_priority::NAME,
+        ]
+        .into_iter()
+        .find(|candidate| {
+            extensions.iter().any(|ext| {
+                ext.extension_name_as_c_str()
+                    .is_ok_and(|own| own == *candidate)
+            })
+        });
         let priorities = [1.0];
-        let queues = [vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(family)
-            .queue_priorities(&priorities)];
-        let names: Vec<_> = device_extensions.iter().map(|name| name.as_ptr()).collect();
-        let mut create = vk::DeviceCreateInfo::default()
-            .queue_create_infos(&queues)
-            .enabled_extension_names(&names)
-            .push_next(&mut features13)
-            .push_next(&mut features11)
-            .push_next(&mut features);
-        if ledger.is_some() {
-            create = create
-                .push_next(&mut reports_feature)
-                .push_next(&mut reports_create);
-        }
-        // SAFETY: extensions and features were checked above.
-        let device = unsafe { instance.create_device(physical, &create, None) }
-            .map_err(|e| vk_error("create device", e))?;
+        let create_with_priority = |priority: Option<vk::QueueGlobalPriorityKHR>,
+                                    exts: &[&'static CStr],
+                                    f13: &mut vk::PhysicalDeviceVulkan13Features<'_>,
+                                    f11: &mut vk::PhysicalDeviceVulkan11Features<'_>,
+                                    f2: &mut vk::PhysicalDeviceFeatures2<'_>,
+                                    rf: &mut vk::PhysicalDeviceDeviceMemoryReportFeaturesEXT<'_>,
+                                    rc: &mut vk::DeviceDeviceMemoryReportCreateInfoEXT<'_>|
+         -> std::result::Result<ash::Device, vk::Result> {
+            let mut priority_info = vk::DeviceQueueGlobalPriorityCreateInfoKHR::default()
+                .global_priority(priority.unwrap_or(vk::QueueGlobalPriorityKHR::MEDIUM));
+            let mut queue_info = vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(family)
+                .queue_priorities(&priorities);
+            if priority.is_some() {
+                queue_info = queue_info.push_next(&mut priority_info);
+            }
+            let queues = [queue_info];
+            let names: Vec<_> = exts.iter().map(|name| name.as_ptr()).collect();
+            let mut create = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&queues)
+                .enabled_extension_names(&names)
+                .push_next(f13)
+                .push_next(f11)
+                .push_next(f2);
+            if ledger.is_some() {
+                create = create.push_next(rf).push_next(rc);
+            }
+            // SAFETY: extensions and features were checked above.
+            unsafe { instance.create_device(physical, &create, None) }
+        };
+        let device = if let Some(ext) = global_priority_ext {
+            let mut exts_with_prio = device_extensions.clone();
+            exts_with_prio.push(ext);
+            match create_with_priority(
+                Some(vk::QueueGlobalPriorityKHR::HIGH),
+                &exts_with_prio,
+                &mut features13,
+                &mut features11,
+                &mut features,
+                &mut reports_feature,
+                &mut reports_create,
+            ) {
+                Ok(dev) => {
+                    device_extensions = exts_with_prio;
+                    tracing::info!(
+                        extension = ?ext,
+                        priority = "HIGH",
+                        "Stagecraft Vulkan queue created with high global GPU priority"
+                    );
+                    dev
+                }
+                Err(err) => {
+                    tracing::info!(
+                        extension = ?ext,
+                        ?err,
+                        "high global GPU priority unavailable; falling back to default queue priority"
+                    );
+                    create_with_priority(
+                        None,
+                        &device_extensions,
+                        &mut features13,
+                        &mut features11,
+                        &mut features,
+                        &mut reports_feature,
+                        &mut reports_create,
+                    )
+                    .map_err(|e| vk_error("create device", e))?
+                }
+            }
+        } else {
+            create_with_priority(
+                None,
+                &device_extensions,
+                &mut features13,
+                &mut features11,
+                &mut features,
+                &mut reports_feature,
+                &mut reports_create,
+            )
+            .map_err(|e| vk_error("create device", e))?
+        };
         // SAFETY: queries with a validated family.
         let (memory, queue, limits) = unsafe {
             (
