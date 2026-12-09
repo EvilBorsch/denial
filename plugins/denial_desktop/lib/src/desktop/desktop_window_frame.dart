@@ -1338,7 +1338,6 @@ class _DesktopSurfaceTextureState extends State<_DesktopSurfaceTexture> {
           widget.frameWidth.clamp(0.0, size.shortestSide / 2),
         );
         if (widget.allowDirectLayers &&
-            !_smooth &&
             canDrawWindowLayersDirectly(
               window: widget.window,
               layers: layers,

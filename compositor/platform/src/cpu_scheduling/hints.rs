@@ -462,7 +462,18 @@ fn frame_thread_name(name: &str, extra: &[String]) -> bool {
 }
 
 fn compositor_driver_thread(name: &str) -> bool {
-    name.contains(":gdrv") || matches!(name, "IplrVkFenceWait" | "denial-gpu-tran")
+    name.contains(":gdrv")
+        || name.contains(":ir3q")
+        || name.starts_with("io.worker.")
+        || matches!(
+            name,
+            "IplrVkFenceWait"
+                | "IplrVkResMgr"
+                | "denial-gpu-tran"
+                | "stagecraft-pool"
+                | "io.flutter.io"
+                | "DartWorker"
+        )
 }
 
 /// Flutter engine threads are named "io.flutter[.N].ui" and
@@ -489,7 +500,9 @@ struct Worker {
     /// Each demoted application and the processes its demotion moved.
     demoted: HashMap<Process, Vec<Process>>,
     frame_threads: HashMap<Process, (Instant, Vec<libc::pid_t>)>,
+    compositor_threads: Option<(Instant, Vec<libc::pid_t>)>,
     boosting: bool,
+    compositor_boosted: bool,
     gpu: Option<GpuFloor>,
     /// When the current shell animation started, while one runs.
     animation: Option<Instant>,
@@ -510,7 +523,9 @@ impl Worker {
             pending: Vec::new(),
             demoted: HashMap::new(),
             frame_threads: HashMap::new(),
+            compositor_threads: None,
             boosting: false,
+            compositor_boosted: false,
             gpu: None,
             animation: None,
             animation_hold: None,
@@ -752,27 +767,40 @@ impl Worker {
         }
     }
 
-    /// Holds the GPU floor during input and its hold, and during a shell
-    /// animation, bounded by [`ANIMATION_LIMIT`], plus [`ANIMATION_HOLD`].
+    /// Holds the GPU floor and compositor helper CPU floor during input and
+    /// its hold, and during a shell animation bounded by [`ANIMATION_LIMIT`]
+    /// plus [`ANIMATION_HOLD`]. When idle, drops both back to resting (GPU
+    /// min OPP, compositor helper uclamp 0) for full power efficiency.
     fn update_gpu(&mut self) {
-        let Some(gpu) = &mut self.gpu else {
-            return;
-        };
         let now = Instant::now();
         self.animation_hold = self.animation_hold.filter(|until| *until > now);
         let animating = self
             .animation
             .is_some_and(|start| now < start + ANIMATION_LIMIT)
             || self.animation_hold.is_some();
-        if (self.boosting && !PACED.load(Ordering::Relaxed)) || animating {
-            gpu.raise();
-        } else {
-            gpu.lower();
+        if let Some(gpu) = &mut self.gpu {
+            if (self.boosting && !PACED.load(Ordering::Relaxed)) || animating {
+                gpu.raise();
+            } else {
+                gpu.lower();
+            }
+        }
+        if self.config.cpu {
+            let want_compositor = self.boosting || animating;
+            if want_compositor != self.compositor_boosted {
+                self.compositor_boosted = want_compositor;
+                let floor = if want_compositor {
+                    let topology = self.topology();
+                    self.boost_for(&topology)
+                } else {
+                    0
+                };
+                self.apply_compositor_floor(floor);
+            }
         }
     }
 
     fn apply_floors(&mut self, floor: u32) {
-        self.apply_compositor_floor(floor);
         if let Some(process) = self.focused {
             self.apply_frame_floor(process, floor);
             FOCUSED_FLOOR.store(if self.boosting { floor } else { 0 }, Ordering::Relaxed);
@@ -817,25 +845,46 @@ impl Worker {
     }
 
     fn apply_compositor_floor(&mut self, floor: u32) {
+        let now = Instant::now();
         let registered = super::PRIORITY_THREAD_IDS
             .iter()
             .map(|slot| slot.load(Ordering::Acquire))
             .filter(|tid| *tid > 0);
-        // Unregistered driver/GPU threads that sit on the frame submission and
-        // fence-wait path (Mesa submit queue, Impeller Vulkan fence waiter,
-        // KMS GPU transfer worker).
-        let drivers = threads(self.own_pid)
-            .into_iter()
-            .filter(|(_, name)| compositor_driver_thread(name))
-            .map(|(tid, _)| tid);
+        // Cache unregistered helper threads for FRAME_THREAD_REFRESH so rapid
+        // animation/interaction edges do not rescan /proc/self/task every time.
+        let drivers = match &self.compositor_threads {
+            Some((scanned, tids)) if now.duration_since(*scanned) < FRAME_THREAD_REFRESH => {
+                tids.clone()
+            }
+            _ => {
+                let tids: Vec<libc::pid_t> = threads(self.own_pid)
+                    .into_iter()
+                    .filter(|(_, name)| compositor_driver_thread(name))
+                    .map(|(tid, _)| tid)
+                    .collect();
+                self.compositor_threads = Some((now, tids.clone()));
+                tids
+            }
+        };
+        let mut exited = false;
         for tid in registered.chain(drivers).collect::<Vec<_>>() {
             // A realtime compositor thread already fits only the CPUs that
             // its realtime clamp default allows. An explicit floor would
             // replace that default, so leave it to the platform policy.
-            if policy(tid) == Some(libc::SCHED_OTHER) {
-                let result = set_clamp(tid, Some(floor), None, true);
-                self.report(result, tid, "compositor frame thread");
+            match policy(tid) {
+                Some(libc::SCHED_OTHER) => {
+                    let result = set_clamp(tid, Some(floor), None, true);
+                    exited |= result
+                        .as_ref()
+                        .is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH));
+                    self.report(result, tid, "compositor frame thread");
+                }
+                Some(_) => {}
+                None => exited = true,
             }
+        }
+        if exited {
+            self.compositor_threads = None;
         }
     }
 
@@ -1249,10 +1298,20 @@ mod tests {
 
     #[test]
     fn recognizes_compositor_driver_threads() {
-        for name in ["deniald:gdrv0", "IplrVkFenceWait", "denial-gpu-tran"] {
+        for name in [
+            "deniald:gdrv0",
+            "deniald:ir3q0",
+            "IplrVkFenceWait",
+            "IplrVkResMgr",
+            "denial-gpu-tran",
+            "stagecraft-pool",
+            "io.flutter.io",
+            "io.worker.1",
+            "DartWorker",
+        ] {
             assert!(compositor_driver_thread(name), "{name}");
         }
-        for name in ["deniald:disk$0", "stagecraft-pool", "de:fd_bo_free0", "DartWorker"] {
+        for name in ["deniald:disk$0", "de:fd_bo_free0", "denial:traceq0"] {
             assert!(!compositor_driver_thread(name), "{name}");
         }
     }
