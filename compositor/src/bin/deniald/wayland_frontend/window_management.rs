@@ -4,40 +4,28 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Rectangle, Size};
-#[cfg(feature = "flutter")]
 use smithay::utils::{Point, SERIAL_COUNTER};
-#[cfg(feature = "flutter")]
 use smithay::wayland::seat::WaylandFocus;
 use tracing::{debug, warn};
 
-#[cfg(feature = "flutter")]
 use super::super::PendingWindowEvent;
 use super::super::RuntimeState;
-#[cfg(feature = "flutter")]
 use super::super::window_grab::LayoutPreviewSet;
 use super::super::window_grab::constrain_dimension;
-#[cfg(feature = "flutter")]
 use super::super::window_layout::{LayoutDirection, LayoutSpace, WindowLayoutKind};
-#[cfg(feature = "flutter")]
 use super::super::window_placement_store::RestoredWindowPlacement;
-#[cfg(feature = "flutter")]
 use super::super::wire::{
     WindowAction, WindowCommand, WindowGeometry, WindowPlacementChange, WindowPlacementPhase,
 };
-#[cfg(feature = "flutter")]
 use super::LayoutDropTarget;
 use super::WindowGeometryAuthority;
-#[cfg(feature = "flutter")]
 use super::clamp_window_geometry;
-#[cfg(feature = "flutter")]
 use super::focus::clear_keyboard_focus;
 use super::focus::request_keyboard_focus;
 use super::managed_window::{ClientStateRequestKind, ClientWindowState, ManagedWindow};
-#[cfg(feature = "flutter")]
 use super::window_presentation::{
     ShellFixedMaximizeTransition, ShellFullscreenExit, ShellWindowPresentation,
 };
-#[cfg(feature = "flutter")]
 use super::{WaylandFrontend, WindowId};
 
 pub(super) fn bound_geometry_size(
@@ -50,7 +38,6 @@ pub(super) fn bound_geometry_size(
     geometry
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn configured_window_size(
     requested: Size<i32, Logical>,
     minimum: Size<i32, Logical>,
@@ -269,7 +256,6 @@ impl super::WaylandFrontend {
 /// Denial's Flutter fullscreen is deliberately independent from XDG/EWMH
 /// state. Keeping those states coupled makes a game's focus-loss request undo
 /// SUPER+F and causes normal shell resize commands to be rejected.
-#[cfg(feature = "flutter")]
 pub(super) fn clear_client_geometry_constraints(window: &Window) -> bool {
     ManagedWindow::new(window).is_some_and(|window| window.clear_geometry_constraints())
 }
@@ -279,7 +265,6 @@ pub(super) fn clear_client_geometry_constraints(window: &Window) -> bool {
 /// Policy callers never branch on XDG versus Xwayland. The only backend
 /// distinction is the terminal protocol handshake: XDG needs a configure
 /// serial, while `set_window_geometry_target` emits the X11 configure.
-#[cfg(feature = "flutter")]
 pub(super) fn configure_shell_owned_geometry(
     state: &mut RuntimeState,
     window: &Window,
@@ -295,7 +280,6 @@ pub(super) fn configure_shell_owned_geometry(
         .set_window_geometry_target_with_authority(window, target, authority);
 }
 
-#[cfg(feature = "flutter")]
 fn shell_maximized_geometry(
     frontend: &WaylandFrontend,
     window: &Window,
@@ -309,7 +293,6 @@ fn shell_maximized_geometry(
     ))
 }
 
-#[cfg(feature = "flutter")]
 fn preserves_client_fullscreen_geometry(
     client_fullscreen: bool,
     current_target: Rectangle<i32, Logical>,
@@ -318,7 +301,6 @@ fn preserves_client_fullscreen_geometry(
     client_fullscreen && current_target == requested_target
 }
 
-#[cfg(feature = "flutter")]
 fn authoritative_geometry_rejects_configure(
     geometry_owned: bool,
     current_target: Rectangle<i32, Logical>,
@@ -327,7 +309,6 @@ fn authoritative_geometry_rejects_configure(
     geometry_owned && current_target != requested_target
 }
 
-#[cfg(feature = "flutter")]
 fn transfer_restore_geometry(
     mut restore: Rectangle<i32, Logical>,
     source_output: Rectangle<i32, Logical>,
@@ -356,7 +337,6 @@ pub(super) fn activate_window(
     window: &Window,
     serial: smithay::utils::Serial,
 ) -> bool {
-    #[cfg(feature = "flutter")]
     {
         let Some((window_id, minimized)) = state.wayland.as_ref().and_then(|frontend| {
             let root = frontend.window_root_surface(window)?;
@@ -382,18 +362,15 @@ pub(super) fn activate_window(
         (keyboard, keyboard_focus)
     };
 
-    #[cfg(feature = "flutter")]
     let window_id = state.wayland.as_ref().and_then(|frontend| {
         frontend
             .window_root_surface(window)
             .and_then(|surface| frontend.surface_id(&surface))
     });
 
-    #[cfg(feature = "flutter")]
     let resumed;
     {
         let frontend = state.frontend_mut();
-        #[cfg(feature = "flutter")]
         {
             resumed = frontend
                 .window_root_surface(window)
@@ -409,7 +386,6 @@ pub(super) fn activate_window(
         let resumed = false;
         // Back from minimized, a window in Split View brings its partner
         // back too: the pair is what the user left.
-        #[cfg(feature = "flutter")]
         if resumed {
             restore_split_view_partner(frontend, window);
         }
@@ -424,7 +400,6 @@ pub(super) fn activate_window(
     }
 
     request_keyboard_focus(state, &keyboard, Some(keyboard_focus), serial);
-    #[cfg(feature = "flutter")]
     if let Some(window_id) = window_id {
         state.frontend_mut().record_workspace_focus(window_id);
         state
@@ -491,7 +466,6 @@ fn minimize_split_view_partner(state: &mut RuntimeState, window: &Window) {
 /// Window destruction removes the current keyboard target independently from
 /// Flutter's visible stack. Re-enter the ordinary activation path so the
 /// replacement receives protocol keyboard focus as well as shell activation.
-#[cfg(feature = "flutter")]
 pub(super) fn activate_topmost_window(state: &mut RuntimeState) -> bool {
     let next = {
         let frontend = state.frontend();
@@ -520,7 +494,6 @@ pub(super) fn activate_topmost_window(state: &mut RuntimeState) -> bool {
 /// topmost to bottommost. Local Flutter windows do not currently have an
 /// equivalent native stack; they remain a last-resort target for workspaces
 /// that contain no activatable client window.
-#[cfg(feature = "flutter")]
 pub(super) fn activate_workspace_fallback(
     state: &mut RuntimeState,
     monitor_id: i64,
@@ -576,7 +549,6 @@ pub(super) fn activate_workspace_fallback(
         .any(|window_id| activate_local_flutter_window(state, window_id))
 }
 
-#[cfg(feature = "flutter")]
 fn apply_window_command(state: &mut RuntimeState, command: WindowCommand) {
     match command {
         WindowCommand::Minimize { window_id } => {
@@ -723,7 +695,6 @@ fn apply_window_command(state: &mut RuntimeState, command: WindowCommand) {
     }
 }
 
-#[cfg(feature = "flutter")]
 fn create_local_window(
     state: &mut RuntimeState,
     app_id: String,
@@ -741,7 +712,6 @@ fn create_local_window(
     }
 }
 
-#[cfg(feature = "flutter")]
 fn apply_targeted_window_command(state: &mut RuntimeState, command: WindowCommand) {
     let window_id = command
         .window_id()
@@ -777,7 +747,6 @@ fn apply_targeted_window_command(state: &mut RuntimeState, command: WindowComman
     apply_client_window_command(state, window_id, &window, &root_surface, command);
 }
 
-#[cfg(feature = "flutter")]
 fn apply_local_window_command(state: &mut RuntimeState, window_id: u64, command: WindowCommand) {
     match command {
         WindowCommand::Close { .. } => {
@@ -820,7 +789,6 @@ fn apply_local_window_command(state: &mut RuntimeState, window_id: u64, command:
     }
 }
 
-#[cfg(feature = "flutter")]
 fn apply_client_window_command(
     state: &mut RuntimeState,
     window_id: u64,
@@ -872,7 +840,6 @@ fn apply_client_window_command(
     }
 }
 
-#[cfg(feature = "flutter")]
 fn apply_layout_drop_from_command(
     state: &mut RuntimeState,
     window: &Window,
@@ -904,14 +871,12 @@ fn apply_layout_drop_from_command(
     true
 }
 
-#[cfg(feature = "flutter")]
 fn clamped_scene_coordinate(coordinate: f64) -> i32 {
     coordinate
         .round()
         .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn transfer_shell_restore_between_outputs(
     frontend: &mut WaylandFrontend,
     root_surface: &WlSurface,
@@ -958,7 +923,6 @@ pub(super) fn transfer_shell_restore_between_outputs(
     true
 }
 
-#[cfg(feature = "flutter")]
 fn configure_client_window(
     state: &mut RuntimeState,
     window_id: u64,
@@ -1082,7 +1046,6 @@ fn configure_client_window(
 
 /// Drops `commands` the shell sent while the session is locked. A place
 /// request is still answered, as refused, so its sender is not left waiting.
-#[cfg(feature = "flutter")]
 pub(in super::super) fn refuse_window_commands(
     state: &mut RuntimeState,
     commands: impl IntoIterator<Item = WindowCommand>,
@@ -1102,7 +1065,6 @@ pub(in super::super) fn refuse_window_commands(
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(in super::super) fn apply_window_commands(
     state: &mut RuntimeState,
     commands: impl IntoIterator<Item = WindowCommand>,
@@ -1121,7 +1083,6 @@ pub(in super::super) fn apply_window_commands(
     Ok(())
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn switch_monitor_workspace(
     state: &mut RuntimeState,
     monitor_id: i64,
@@ -1184,7 +1145,6 @@ pub(super) fn switch_monitor_workspace(
     true
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn move_window_to_workspace(
     state: &mut RuntimeState,
     window_id: u64,
@@ -1252,7 +1212,6 @@ pub(super) fn move_window_to_workspace(
 /// Rust keeps the decision between pointer samples so the edge hysteresis of
 /// native tile drags applies, and the commit lands exactly where the last
 /// preview showed.
-#[cfg(feature = "flutter")]
 pub(super) struct WorkspaceDropPreview {
     window_id: u64,
     planned: Option<(LayoutSpace, Option<LayoutDropTarget>)>,
@@ -1263,7 +1222,6 @@ pub(super) struct WorkspaceDropPreview {
 /// hidden, and publishes every affected tile as a LayoutPreview placement.
 /// The dragged window's own planned rectangle is included as its landing slot.
 /// A request without geometry ends the preview.
-#[cfg(feature = "flutter")]
 pub(super) fn preview_window_drop_on_workspace(
     state: &mut RuntimeState,
     window_id: u64,
@@ -1297,7 +1255,6 @@ pub(super) fn preview_window_drop_on_workspace(
 }
 
 /// Takes the preview of `window_id`, ending a stale preview of another window.
-#[cfg(feature = "flutter")]
 fn take_workspace_drop_preview(state: &mut RuntimeState, window_id: u64) -> WorkspaceDropPreview {
     match state.frontend_mut().workspace_drop_preview.take() {
         Some(preview) if preview.window_id == window_id => preview,
@@ -1314,7 +1271,6 @@ fn take_workspace_drop_preview(state: &mut RuntimeState, window_id: u64) -> Work
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn clear_workspace_drop_preview(state: &mut RuntimeState) {
     if let Some(mut preview) = state.frontend_mut().workspace_drop_preview.take() {
         preview.windows.clear(state);
@@ -1330,7 +1286,6 @@ pub(super) fn clear_workspace_drop_preview(state: &mut RuntimeState) {
 /// Applies a screens-overview drop: one tiled window joins or leaves a
 /// screen. The moved window takes focus, so the strip comes to rest on it
 /// and the keyboard follows what the user just placed.
-#[cfg(feature = "flutter")]
 fn apply_screen_command(
     state: &mut RuntimeState,
     window_id: u64,
@@ -1353,7 +1308,6 @@ fn apply_screen_command(
     state.scene_sync.mark_dirty();
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn drop_window_on_workspace(
     state: &mut RuntimeState,
     window_id: u64,
@@ -1403,7 +1357,6 @@ pub(super) fn drop_window_on_workspace(
 /// Resolves an overview drop request to a managed client window, its target
 /// layout space, and the scene point under the dragged preview's centre.
 /// Flutter-owned windows have no compositor layout leaf and return `None`.
-#[cfg(feature = "flutter")]
 fn resolve_workspace_drop(
     state: &RuntimeState,
     window_id: u64,
@@ -1443,7 +1396,6 @@ fn resolve_workspace_drop(
 /// arrives suspended (XDG) or hidden (X11) on its new workspace.
 /// Moves a client window between the phone and a desk, then, with
 /// `activate`, brings it to the front there.
-#[cfg(feature = "flutter")]
 fn move_window_between_phone_and_desk(
     state: &mut RuntimeState,
     window_id: u64,
@@ -1483,7 +1435,6 @@ fn move_window_between_phone_and_desk(
 /// drag; let go of with only its body over the phone, it returns to that
 /// place. Returns whether the drag ended that way, with the window back at
 /// `initial` as far as the desk shell is concerned.
-#[cfg(feature = "flutter")]
 pub(crate) fn finish_desk_window_drag(
     state: &mut RuntimeState,
     window: &Window,
@@ -1514,7 +1465,6 @@ pub(crate) fn finish_desk_window_drag(
     true
 }
 
-#[cfg(feature = "flutter")]
 fn restore_minimized_window_for_move(state: &mut RuntimeState, window_id: u64) {
     let frontend = state.frontend_mut();
     if !frontend.window_is_minimized(window_id) {
@@ -1546,7 +1496,6 @@ fn restore_minimized_window_for_move(state: &mut RuntimeState, window_id: u64) {
 /// Shows the calls app's window over the phone's lock screen while one of
 /// its calls stands: restored, running, and the screen woken when it first
 /// shows there.
-#[cfg(feature = "flutter")]
 pub(crate) fn synchronize_over_lock_window(state: &mut RuntimeState) {
     let app_id = state.over_lock_app();
     let Some(frontend) = state.wayland.as_mut() else {
@@ -1565,7 +1514,6 @@ pub(crate) fn synchronize_over_lock_window(state: &mut RuntimeState) {
     state.scene_sync.mark_dirty();
 }
 
-#[cfg(feature = "flutter")]
 fn move_window_geometry_to_output(
     frontend: &mut super::WaylandFrontend,
     window_id: u64,
@@ -1629,7 +1577,6 @@ fn move_window_geometry_to_output(
     frontend.set_window_geometry_target(&window, target);
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn activate_local_flutter_window(state: &mut RuntimeState, window_id: u64) -> bool {
     let frontend = state.frontend_mut();
     if frontend.window_is_minimized(window_id) {
@@ -1656,7 +1603,6 @@ pub(super) fn activate_local_flutter_window(state: &mut RuntimeState, window_id:
     true
 }
 
-#[cfg(feature = "flutter")]
 fn deactivate_client_windows(frontend: &mut super::WaylandFrontend) {
     for candidate in frontend.space.elements() {
         let changed = candidate.set_activated(false);
@@ -1666,7 +1612,6 @@ fn deactivate_client_windows(frontend: &mut super::WaylandFrontend) {
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(in super::super) fn queue_local_flutter_window_placement(
     state: &mut RuntimeState,
     window_id: u64,
@@ -1685,7 +1630,6 @@ pub(in super::super) fn queue_local_flutter_window_placement(
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(in super::super) fn queue_window_placement(
     state: &mut RuntimeState,
     window: &Window,
@@ -1699,7 +1643,6 @@ pub(in super::super) fn queue_window_placement(
 /// Publishes compositor-owned presentation geometry without treating it as a
 /// stacking placement to restore in a future session. Layout drags use this
 /// for their translated preview and their authoritative destination tile.
-#[cfg(feature = "flutter")]
 pub(in super::super) fn queue_transient_window_placement(
     state: &mut RuntimeState,
     window: &Window,
@@ -1714,7 +1657,6 @@ pub(in super::super) fn queue_transient_window_placement(
 
 /// Publishes transient geometry while retaining the layout row's physical
 /// output even when a scrolling tile is mostly or completely off-screen.
-#[cfg(feature = "flutter")]
 pub(in super::super) fn queue_transient_window_placement_for_monitor(
     state: &mut RuntimeState,
     window: &Window,
@@ -1734,7 +1676,6 @@ pub(in super::super) fn queue_transient_window_placement_for_monitor(
     );
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn queue_window_placement_for_monitor(
     state: &mut RuntimeState,
     window: &Window,
@@ -1754,7 +1695,6 @@ pub(super) fn queue_window_placement_for_monitor(
     );
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn queue_client_window_placement_for_monitor(
     state: &mut RuntimeState,
     window: &Window,
@@ -1774,7 +1714,6 @@ pub(super) fn queue_client_window_placement_for_monitor(
     );
 }
 
-#[cfg(feature = "flutter")]
 fn queue_window_placement_for_monitor_with_persistence(
     state: &mut RuntimeState,
     window: &Window,
@@ -1804,7 +1743,6 @@ fn queue_window_placement_for_monitor_with_persistence(
         .push(PendingWindowEvent::Placement(placement));
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn queue_restored_window_state(
     state: &mut RuntimeState,
     window: &Window,
@@ -1830,7 +1768,6 @@ pub(super) fn queue_restored_window_state(
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn queue_window_action_for_window(
     state: &mut RuntimeState,
     window: &Window,
@@ -1849,7 +1786,6 @@ pub(super) fn queue_window_action_for_window(
     }
 }
 
-#[cfg(feature = "flutter")]
 fn focused_window(state: &RuntimeState) -> Option<Window> {
     let frontend = state.wayland.as_ref()?;
     let focused = frontend.seat.get_keyboard()?.current_focus()?;
@@ -1858,7 +1794,6 @@ fn focused_window(state: &RuntimeState) -> Option<Window> {
     frontend.window_for_root_surface(&root)
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn resize_focused_toplevel(
     state: &mut RuntimeState,
     action: super::super::keyboard_resize::KeyboardResize,
@@ -1962,7 +1897,6 @@ pub(super) fn resize_focused_toplevel(
     true
 }
 
-#[cfg(feature = "flutter")]
 fn resize_local_toplevel(
     state: &mut RuntimeState,
     window_id: u64,
@@ -2023,7 +1957,6 @@ fn resize_local_toplevel(
     true
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn focus_toplevel_in_direction(
     state: &mut RuntimeState,
     direction: LayoutDirection,
@@ -2035,7 +1968,6 @@ pub(super) fn focus_toplevel_in_direction(
     target.is_some_and(|target| activate_window(state, &target, SERIAL_COUNTER.next_serial()))
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn swap_toplevel_in_direction(
     state: &mut RuntimeState,
     direction: LayoutDirection,
@@ -2069,7 +2001,6 @@ pub(super) fn swap_toplevel_in_direction(
 /// Minimized clients remain mapped so Flutter can keep presenting their live
 /// desktop widget. That makes clearing focus an explicit operation rather than
 /// a side effect of unmapping the Wayland surface.
-#[cfg(feature = "flutter")]
 pub(super) fn release_window_focus(state: &mut RuntimeState, window: &Window) -> bool {
     if focused_window(state).as_ref() != Some(window) {
         return false;
@@ -2089,7 +2020,6 @@ pub(super) fn release_window_focus(state: &mut RuntimeState, window: &Window) ->
     true
 }
 
-#[cfg(feature = "flutter")]
 fn focused_local_window(state: &RuntimeState) -> Option<u64> {
     state
         .wayland
@@ -2097,7 +2027,6 @@ fn focused_local_window(state: &RuntimeState) -> Option<u64> {
         .and_then(|frontend| frontend.focused_local_flutter_window())
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn focused_workspace_window(state: &RuntimeState) -> Option<(u64, i64)> {
     let frontend = state.wayland.as_ref()?;
     let window_id = frontend.focused_local_flutter_window().or_else(|| {
@@ -2109,7 +2038,6 @@ pub(super) fn focused_workspace_window(state: &RuntimeState) -> Option<(u64, i64
     Some((window_id, i64::try_from(location.output.0).ok()?))
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn queue_local_window_action(
     state: &mut RuntimeState,
     window_id: u64,
@@ -2122,7 +2050,6 @@ pub(super) fn queue_local_window_action(
     state.scene_sync.mark_dirty();
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn toggle_always_on_top_focused_toplevel(state: &mut RuntimeState) -> bool {
     let local_window_id = focused_local_window(state);
     let client_window = local_window_id
@@ -2145,7 +2072,6 @@ pub(super) fn toggle_always_on_top_focused_toplevel(state: &mut RuntimeState) ->
     true
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn minimize_focused_toplevel(state: &mut RuntimeState) -> bool {
     if let Some(window_id) = focused_local_window(state) {
         return minimize_toplevel_by_id(state, window_id);
@@ -2156,7 +2082,6 @@ pub(super) fn minimize_focused_toplevel(state: &mut RuntimeState) -> bool {
     minimize_window(state, &window)
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn minimize_all_toplevels(state: &mut RuntimeState) -> bool {
     let (local_window_ids, client_windows) = {
         let frontend = state.frontend();
@@ -2197,7 +2122,6 @@ pub(super) fn minimize_all_toplevels(state: &mut RuntimeState) -> bool {
 /// Hides the focused app, as ⌘H does on a Mac: minimizes each of its
 /// windows that is not minimized yet, wherever it is. A window without an
 /// app ID is its own app.
-#[cfg(feature = "flutter")]
 pub(super) fn minimize_focused_application(state: &mut RuntimeState) -> bool {
     if focused_local_window(state).is_some() {
         return minimize_focused_toplevel(state);
@@ -2233,7 +2157,6 @@ pub(super) fn minimize_focused_application(state: &mut RuntimeState) -> bool {
     minimized
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn minimize_toplevel_by_id(state: &mut RuntimeState, window_id: u64) -> bool {
     let local = state
         .wayland
@@ -2260,12 +2183,10 @@ pub(super) fn minimize_toplevel_by_id(state: &mut RuntimeState, window_id: u64) 
     minimize_window(state, &window)
 }
 
-#[cfg(feature = "flutter")]
 fn minimize_window(state: &mut RuntimeState, window: &Window) -> bool {
     apply_managed_minimize(state, window, true)
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn close_focused_toplevel(state: &mut RuntimeState) -> bool {
     if let Some(window_id) = focused_local_window(state) {
         return close_toplevel_by_id(state, window_id);
@@ -2276,7 +2197,6 @@ pub(super) fn close_focused_toplevel(state: &mut RuntimeState) -> bool {
     close_window(&window)
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn close_toplevel_by_id(state: &mut RuntimeState, window_id: u64) -> bool {
     let local = state
         .wayland
@@ -2299,19 +2219,16 @@ pub(super) fn close_toplevel_by_id(state: &mut RuntimeState, window_id: u64) -> 
     close_window(&window)
 }
 
-#[cfg(feature = "flutter")]
 fn close_window(window: &Window) -> bool {
     ManagedWindow::new(window).is_some_and(|window| window.close())
 }
 
-#[cfg(feature = "flutter")]
 struct ShellGeometryTransition {
     target: Rectangle<i32, Logical>,
     action: WindowAction,
     arrange_layout: bool,
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn toggle_scrolling_layout_maximize(state: &mut RuntimeState, window: &Window) -> bool {
     let presentation = state.frontend().managed_window_presentation(window);
     if !presentation.fullscreen && state.frontend().window_geometry_locked(window) {
@@ -2351,7 +2268,6 @@ pub(super) fn toggle_scrolling_layout_maximize(state: &mut RuntimeState, window:
     true
 }
 
-#[cfg(feature = "flutter")]
 fn resolve_fixed_maximize_transition(
     frontend: &mut WaylandFrontend,
     window: &Window,
@@ -2449,7 +2365,6 @@ fn resolve_fixed_maximize_transition(
     Some(transition)
 }
 
-#[cfg(feature = "flutter")]
 /// Applies SUPER+W maximize. Scrolling layouts own maximize in their retained
 /// node; fixed layouts own it in the window's shell presentation record.
 pub(super) fn toggle_shell_maximize_focused_toplevel(state: &mut RuntimeState) -> bool {
@@ -2465,7 +2380,6 @@ pub(super) fn toggle_shell_maximize_focused_toplevel(state: &mut RuntimeState) -
 
 /// Maximizes `window`, or restores it when it is maximized. The shortcut and
 /// a place request by window id share this one transition.
-#[cfg(feature = "flutter")]
 pub(super) fn toggle_shell_maximize_window(state: &mut RuntimeState, window: &Window) -> bool {
     let window = window.clone();
     let client = ManagedWindow::new(&window)
@@ -2510,7 +2424,6 @@ pub(super) fn toggle_shell_maximize_window(state: &mut RuntimeState, window: &Wi
     true
 }
 
-#[cfg(feature = "flutter")]
 fn toggle_local_vertical_maximize(state: &mut RuntimeState, window_id: u64) -> bool {
     let (target, restore) = {
         let frontend = state.frontend_mut();
@@ -2578,7 +2491,6 @@ fn toggle_local_vertical_maximize(state: &mut RuntimeState, window_id: u64) -> b
     true
 }
 
-#[cfg(feature = "flutter")]
 fn toggle_client_vertical_maximize(state: &mut RuntimeState, window: &Window) -> bool {
     let client_fullscreen =
         ManagedWindow::new(window).is_some_and(|window| window.facts().client_state.fullscreen);
@@ -2656,7 +2568,6 @@ fn toggle_client_vertical_maximize(state: &mut RuntimeState, window: &Window) ->
     true
 }
 
-#[cfg(feature = "flutter")]
 /// Toggles a work-area-height alignment while preserving the focused window's
 /// current horizontal position and width.
 pub(super) fn toggle_shell_vertical_maximize_focused_toplevel(state: &mut RuntimeState) -> bool {
@@ -2669,7 +2580,6 @@ pub(super) fn toggle_shell_vertical_maximize_focused_toplevel(state: &mut Runtim
     toggle_client_vertical_maximize(state, &window)
 }
 
-#[cfg(feature = "flutter")]
 fn resolve_shell_fullscreen_exit(
     frontend: &mut WaylandFrontend,
     window: &Window,
@@ -2777,7 +2687,6 @@ fn resolve_shell_fullscreen_exit(
     Some(transition)
 }
 
-#[cfg(feature = "flutter")]
 fn resolve_shell_fullscreen_entry(
     frontend: &mut WaylandFrontend,
     window: &Window,
@@ -2833,7 +2742,6 @@ fn resolve_shell_fullscreen_entry(
     })
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn toggle_shell_fullscreen_focused_toplevel(state: &mut RuntimeState) -> bool {
     if let Some(window_id) = focused_local_window(state) {
         queue_local_window_action(state, window_id, WindowAction::ToggleFullscreen);
@@ -2847,7 +2755,6 @@ pub(super) fn toggle_shell_fullscreen_focused_toplevel(state: &mut RuntimeState)
 
 /// Makes `window` fullscreen, or ends its fullscreen. `output` is the
 /// output's rectangle a place request asked for; the shortcut passes none.
-#[cfg(feature = "flutter")]
 pub(super) fn toggle_shell_fullscreen_window(
     state: &mut RuntimeState,
     window: &Window,
@@ -3056,7 +2963,6 @@ fn apply_client_state_geometry(
                 target,
                 WindowGeometryAuthority::ClientState,
             );
-        #[cfg(feature = "flutter")]
         // State entry has already happened in Rust. This packet describes the
         // current rectangle, not the normal rectangle retained for state exit.
         queue_client_window_placement_for_monitor(
@@ -3087,7 +2993,6 @@ fn apply_client_state_geometry(
     }
 }
 
-#[cfg(feature = "flutter")]
 fn publish_client_state_to_shell(state: &mut RuntimeState, window: &Window) {
     let presentation = state.frontend().managed_window_presentation(window);
     let action = if presentation.fullscreen {
@@ -3109,7 +3014,6 @@ pub(super) fn apply_managed_client_state_request(
     window: &Window,
     request: ManagedClientStateRequest,
 ) -> bool {
-    #[cfg(feature = "flutter")]
     {
         let fullscreen = match request {
             ManagedClientStateRequest::Fullscreen(_) => Some(true),
@@ -3126,7 +3030,6 @@ pub(super) fn apply_managed_client_state_request(
         }
     }
 
-    #[cfg(feature = "flutter")]
     if let Some(exact) = state
         .wayland
         .as_ref()
@@ -3168,7 +3071,6 @@ pub(super) fn apply_managed_client_state_request(
         .frontend_mut()
         .mark_client_geometry_state_request(&root);
 
-    #[cfg(feature = "flutter")]
     if state.frontend().window_shell_fullscreen_locked(window) {
         // Shell fullscreen is the geometry authority. Reject client attempts
         // to replace it and reassert the one retained target for both protocols.
@@ -3229,7 +3131,6 @@ pub(super) fn apply_managed_client_state_request(
     if scrolling_layout_maximize {
         state.frontend_mut().arrange_layout_windows();
     }
-    #[cfg(feature = "flutter")]
     publish_client_state_to_shell(state, window);
     state.scene_sync.mark_dirty();
     true
@@ -3272,7 +3173,6 @@ pub(super) fn managed_client_grab_allowed(state: &RuntimeState, window: &Window)
     {
         return false;
     }
-    #[cfg(feature = "flutter")]
     if state.wayland.as_ref().is_some_and(|frontend| {
         frontend.window_shell_fullscreen_locked(window)
             || frontend.exact_window_geometry(window).is_some()
@@ -3282,7 +3182,6 @@ pub(super) fn managed_client_grab_allowed(state: &RuntimeState, window: &Window)
     true
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn apply_managed_minimize(
     state: &mut RuntimeState,
     window: &Window,
@@ -3331,7 +3230,6 @@ pub(super) fn apply_managed_minimize(
 /// Flutter startup can no longer fail. Keeping it separate from
 /// `update_topology` also leaves rollback free to restore the untouched layout
 /// trees when publication or engine startup fails.
-#[cfg(feature = "flutter")]
 pub(crate) fn finalize_topology_window_reconciliation(
     state: &mut RuntimeState,
     reconciliation: super::topology::TopologyWindowReconciliation,
@@ -3392,7 +3290,7 @@ pub(crate) fn finalize_topology_window_reconciliation(
     }
 }
 
-#[cfg(all(test, feature = "flutter"))]
+#[cfg(test)]
 mod tests {
     use smithay::utils::{Logical, Point, Rectangle, Size};
 

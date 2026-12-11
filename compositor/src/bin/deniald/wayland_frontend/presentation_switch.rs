@@ -145,10 +145,11 @@ impl WaylandFrontend {
             for (left, right, share) in
                 side_by_side_screens(self.window_layout.as_ref(), space, work_area, gap)
             {
-                if let (Some(left), Some(right)) =
-                    (self.surface_ids.get(&left), self.surface_ids.get(&right))
-                {
-                    pairs.push((*left, *right, share));
+                if let (Some(left), Some(right)) = (
+                    self.surfaces.stable_id(&left),
+                    self.surfaces.stable_id(&right),
+                ) {
+                    pairs.push((left, right, share));
                 }
             }
         }

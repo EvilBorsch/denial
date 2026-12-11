@@ -224,6 +224,8 @@ final class BridgeEventsClient {
               contentPurpose: payload.contentPurpose,
               activationSerial: payload.activationSerial,
               inputMethod: payload.inputMethod,
+              textBeforeCursor: payload.textBeforeCursor,
+              textBeforeCursorAtStart: payload.textBeforeCursorAtStart,
             ),
           );
         }

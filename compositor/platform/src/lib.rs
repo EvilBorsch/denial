@@ -4,7 +4,7 @@
 pub mod bus;
 pub mod cpu_scheduling;
 pub mod loop_wake;
-#[cfg(feature = "flutter")]
+pub mod services;
 pub mod wakeup;
 
 /// Суммарное время сна системы с момента загрузки (`CLOCK_BOOTTIME - CLOCK_MONOTONIC`).

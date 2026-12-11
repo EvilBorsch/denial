@@ -374,6 +374,36 @@ class DesktopScene extends ConsumerStatefulWidget {
   ConsumerState<DesktopScene> createState() => _DesktopSceneState();
 }
 
+class _DesktopSurfaceResolutionCache {
+  const _DesktopSurfaceResolutionCache({
+    required this.surfaces,
+    required this.surfaceLayout,
+    required this.overview,
+    required this.desktopVisible,
+    required this.wallpaperSelectorVisible,
+    required this.locked,
+    required this.layoutSettings,
+    required this.durationScale,
+    required this.environments,
+    required this.environmentsByMonitor,
+    required this.entries,
+    required this.occupiedBounds,
+  });
+
+  final List<ShellSurface> surfaces;
+  final DisplayLayout surfaceLayout;
+  final bool overview;
+  final bool desktopVisible;
+  final bool wallpaperSelectorVisible;
+  final bool locked;
+  final ShellLayoutSettings layoutSettings;
+  final double durationScale;
+  final List<ShellSurfaceEnvironment> environments;
+  final Map<int, ShellSurfaceEnvironment> environmentsByMonitor;
+  final List<ShellSurfaceEntry> entries;
+  final List<Rect> occupiedBounds;
+}
+
 class _DesktopSceneState extends ConsumerState<DesktopScene> {
   final Map<int, ClosingDesktopWindow> _closingWindows =
       <int, ClosingDesktopWindow>{};
@@ -390,6 +420,14 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
   _DesktopHomeLayoutCache? _homeLayoutCache;
   _DesktopSceneTopologyCache? _topologyCache;
   DesktopShellServices? _surfaceServices;
+  Size? _fallbackLayoutSize;
+  double? _fallbackLayoutScale;
+  DisplayLayout? _fallbackDisplayLayout;
+  _DesktopSurfaceResolutionCache? _surfaceResolutionCache;
+  List<ShellSurfaceEntry>? _surfacePlanesEntries;
+  DesktopShellServices? _surfacePlanesServices;
+  Map<ShellSurfaceLayer, Widget> _surfacePlanes =
+      const <ShellSurfaceLayer, Widget>{};
   // A workspace overview behaves like a camera over every workspace. Windows
   // of other workspaces enter from beside the screen with the overview's
   // motion and leave the same way, so they need a frame outside the scene's
@@ -711,6 +749,151 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
     widget.onCloseLeaseComplete(closing.window.windowId);
   }
 
+  DisplayLayout _cachedFallbackLayout(Size viewSize, double devicePixelRatio) {
+    final cached = _fallbackDisplayLayout;
+    if (cached != null &&
+        _fallbackLayoutSize == viewSize &&
+        _fallbackLayoutScale == devicePixelRatio) {
+      return cached;
+    }
+    _fallbackLayoutSize = viewSize;
+    _fallbackLayoutScale = devicePixelRatio;
+    return _fallbackDisplayLayout = DisplayLayout.fallback(
+      viewSize,
+      devicePixelRatio,
+    );
+  }
+
+  _DesktopSurfaceResolutionCache _cachedSurfaceResolution({
+    required List<ShellSurface> surfaces,
+    required DisplayLayout surfaceLayout,
+    required DesktopWorkspaceState desktop,
+    required Set<int> fullscreenMonitorIds,
+    required bool desktopVisible,
+    required bool wallpaperSelectorVisible,
+    required bool locked,
+    required ShellLayoutSettings layoutSettings,
+    required double durationScale,
+    required ShellSettings surfaceSettings,
+  }) {
+    final cached = _surfaceResolutionCache;
+    final overview = desktop.overviewActive;
+    final sameSurfaces =
+        cached != null &&
+        (identical(cached.surfaces, surfaces) ||
+            listEquals(cached.surfaces, surfaces));
+    final sameShared =
+        cached != null &&
+        identical(cached.surfaceLayout, surfaceLayout) &&
+        cached.overview == overview &&
+        cached.desktopVisible == desktopVisible &&
+        cached.wallpaperSelectorVisible == wallpaperSelectorVisible &&
+        cached.locked == locked &&
+        cached.layoutSettings == layoutSettings &&
+        cached.durationScale == durationScale;
+    final outputs = surfaceLayout.outputs;
+    if (cached != null &&
+        sameSurfaces &&
+        sameShared &&
+        cached.environments.length == outputs.length) {
+      var allOutputsMatch = true;
+      for (var index = 0; index < outputs.length; index += 1) {
+        final output = outputs[index];
+        final env = cached.environments[index];
+        if (env.workspaceId != desktop.activeWorkspaceFor(output.monitorId) ||
+            env.fullscreen != fullscreenMonitorIds.contains(output.monitorId)) {
+          allOutputsMatch = false;
+          break;
+        }
+      }
+      if (allOutputsMatch) {
+        return cached;
+      }
+    }
+
+    final inputOnlyOutputNames = List<String>.unmodifiable(<String>[
+      for (final entry in outputs)
+        if (entry.inputOnly) entry.name,
+    ]);
+    final mainMonitorId = surfaceLayout.mainOutput?.monitorId;
+    final environments = <ShellSurfaceEnvironment>[];
+    final environmentsByMonitor = <int, ShellSurfaceEnvironment>{};
+    var allEnvironmentsIdentical =
+        cached != null && cached.environments.length == outputs.length;
+    for (var index = 0; index < outputs.length; index += 1) {
+      final output = outputs[index];
+      final workspaceId = desktop.activeWorkspaceFor(output.monitorId);
+      final fullscreen = fullscreenMonitorIds.contains(output.monitorId);
+      final previous = cached?.environmentsByMonitor[output.monitorId];
+      final ShellSurfaceEnvironment resolved;
+      if (sameShared &&
+          previous != null &&
+          previous.workspaceId == workspaceId &&
+          previous.fullscreen == fullscreen) {
+        resolved = previous;
+      } else {
+        // The shell's surfaces are laid out in its own units.
+        final candidate = ShellSurfaceEnvironment.scaled(
+          ShellSurfaceEnvironment(
+            output: output,
+            inputOnlyOutputNames: inputOnlyOutputNames,
+            workArea: surfaceLayout.workAreaOf(output),
+            isMainOutput: output.monitorId == mainMonitorId,
+            defaultOutputSelected: surfaceLayout.hostsDefaultShellSurface(
+              output,
+            ),
+            workspaceId: workspaceId,
+            fullscreen: fullscreen,
+            overview: overview,
+            desktopVisible: desktopVisible,
+            wallpaperSelectorVisible: wallpaperSelectorVisible,
+            locked: locked,
+            settings: surfaceSettings,
+          ),
+          surfaceLayout.shellScaleOf(output.monitorId),
+        );
+        resolved = previous != null && previous == candidate
+            ? previous
+            : candidate;
+      }
+      environments.add(resolved);
+      environmentsByMonitor[output.monitorId] = resolved;
+      if (cached != null &&
+          allEnvironmentsIdentical &&
+          !identical(resolved, cached.environments[index])) {
+        allEnvironmentsIdentical = false;
+      }
+    }
+
+    final List<ShellSurfaceEntry> entries;
+    final List<Rect> occupiedBounds;
+    if (cached != null && sameSurfaces && allEnvironmentsIdentical) {
+      entries = cached.entries;
+      occupiedBounds = cached.occupiedBounds;
+    } else {
+      entries = resolveShellSurfaces(surfaces, environments);
+      occupiedBounds = List<Rect>.unmodifiable(<Rect>[
+        for (final entry in entries)
+          if (entry.placement.occupiesDesktop && entry.placement.visible)
+            entry.environment.toScreen(entry.placement.bounds),
+      ]);
+    }
+    return _surfaceResolutionCache = _DesktopSurfaceResolutionCache(
+      surfaces: surfaces,
+      surfaceLayout: surfaceLayout,
+      overview: overview,
+      desktopVisible: desktopVisible,
+      wallpaperSelectorVisible: wallpaperSelectorVisible,
+      locked: locked,
+      layoutSettings: layoutSettings,
+      durationScale: durationScale,
+      environments: List<ShellSurfaceEnvironment>.unmodifiable(environments),
+      environmentsByMonitor: environmentsByMonitor,
+      entries: entries,
+      occupiedBounds: occupiedBounds,
+    );
+  }
+
   _DesktopHomeSceneLayout _cachedDesktopHomeLayout({
     required Size viewSize,
     required DisplayLayout? displayLayout,
@@ -846,13 +1029,21 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
         topZ: topZ,
       );
     }
+    final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     final surfaceLayout =
-        displayLayout ??
-        DisplayLayout.fallback(
-          viewSize,
-          MediaQuery.devicePixelRatioOf(context),
-        );
-    final surfaceSettings = ref.watch(shellSettingsProvider);
+        displayLayout ?? _cachedFallbackLayout(viewSize, devicePixelRatio);
+    final watchedSurfaceSettings = ref.watch(
+      shellSettingsProvider.select(
+        (settings) => (
+          layout: settings.layout,
+          durationScale: settings.animations.durationScale,
+        ),
+      ),
+    );
+    final surfaceSettings = ref.read(shellSettingsProvider);
+    final locked = ref.watch(
+      referenceShellProvider.select((state) => state.lockLayerVisible),
+    );
     final fullscreenMonitorIds = <int>{
       for (final placement in placements)
         if (placement.fullscreen &&
@@ -860,40 +1051,19 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
             desktop.isPlacementOnActiveWorkspace(placement))
           placement.monitorId,
     };
-    final surfaceEntries = resolveShellSurfaces(
-      ref.watch(desktopSurfacesProvider),
-      [
-        for (final output in surfaceLayout.outputs)
-          // The shell's surfaces are laid out in its own units.
-          ShellSurfaceEnvironment.scaled(
-            ShellSurfaceEnvironment(
-              output: output,
-              inputOnlyOutputNames: [
-                for (final entry in surfaceLayout.outputs)
-                  if (entry.inputOnly) entry.name,
-              ],
-              workArea: surfaceLayout.workAreaOf(output),
-              isMainOutput:
-                  output.monitorId == surfaceLayout.mainOutput?.monitorId,
-              defaultOutputSelected: surfaceLayout.hostsDefaultShellSurface(
-                output,
-              ),
-              workspaceId: desktop.activeWorkspaceFor(output.monitorId),
-              fullscreen: fullscreenMonitorIds.contains(output.monitorId),
-              overview: desktop.overviewActive,
-              desktopVisible: desktopVisible,
-              wallpaperSelectorVisible: wallpaperSelectorVisible,
-              locked: ref.watch(
-                referenceShellProvider.select(
-                  (state) => state.lockLayerVisible,
-                ),
-              ),
-              settings: surfaceSettings,
-            ),
-            surfaceLayout.shellScaleOf(output.monitorId),
-          ),
-      ],
+    final surfaceResolution = _cachedSurfaceResolution(
+      surfaces: ref.watch(desktopSurfacesProvider),
+      surfaceLayout: surfaceLayout,
+      desktop: desktop,
+      fullscreenMonitorIds: fullscreenMonitorIds,
+      desktopVisible: desktopVisible,
+      wallpaperSelectorVisible: wallpaperSelectorVisible,
+      locked: locked,
+      layoutSettings: watchedSurfaceSettings.layout,
+      durationScale: watchedSurfaceSettings.durationScale,
+      surfaceSettings: surfaceSettings,
     );
+    final surfaceEntries = surfaceResolution.entries;
     final nextSurfaceServices = DesktopShellServices(
       ref: ref,
       onOpenPowerSettings: onOpenPowerSettings,
@@ -907,22 +1077,27 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
     final surfaceServices = _surfaceServices == nextSurfaceServices
         ? _surfaceServices!
         : _surfaceServices = nextSurfaceServices;
-    Widget surfacePlane(ShellSurfaceLayer layer) => ShellSurfacePlane(
-      key: ValueKey(layer),
-      entries: surfaceEntries,
-      layer: layer,
-      services: surfaceServices,
-    );
+    if (!identical(_surfacePlanesEntries, surfaceEntries) ||
+        !identical(_surfacePlanesServices, surfaceServices)) {
+      _surfacePlanesEntries = surfaceEntries;
+      _surfacePlanesServices = surfaceServices;
+      _surfacePlanes = <ShellSurfaceLayer, Widget>{
+        for (final layer in ShellSurfaceLayer.values)
+          layer: ShellSurfacePlane(
+            key: ValueKey(layer),
+            entries: surfaceEntries,
+            layer: layer,
+            services: surfaceServices,
+          ),
+      };
+    }
+    Widget surfacePlane(ShellSurfaceLayer layer) => _surfacePlanes[layer]!;
     final homeLayout = _cachedDesktopHomeLayout(
       viewSize: viewSize,
       displayLayout: displayLayout,
       minimizedWindowPlacement: minimizedWindowPlacement,
       placements: placements,
-      occupiedBounds: [
-        for (final entry in surfaceEntries)
-          if (entry.placement.occupiesDesktop && entry.placement.visible)
-            entry.environment.toScreen(entry.placement.bounds),
-      ],
+      occupiedBounds: surfaceResolution.occupiedBounds,
     );
     final canvas = Offset.zero & viewSize;
     final requestedDisplayRect = mainOutputRect?.intersect(canvas);
@@ -931,7 +1106,6 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
         ? canvas
         : requestedDisplayRect;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     final selectorMotionDuration = reduceMotion
         ? Duration.zero
         : Motion.wallpaperSelector;
@@ -1148,7 +1322,7 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
                     final keyboard = ref.watch(
                       referenceShellProvider.select(
                         (state) => (
-                          progress: state.edgePanelDragProgress,
+                          visible: state.edgePanelVisible,
                           shortcuts: state.oskShortcuts,
                         ),
                       ),
@@ -1156,20 +1330,25 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
                     final t3Enabled = ref.watch(
                       shellSettingsProvider.select((s) => s.t3Code.enabled),
                     );
-                    return DesktopSearchOverlay(
-                      viewSize: viewSize,
-                      displayLayout: displayLayout,
-                      aiEnabled: t3Enabled,
-                      keyboardTop:
-                          viewSize.height -
-                          ReferenceShellMetrics.edgePanelHeight(
-                                viewSize,
-                                shortcuts: keyboard.shortcuts,
-                              ) *
-                              keyboard.progress,
-                      onActivateWindow: onActivateWindow,
-                      onLaunchApplication: onLaunchApp,
-                      onLaunchLocalApplication: onLaunchLocalApp,
+                    final edgePanelDrag =
+                        ref.read(referenceShellProvider.notifier).edgePanelDrag;
+                    final panelHeight = ReferenceShellMetrics.edgePanelHeight(
+                      viewSize,
+                      shortcuts: keyboard.shortcuts,
+                    );
+                    return ValueListenableBuilder<double>(
+                      valueListenable: edgePanelDrag,
+                      builder: (context, drag, _) => DesktopSearchOverlay(
+                        viewSize: viewSize,
+                        displayLayout: displayLayout,
+                        aiEnabled: t3Enabled,
+                        keyboardTop:
+                            viewSize.height -
+                            panelHeight * (keyboard.visible ? 1.0 : drag),
+                        onActivateWindow: onActivateWindow,
+                        onLaunchApplication: onLaunchApp,
+                        onLaunchLocalApplication: onLaunchLocalApp,
+                      ),
                     );
                   },
                 ),

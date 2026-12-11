@@ -753,17 +753,16 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
     final keyboard = ref.watch(
       referenceShellProvider.select(
         (state) => (
-          progress: state.edgePanelDragProgress,
+          visible: state.edgePanelVisible,
           shortcuts: state.oskShortcuts,
         ),
       ),
     );
-    final keyboardInset =
-        ReferenceShellMetrics.edgePanelHeight(
-          MediaQuery.sizeOf(context),
-          shortcuts: keyboard.shortcuts,
-        ) *
-        keyboard.progress;
+    final edgePanelDrag = ref.read(referenceShellProvider.notifier).edgePanelDrag;
+    final edgePanelHeight = ReferenceShellMetrics.edgePanelHeight(
+      MediaQuery.sizeOf(context),
+      shortcuts: keyboard.shortcuts,
+    );
     final home = Offstage(
       offstage: !widget.active,
       child: TickerMode(
@@ -784,31 +783,37 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
                 if (opacity == null)
                   content
                 else
-                  // Recents and the home flick fade home many times over
-                  // while it holds still: one image serves them all.
-                  FadeSnapshot(opacity: opacity, retain: true, child: content),
+                  FadeSnapshot(opacity: opacity, child: content),
                 if (contents.drawer && apps != null && _geometry != null)
-                  HomeAppDrawer(
-                    openness: _drawer,
-                    columns: _geometry!.columns,
-                    onLaunch: _launchFromSearch,
-                    onOpenWindow: _openWindowFromSearch,
-                    onDrag: _moveDrawer,
-                    onDragEnd: _settleDrawer,
-                    keyboardInset: keyboardInset,
-                    aiEnabled: widget.aiSearchEnabled,
+                  ValueListenableBuilder<double>(
+                    valueListenable: edgePanelDrag,
+                    builder: (context, drag, _) => HomeAppDrawer(
+                      openness: _drawer,
+                      columns: _geometry!.columns,
+                      onLaunch: _launchFromSearch,
+                      onOpenWindow: _openWindowFromSearch,
+                      onDrag: _moveDrawer,
+                      onDragEnd: _settleDrawer,
+                      keyboardInset:
+                          edgePanelHeight * (keyboard.visible ? 1.0 : drag),
+                      aiEnabled: widget.aiSearchEnabled,
+                    ),
                   ),
                 if (apps != null && _geometry != null)
-                  HomeSearchSheet(
-                    openness: _search,
-                    columns: _geometry!.columns,
-                    onLaunch: _launchFromSearch,
-                    onOpenWindow: _openWindowFromSearch,
-                    onClose: () => _animateSearch(0),
-                    onDrag: _moveSearch,
-                    onDragEnd: _settleSearch,
-                    keyboardInset: keyboardInset,
-                    aiEnabled: widget.aiSearchEnabled,
+                  ValueListenableBuilder<double>(
+                    valueListenable: edgePanelDrag,
+                    builder: (context, drag, _) => HomeSearchSheet(
+                      openness: _search,
+                      columns: _geometry!.columns,
+                      onLaunch: _launchFromSearch,
+                      onOpenWindow: _openWindowFromSearch,
+                      onClose: () => _animateSearch(0),
+                      onDrag: _moveSearch,
+                      onDragEnd: _settleSearch,
+                      keyboardInset:
+                          edgePanelHeight * (keyboard.visible ? 1.0 : drag),
+                      aiEnabled: widget.aiSearchEnabled,
+                    ),
                   ),
                 // Back closes an open sheet: home has no app to go back in.
                 ListenableBuilder(

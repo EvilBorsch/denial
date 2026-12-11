@@ -7640,5 +7640,15 @@
   "screensOverviewNewScreen": "Новый экран",
   "triggerPointsTile": "Точки триггеров",
   "triggerPointsHint": "Перетащите L и R туда, куда должны нажимать триггеры. Удерживайте, чтобы очистить.",
-  "triggerPointsReset": "Очистить оба"
+  "triggerPointsReset": "Очистить оба",
+  "batteryNotCharging": "Не заряжается",
+  "callVolumeTitle": "Громкость вызова",
+  "weatherConditionClear": "Ясно",
+  "weatherConditionPartlyCloudy": "Переменная облачность",
+  "weatherConditionCloudy": "Облачно",
+  "weatherConditionFog": "Туман",
+  "weatherConditionDrizzle": "Морось",
+  "weatherConditionRain": "Дождь",
+  "weatherConditionSnow": "Снег",
+  "weatherConditionStorm": "Гроза"
 }

@@ -17,6 +17,7 @@ import 'desktop_workspace.dart';
 class DesktopApplicationLauncher extends ConsumerStatefulWidget {
   const DesktopApplicationLauncher({
     super.key,
+    this.active = true,
     required this.searchFocusNode,
     required this.onEnter,
     required this.onExit,
@@ -25,6 +26,10 @@ class DesktopApplicationLauncher extends ConsumerStatefulWidget {
     required this.onLaunchLocal,
   });
 
+  /// True while the launcher is open or animating. When false (completely
+  /// closed and offstage), the launcher avoids subscribing to live application
+  /// or workspace providers.
+  final bool active;
   final FocusNode searchFocusNode;
   final VoidCallback onEnter;
   final VoidCallback onExit;
@@ -112,7 +117,19 @@ class _DesktopApplicationLauncherHostState
   }
 
   @override
+  void didUpdateWidget(covariant DesktopApplicationLauncher oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active && !widget.active) {
+      _searches++;
+      _results = const {};
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (!widget.active) {
+      return const SizedBox.shrink();
+    }
     final plugin = ref.watch(desktopLauncherProvider);
     if (plugin == null) return const SizedBox.shrink();
     _index = _indexCache.resolve(context, ref);

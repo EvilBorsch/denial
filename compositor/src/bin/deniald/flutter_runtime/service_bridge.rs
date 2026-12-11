@@ -122,6 +122,7 @@ impl FlutterRuntime {
             .expect("active runtime")
             .engine()
             .send_platform_message(wire::TO_FLUTTER_CHANNEL, response)?;
+        self.note_shell_hint_monitor(monitor);
         Ok(())
     }
 
@@ -331,6 +332,7 @@ impl FlutterRuntime {
             .wire
             .encode_shell_action(action, monitor_id, workspace_id)?;
         engine.send_platform_message(wire::TO_FLUTTER_CHANNEL, event)?;
+        self.note_shell_hint_monitor(monitor_id);
         Ok(())
     }
 
@@ -430,7 +432,7 @@ impl FlutterRuntime {
         &mut self,
         state: crate::wayland_frontend::SoftwareKeyboardState,
     ) -> Result<(), Box<dyn Error>> {
-        if self.published_text_input_state == Some(state) {
+        if self.published_text_input_state.as_ref() == Some(&state) {
             return Ok(());
         }
         let engine = self
@@ -438,7 +440,7 @@ impl FlutterRuntime {
             .as_ref()
             .expect("Flutter runtime is shutting down")
             .engine();
-        let update = self.wire.encode_text_input_state(state)?;
+        let update = self.wire.encode_text_input_state(&state)?;
         engine.send_platform_message(wire::TO_FLUTTER_CHANNEL, update)?;
         self.published_text_input_state = Some(state);
         Ok(())
@@ -752,6 +754,22 @@ impl FlutterRuntime {
             crate::input_deck::STATE_CHANNEL,
             &serde_json::to_vec(snapshot)?,
         )?;
+        Ok(())
+    }
+
+    pub(crate) fn publish_weather(
+        &mut self,
+        revision: u64,
+        snapshot: &crate::weather::WeatherSnapshot,
+    ) -> Result<(), Box<dyn Error>> {
+        if revision == self.published_weather_revision {
+            return Ok(());
+        }
+        let payload = serde_json::to_vec(snapshot)?;
+        self.host()
+            .engine()
+            .send_platform_message(crate::weather::STATE_CHANNEL, &payload)?;
+        self.published_weather_revision = revision;
         Ok(())
     }
 }

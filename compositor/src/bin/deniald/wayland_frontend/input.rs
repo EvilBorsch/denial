@@ -1,6 +1,8 @@
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::ffi::OsStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use denial_core::topology::OutputTransform;
 use smithay::backend::input::{
@@ -9,41 +11,33 @@ use smithay::backend::input::{
     InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
     PointerMotionEvent, TouchEvent,
 };
-#[cfg(feature = "flutter")]
 use smithay::backend::input::{Switch, SwitchState, SwitchToggleEvent};
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
 use smithay::backend::session::Session;
 use smithay::backend::session::libseat::LibSeatSession;
-#[cfg(feature = "flutter")]
 use smithay::desktop::{WindowSurfaceType, utils::under_from_surface_tree};
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, Keycode};
-#[cfg(feature = "flutter")]
 use smithay::input::keyboard::{KeyboardSource, XkbConfig, xkb};
 use smithay::input::pointer::{
     AxisFrame, ButtonEvent, MotionEvent, PointerHandle, RelativeMotionEvent,
 };
-#[cfg(feature = "flutter")]
 use smithay::input::pointer::{CursorImageStatus, Focus, GrabStartData};
 use smithay::input::touch::{DownEvent, MotionEvent as TouchMotionEvent, UpEvent};
 use smithay::reexports::calloop::EventLoop;
-#[cfg(feature = "flutter")]
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::input::{
     AccelProfile, ClickMethod, ClickfingerButtonMap, Device as LibinputDevice, Libinput,
     TapButtonMap,
 };
-#[cfg(feature = "flutter")]
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-#[cfg(feature = "flutter")]
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-#[cfg(feature = "flutter")]
 use smithay::utils::Serial;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
+use smithay::wayland::compositor::get_parent;
 use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
 use tracing::{info, warn};
 
-#[cfg(feature = "flutter")]
 use super::super::PendingWindowEvent;
 #[cfg(feature = "flutter")]
 use super::super::lid_switch;
@@ -55,29 +49,23 @@ use super::super::native_shortcut::AppSwitcherStep;
 use super::super::native_shortcut::{
     ShortcutAction, ShortcutDisposition, ShortcutGesture, ShortcutTarget,
 };
-#[cfg(feature = "flutter")]
 use super::super::settings::KeyboardSettings;
 use super::super::settings::{MouseSettings, TouchpadClickMethod, TouchpadSettings};
-#[cfg(feature = "flutter")]
 use super::super::window_grab::{
     LocalFlutterWindowGrab, MoveSurfaceGrab, ResizeEdges, ResizeSurfaceGrab, TileMoveGrab,
     TileResizeGrab,
 };
-#[cfg(feature = "flutter")]
 use super::super::window_layout::{LayoutDirection, LayoutResizeEdges};
-#[cfg(feature = "flutter")]
 use super::super::wire::{
     InputLayoutSnapshot, InputWindowRegion, WindowPlacementChange, WindowPlacementPhase,
 };
 use super::super::{RuntimeState, logical_axis_scroll_delta};
 use super::ClientSurface;
-#[cfg(feature = "flutter")]
+use super::FastRectHit;
 use super::FlutterPointerPress;
-#[cfg(feature = "flutter")]
 use super::FlutterTouchPress;
 use super::WaylandFrontend;
 use super::input_source::{InputBatchEvent, LibinputBatchSource};
-#[cfg(feature = "flutter")]
 use super::touch_gestures::{
     self, TouchGestureUpdate, TouchWindowTarget, WINDOW_TOUCH_CORNER_SIZE,
     WINDOW_TOUCH_STRIP_HEIGHT,
@@ -87,35 +75,23 @@ use denial_core::portal_protocol::DesktopPresentation;
 
 #[path = "input/client_gestures.rs"]
 mod client_gestures;
-#[cfg(feature = "flutter")]
 #[path = "input/edge_swipe.rs"]
 pub(super) mod edge_swipe;
-#[cfg(feature = "flutter")]
 #[path = "input/eis.rs"]
 pub(super) mod eis;
 #[path = "input/flutter_route.rs"]
 pub(super) mod flutter_route;
 #[path = "input/tablet.rs"]
 mod tablet;
-#[cfg(feature = "flutter")]
 #[path = "input/trigger_touch.rs"]
 mod trigger_touch;
-#[path = "input/wayland_route.rs"]
-mod wayland_route;
 
 pub(super) use client_gestures::ClientGestures;
 use client_gestures::{cancel_client_gesture, process_client_gesture};
-#[cfg(feature = "flutter")]
 pub(super) use flutter_route::begin_shell_window_grab;
-#[cfg(feature = "flutter")]
 use flutter_route::process_flutter_input_event;
-#[cfg(feature = "flutter")]
-use flutter_route::process_wayland_keyboard_transition_from;
-#[cfg(feature = "flutter")]
 pub(crate) use flutter_route::reconcile_flutter_pointer_route;
-#[cfg(feature = "flutter")]
 pub(super) use flutter_route::release_client_geometry_for_shell_grab;
-use wayland_route::process_wayland_input_event;
 
 /// Cancel the whole client sequence before retiring any of its surface routes.
 /// wl_touch.cancel is client-wide, not a per-slot or per-surface event.
@@ -130,7 +106,6 @@ pub(super) fn cancel_touch_for_surface(state: &mut RuntimeState, surface: &WlSur
             }
             current = smithay::wayland::compositor::get_parent(&candidate);
         }
-        #[cfg(feature = "flutter")]
         if frontend.owning_toplevel_surface(focus).as_ref() == Some(surface) {
             return true;
         }
@@ -143,37 +118,36 @@ pub(super) fn cancel_touch_for_surface(state: &mut RuntimeState, surface: &WlSur
                 .is_some_and(|focus| belongs_to_surface(focus))
         })
         .unwrap_or(false);
-    #[cfg(feature = "flutter")]
     let affected = affected
         || frontend.client_touch_routes.values().any(|route| {
             belongs_to_surface(&route.surface) || route.layer_root.as_ref() == Some(surface)
         });
     if affected {
         touch.cancel(state);
-        #[cfg(feature = "flutter")]
         {
             let frontend = state.frontend_mut();
             frontend.client_touch_routes.clear();
+            frontend.edge_swipe_candidates.clear();
             frontend.client_touch_frame_pending = false;
         }
     }
     affected
 }
 
-pub(super) fn touch_output_for_device<'a>(
-    frontend: &'a WaylandFrontend,
+fn resolve_touch_output_index(
+    frontend: &WaylandFrontend,
     device: &LibinputDevice,
-) -> Option<&'a super::WaylandOutput> {
+) -> Option<usize> {
     if let Some(name) = device.output_name() {
         return frontend
             .outputs
             .iter()
-            .find(|output| output.connector == name.as_ref());
+            .position(|output| output.connector == name.as_ref());
     }
     frontend
         .outputs
         .iter()
-        .find(|output| {
+        .position(|output| {
             ["DSI-", "eDP-", "LVDS-"]
                 .iter()
                 .any(|prefix| output.connector.starts_with(prefix))
@@ -182,8 +156,30 @@ pub(super) fn touch_output_for_device<'a>(
             frontend
                 .outputs
                 .iter()
-                .find(|output| output.logical_geometry == frontend.touch_bounds)
+                .position(|output| output.logical_geometry == frontend.touch_bounds)
         })
+}
+
+pub(super) fn touch_output_for_device<'a>(
+    frontend: &'a WaylandFrontend,
+    device: &LibinputDevice,
+) -> Option<&'a super::WaylandOutput> {
+    let sysname = device.sysname();
+    let cache = frontend.output_window_membership.touch_device_outputs();
+    if let Some(&cached) = cache.borrow().get(sysname) {
+        match cached {
+            Some((index, id)) => {
+                if let Some(output) = frontend.outputs.get(index).filter(|o| o.id == id) {
+                    return Some(output);
+                }
+            }
+            None => return None,
+        }
+    }
+    let resolved = resolve_touch_output_index(frontend, device)
+        .map(|index| (index, frontend.outputs[index].id));
+    cache.borrow_mut().insert(sysname.to_owned(), resolved);
+    resolved.map(|(index, _)| &frontend.outputs[index])
 }
 
 fn touch_device_mapping(
@@ -250,16 +246,11 @@ mod absolute_touch_bounds_tests {
     }
 }
 
-#[cfg(feature = "flutter")]
 const BTN_LEFT: u32 = 0x110;
-#[cfg(feature = "flutter")]
 const BTN_MIDDLE: u32 = 0x112;
-#[cfg(feature = "flutter")]
 const BTN_RIGHT: u32 = 0x111;
-#[cfg(feature = "flutter")]
 const MAX_CLIENT_POINTER_PRESSES: usize = 16;
 
-#[cfg(feature = "flutter")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ShellKeyStroke {
     pub(super) evdev_keycode: u32,
@@ -268,22 +259,18 @@ pub(super) struct ShellKeyStroke {
     pub(super) level3: Option<u32>,
 }
 
-#[cfg(feature = "flutter")]
 const XKB_KEYCODE_OFFSET: u32 = 8;
 
 /// The keys a character is typed with: the main block, keypad aside, so
 /// digits and signs come from the row a hand would use. The key between
 /// left Shift and Z comes last: only ISO keyboards have it, and a US layout
 /// elsewhere reads it as another key.
-#[cfg(feature = "flutter")]
 const SHELL_TEXT_KEY_GROUPS: [&[u32]; 2] = [&SHELL_MAIN_KEYS, &[KEY_102ND]];
 
-#[cfg(feature = "flutter")]
 const KEY_102ND: u32 = 86;
 
 /// Escape to Right Shift, then Space: evdev 1 to 54 and 57. 55 is the
 /// keypad's asterisk.
-#[cfg(feature = "flutter")]
 const SHELL_MAIN_KEYS: [u32; 55] = {
     let mut keys = [0; 55];
     let mut index = 0;
@@ -295,23 +282,37 @@ const SHELL_MAIN_KEYS: [u32; 55] = {
     keys
 };
 
+/// Bumped whenever `install_keyboard_settings` installs a replacement keymap so
+/// cached layout key tables never alias a reused keymap address.
+static SHELL_KEYMAP_REVISION: AtomicU64 = AtomicU64::new(0);
+
 /// Which key of the active layout types each character, alone, with Shift,
 /// with AltGr or with both. A layout types what it shows: `a` is the key
 /// right of Tab on AZERTY, `@` is AltGr with `ò` on the Italian layout.
-#[cfg(feature = "flutter")]
 struct ShellLayoutKeys {
-    state: xkb::State,
-    layout: xkb::LayoutIndex,
-    levels: Vec<(xkb::ModMask, bool, Option<u32>)>,
+    strokes: HashMap<char, ShellKeyStroke>,
 }
 
-#[cfg(feature = "flutter")]
+struct CachedShellLayoutKeys {
+    keymap_ptr: usize,
+    keymap_revision: u64,
+    layout: xkb::LayoutIndex,
+    keys: ShellLayoutKeys,
+}
+
+thread_local! {
+    static SHELL_LAYOUT_KEYS_CACHE: RefCell<Option<CachedShellLayoutKeys>> =
+        const { RefCell::new(None) };
+}
+
 impl ShellLayoutKeys {
     fn new(keymap: &xkb::Keymap, layout: xkb::LayoutIndex) -> Self {
         let shift = 1_u32
             .checked_shl(keymap.mod_get_index(xkb::MOD_NAME_SHIFT))
             .unwrap_or(0);
-        let mut levels = vec![(0, false, None), (shift, true, None)];
+        let mut levels = [(0, false, None), (shift, true, None), (0, false, None), (0, false, None)];
+        let mut level_count = 2usize;
+        let mut state = xkb::State::new(keymap);
         // AltGr is the right Alt key where it gives ISO_Level3_Shift, else
         // any key that does; the mask is what pressing it sets.
         const RIGHT_ALT: u32 = 100;
@@ -322,34 +323,30 @@ impl ShellLayoutKeys {
                 .any(|sym| sym.raw() == xkb::keysyms::KEY_ISO_Level3_Shift)
         });
         if let Some(evdev) = level3 {
-            let mut pressed = xkb::State::new(keymap);
-            pressed.update_key(
+            state.update_key(
                 Keycode::new(evdev + XKB_KEYCODE_OFFSET),
                 xkb::KeyDirection::Down,
             );
-            let mask = pressed.serialize_mods(xkb::STATE_MODS_DEPRESSED);
+            let mask = state.serialize_mods(xkb::STATE_MODS_DEPRESSED);
             if mask != 0 {
-                levels.push((mask, false, Some(evdev)));
-                levels.push((mask | shift, true, Some(evdev)));
+                levels[2] = (mask, false, Some(evdev));
+                levels[3] = (mask | shift, true, Some(evdev));
+                level_count = 4;
             }
         }
-        Self {
-            state: xkb::State::new(keymap),
-            layout,
-            levels,
-        }
-    }
-
-    fn stroke(&mut self, character: char) -> Option<ShellKeyStroke> {
+        let mut strokes = HashMap::with_capacity(128);
         // Plain and Shift before AltGr, and within each the main keys first.
-        for levels in [&self.levels[..2], &self.levels[2..]] {
+        for level_group in [&levels[..2], &levels[2..level_count]] {
             for keys in SHELL_TEXT_KEY_GROUPS {
-                for &(mask, shift, level3) in levels {
-                    self.state.update_mask(mask, 0, 0, 0, 0, self.layout);
+                for &(mask, shift, level3) in level_group {
+                    state.update_mask(mask, 0, 0, 0, 0, layout);
                     for &evdev in keys {
                         let keycode = Keycode::new(evdev + XKB_KEYCODE_OFFSET);
-                        if self.state.key_get_utf32(keycode) == u32::from(character) {
-                            return Some(ShellKeyStroke {
+                        let codepoint = state.key_get_utf32(keycode);
+                        if codepoint != 0
+                            && let Some(character) = char::from_u32(codepoint)
+                        {
+                            strokes.entry(character).or_insert(ShellKeyStroke {
                                 evdev_keycode: evdev,
                                 shift,
                                 level3,
@@ -359,30 +356,55 @@ impl ShellLayoutKeys {
                 }
             }
         }
-        None
+        Self { strokes }
+    }
+
+    fn stroke(&self, character: char) -> Option<ShellKeyStroke> {
+        self.strokes.get(&character).copied()
     }
 }
 
 /// The key that types each character of `text` in the active layout, none
 /// for a character it lacks.
-#[cfg(feature = "flutter")]
 fn shell_text_key_strokes(
     state: &mut RuntimeState,
     keyboard: &KeyboardHandle<RuntimeState>,
     text: &str,
 ) -> Vec<Option<ShellKeyStroke>> {
     keyboard.with_xkb_state(state, |context| {
-        let xkb = context.xkb().lock().unwrap();
+        let xkb = context
+            .xkb()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let layout = xkb.active_layout().0;
-        // SAFETY: the keymap and the states made from it end with this call.
-        let mut keys = ShellLayoutKeys::new(unsafe { xkb.keymap() }, layout);
-        text.chars()
-            .map(|character| keys.stroke(character))
-            .collect()
+        // SAFETY: the keymap reference ends with this closure; only the
+        // precomputed character table is retained across calls.
+        let keymap = unsafe { xkb.keymap() };
+        let keymap_ptr = keymap.get_raw_ptr() as usize;
+        let keymap_revision = SHELL_KEYMAP_REVISION.load(Ordering::Acquire);
+        SHELL_LAYOUT_KEYS_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let hit = cache.as_ref().is_some_and(|entry| {
+                entry.keymap_ptr == keymap_ptr
+                    && entry.keymap_revision == keymap_revision
+                    && entry.layout == layout
+            });
+            if !hit {
+                *cache = Some(CachedShellLayoutKeys {
+                    keymap_ptr,
+                    keymap_revision,
+                    layout,
+                    keys: ShellLayoutKeys::new(keymap, layout),
+                });
+            }
+            let keys = &cache.as_ref().expect("populated above").keys;
+            text.chars()
+                .map(|character| keys.stroke(character))
+                .collect()
+        })
     })
 }
 
-#[cfg(feature = "flutter")]
 fn shell_named_key_stroke(
     state: &mut RuntimeState,
     keyboard: &KeyboardHandle<RuntimeState>,
@@ -437,7 +459,6 @@ fn shell_named_key_stroke(
 
 /// A key of the seat keymap that types one character of shell-keyboard
 /// text, and the keymap layout it types the character in.
-#[cfg(feature = "flutter")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct PlannedShellStroke {
     pub(super) stroke: ShellKeyStroke,
@@ -448,7 +469,6 @@ pub(super) struct PlannedShellStroke {
 /// in another layout in the keymap's order, using [`ShellLayoutKeys`] (main
 /// keys, plain/Shift before AltGr, keypad excluded). `None` when no layout
 /// types the character that way.
-#[cfg(feature = "flutter")]
 fn plan_shell_text_stroke(
     keymap: &xkb::Keymap,
     active: u32,
@@ -465,7 +485,6 @@ fn plan_shell_text_stroke(
 }
 
 /// Plans every character of `text` against the seat keymap as it is now.
-#[cfg(feature = "flutter")]
 fn plan_shell_text(
     state: &mut RuntimeState,
     keyboard: &KeyboardHandle<RuntimeState>,
@@ -486,7 +505,6 @@ fn plan_shell_text(
 /// Types one planned key. A key of another layout types with that layout
 /// locked around it, as a layout switch reaches clients, and the active
 /// layout back after it; the shell is not told of the passing switch.
-#[cfg(feature = "flutter")]
 fn inject_planned_shell_stroke(
     state: &mut RuntimeState,
     keyboard: &KeyboardHandle<RuntimeState>,
@@ -516,7 +534,6 @@ fn inject_planned_shell_stroke(
 /// then the seat keymap again, which reaches clients without text-input,
 /// Xwayland's among them. Only a client window takes them: not the shell,
 /// which reads text from the seat keymap, and not a locked session.
-#[cfg(feature = "flutter")]
 fn inject_unplanned_shell_text(
     state: &mut RuntimeState,
     keyboard: &KeyboardHandle<RuntimeState>,
@@ -550,7 +567,6 @@ fn inject_unplanned_shell_text(
 
 /// Printable ASCII on a US keyboard: each row from its first evdev key,
 /// plain and with Shift.
-#[cfg(feature = "flutter")]
 const US_KEY_ROWS: [(u32, &str, &str); 4] = [
     (2, "1234567890-=", "!@#$%^&*()_+"),
     (16, "qwertyuiop[]", "QWERTYUIOP{}"),
@@ -559,7 +575,6 @@ const US_KEY_ROWS: [(u32, &str, &str); 4] = [
 ];
 
 /// The key a US keyboard types `character` on.
-#[cfg(feature = "flutter")]
 fn us_key_stroke(character: char) -> Option<ShellKeyStroke> {
     if character == ' ' {
         return Some(ShellKeyStroke {
@@ -586,7 +601,6 @@ fn us_key_stroke(character: char) -> Option<ShellKeyStroke> {
 /// Whether `text` types on the keys a US keyboard has it on, in the active
 /// layout: as every client reads keys, also one that reads only keycodes
 /// through a US map of its own, as Droidloom's Android apps do.
-#[cfg(feature = "flutter")]
 fn types_on_us_keys(active: u32, planned: &[(char, Option<PlannedShellStroke>)]) -> bool {
     planned.iter().all(|(character, planned)| {
         planned.is_some_and(|planned| {
@@ -602,7 +616,6 @@ fn types_on_us_keys(active: u32, planned: &[(char, Option<PlannedShellStroke>)])
 /// speaking text-input, Xwayland's clients and terminals among them, it is
 /// typed on the keymap's keys in whichever layout has them, and the rest
 /// with keysyms of its own.
-#[cfg(feature = "flutter")]
 fn type_or_commit_shell_text(
     state: &mut RuntimeState,
     keyboard: &KeyboardHandle<RuntimeState>,
@@ -622,7 +635,6 @@ fn type_or_commit_shell_text(
     type_shell_text(state, keyboard, text, time)
 }
 
-#[cfg(feature = "flutter")]
 fn inject_shell_key_stroke(
     state: &mut RuntimeState,
     keyboard: &KeyboardHandle<RuntimeState>,
@@ -679,7 +691,6 @@ fn inject_shell_key_stroke(
     delivered
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn inject_shell_key_transition(
     state: &mut RuntimeState,
     keyboard: &KeyboardHandle<RuntimeState>,
@@ -709,7 +720,6 @@ pub(super) fn inject_shell_key_transition(
 
 /// Linux evdev `KEY_BACK`: a phone's hardware Back key. XKB names it
 /// `XF86Back`, and Android, including Droidloom, maps it to `KEYCODE_BACK`.
-#[cfg(feature = "flutter")]
 const EVDEV_KEY_BACK: u32 = 158;
 
 /// Delivers the system Back action to a client window as one Back key tap.
@@ -718,7 +728,6 @@ const EVDEV_KEY_BACK: u32 = 158;
 /// navigation back, so the action follows keyboard focus like Android's own
 /// Back. A dialog of the same client that already holds the focus keeps it:
 /// Back belongs to whatever the application presents on top.
-#[cfg(feature = "flutter")]
 pub(super) fn navigate_back(state: &mut RuntimeState, window: &smithay::desktop::Window) -> bool {
     let (keyboard, time, focused) = {
         let frontend = state.frontend();
@@ -755,7 +764,6 @@ pub(super) fn navigate_back(state: &mut RuntimeState, window: &smithay::desktop:
     )
 }
 
-#[cfg(feature = "flutter")]
 /// Turn one shell-keyboard intent into complete virtual key lifecycles.
 ///
 /// These transitions enter the same focus, XKB, shortcut, Flutter and Wayland
@@ -813,7 +821,10 @@ pub(crate) fn dispatch_shell_keyboard(
                     false
                 }
                 None => {
-                    // No text-input: erase the word with keys and retype it.
+                    // No text-input, or a Wayland client without surrounding
+                    // text support: erase the word with BackSpace keys and
+                    // retype it, using commit_string only if the active layout
+                    // lacks a character.
                     let Some(backspace) = shell_named_key_stroke(state, &keyboard, "BackSpace")
                     else {
                         return false;
@@ -821,11 +832,24 @@ pub(crate) fn dispatch_shell_keyboard(
                     for _ in replaced.chars() {
                         inject_shell_key_stroke(state, &keyboard, backspace, false, time);
                     }
-                    type_shell_text(state, &keyboard, text, time)
+                    if text.is_empty() {
+                        true
+                    } else {
+                        type_or_commit_shell_text(state, &keyboard, text, time)
+                    }
                 }
             }
         }
         super::super::wire::KeyboardCommand::Key { key, ctrl, phase } => {
+            if matches!(key.as_str(), "Return" | "Enter")
+                && !*ctrl
+                && matches!(phase, super::super::wire::KeyboardKeyPhase::Tap)
+                && !keyboard.modifier_state().alt
+                && state.frontend().shell_keyboard_editor_multiline()
+                && let Some(delivered) = state.frontend_mut().commit_shell_keyboard_text(None, "\n")
+            {
+                return delivered;
+            }
             let Some(stroke) = shell_named_key_stroke(state, &keyboard, key) else {
                 warn!(%key, "ignored unsupported shell keyboard key");
                 return false;
@@ -847,7 +871,6 @@ pub(crate) fn dispatch_shell_keyboard(
 
 /// Types `text` key by key through the seat keymap, in order; characters no
 /// layout has go with keysyms of their own.
-#[cfg(feature = "flutter")]
 fn type_shell_text(
     state: &mut RuntimeState,
     keyboard: &KeyboardHandle<RuntimeState>,
@@ -869,7 +892,6 @@ fn type_shell_text(
     delivered
 }
 
-#[cfg(feature = "flutter")]
 #[derive(Clone)]
 pub(super) struct ClientInputRoute {
     window: Option<smithay::desktop::Window>,
@@ -878,6 +900,9 @@ pub(super) struct ClientInputRoute {
     region: InputWindowRegion,
     layout_index: usize,
     scene_origin: Point<f64, Logical>,
+    /// Flat single-surface hit-test cache (`None` when the surface has
+    /// subsurfaces, a custom multi-rect input region, or no view yet).
+    fast_rect_hit: Option<FastRectHit>,
 }
 
 /// A pointer press serial that was actually delivered to a Wayland client.
@@ -886,7 +911,6 @@ pub(super) struct ClientInputRoute {
 /// tiny, physically-bounded list lets XDG move/resize validate a later button
 /// in a multi-button grab, and preserves the atlas-routed focus used when the
 /// event was delivered.
-#[cfg(feature = "flutter")]
 pub(super) struct ClientPointerPress {
     serial: Serial,
     button: u32,
@@ -898,13 +922,11 @@ pub(super) struct ClientPointerPress {
 /// deliberately clicks the same toplevel again. Clients may destroy and
 /// recreate their protocol constraint after receiving `unlocked`; keying this
 /// policy to the window keeps those replacement constraints inactive too.
-#[cfg(feature = "flutter")]
 #[derive(Debug, Default)]
 pub(super) struct PointerConstraintEscape {
     released_window_id: Option<u64>,
 }
 
-#[cfg(feature = "flutter")]
 impl PointerConstraintEscape {
     fn release_window(&mut self, window_id: u64) {
         self.released_window_id = Some(window_id);
@@ -933,7 +955,23 @@ impl PointerConstraintEscape {
     }
 }
 
-#[cfg(feature = "flutter")]
+/// Fast-path hit resolution for flat surfaces without subsurfaces or complex
+/// input regions.
+///
+/// Returns:
+/// - `Some(Some(origin))`: fast path hit at `origin` (O(1), no tree walk)
+/// - `Some(None)`: fast path definitively missed (O(1), no tree walk)
+/// - `None`: ineligible for fast path; caller must fall back to
+///   `under_from_surface_tree`.
+#[inline]
+fn resolve_fast_rect_hit(
+    fast_rect_hit: Option<FastRectHit>,
+    local_point: Point<f64, Logical>,
+) -> Option<Option<Point<i32, Logical>>> {
+    let hit = fast_rect_hit?;
+    Some(hit.contains(local_point).then_some(hit.origin))
+}
+
 impl ClientInputRoute {
     fn mapped_position(&self, position: Point<f64, Logical>) -> Point<f64, Logical> {
         let scene_position = position - self.scene_origin;
@@ -949,6 +987,13 @@ impl ClientInputRoute {
         position: Point<f64, Logical>,
     ) -> Option<(ClientSurface, Point<f64, Logical>)> {
         let local_point = self.mapped_position(position);
+        if let Some(fast_origin) = resolve_fast_rect_hit(self.fast_rect_hit, local_point) {
+            let local_origin = fast_origin?;
+            return Some((
+                self.surface.clone().into(),
+                position - local_point + local_origin.to_f64(),
+            ));
+        }
         let (surface, local_origin) =
             under_from_surface_tree(&self.surface, local_point, (0, 0), WindowSurfaceType::ALL)?;
         Some((
@@ -959,6 +1004,13 @@ impl ClientInputRoute {
 
     fn focus_at(&self, position: Point<f64, Logical>) -> (ClientSurface, Point<f64, Logical>) {
         let local_point = self.mapped_position(position);
+        if let Some(fast_origin) = resolve_fast_rect_hit(self.fast_rect_hit, local_point) {
+            let local_origin = fast_origin.unwrap_or_else(|| (0, 0).into());
+            return (
+                self.surface.clone().into(),
+                position - local_point + local_origin.to_f64(),
+            );
+        }
         let (surface, local_origin) =
             under_from_surface_tree(&self.surface, local_point, (0, 0), WindowSurfaceType::ALL)
                 .unwrap_or_else(|| (self.surface.clone(), (0, 0).into()));
@@ -979,6 +1031,13 @@ impl ClientInputRoute {
             position,
         );
         let local_point = location - origin;
+        if let Some(fast_origin) = resolve_fast_rect_hit(self.fast_rect_hit, local_point) {
+            let local_origin = fast_origin.unwrap_or_else(|| (0, 0).into());
+            return (
+                (self.surface.clone().into(), origin + local_origin.to_f64()),
+                location,
+            );
+        }
         let (surface, local_origin) =
             under_from_surface_tree(&self.surface, local_point, (0, 0), WindowSurfaceType::ALL)
                 .unwrap_or_else(|| (self.surface.clone(), (0, 0).into()));
@@ -987,9 +1046,18 @@ impl ClientInputRoute {
         // the texture does not scale input deltas or add the mobile strip.
         ((surface.into(), origin + local_origin.to_f64()), location)
     }
+
+    fn touch_location(&self, position: Point<f64, Logical>) -> Point<f64, Logical> {
+        projected_touch_point(
+            self.region.rect,
+            self.region.source_rect,
+            self.scene_origin,
+            position,
+        )
+        .0
+    }
 }
 
-#[cfg(feature = "flutter")]
 fn projected_touch_point(
     rect: super::super::wire::InputRect,
     source: super::super::wire::InputRect,
@@ -1006,7 +1074,7 @@ fn projected_touch_point(
     (origin + Point::from((x, y)), origin)
 }
 
-#[cfg(all(test, feature = "flutter"))]
+#[cfg(test)]
 mod layout_key_tests {
     use super::*;
 
@@ -1035,7 +1103,7 @@ mod layout_key_tests {
 
     #[test]
     fn each_layout_types_its_own_characters() {
-        let mut us = keys("us");
+        let us = keys("us");
         assert_eq!(us.stroke('a'), stroke(30, false, None));
         assert_eq!(us.stroke('A'), stroke(30, true, None));
         assert_eq!(us.stroke('1'), stroke(2, false, None));
@@ -1045,7 +1113,7 @@ mod layout_key_tests {
         assert_eq!(us.stroke('*'), stroke(9, true, None));
         assert_eq!(us.stroke('<'), stroke(51, true, None));
 
-        let mut azerty = keys("fr");
+        let azerty = keys("fr");
         assert_eq!(azerty.stroke('a'), stroke(16, false, None));
         assert_eq!(azerty.stroke('q'), stroke(30, false, None));
         assert_eq!(azerty.stroke('1'), stroke(2, true, None));
@@ -1054,14 +1122,14 @@ mod layout_key_tests {
         assert_eq!(azerty.stroke('*'), stroke(43, false, None));
         assert_eq!(azerty.stroke('<'), stroke(86, false, None));
 
-        let mut italian = keys("it");
+        let italian = keys("it");
         assert_eq!(italian.stroke('-'), stroke(53, false, None));
         assert_eq!(italian.stroke('è'), stroke(26, false, None));
         assert_eq!(italian.stroke('@'), stroke(16, false, Some(100)));
     }
 }
 
-#[cfg(all(test, feature = "flutter"))]
+#[cfg(test)]
 mod touch_projection_tests {
     use super::super::super::wire::InputRect;
     use super::*;
@@ -1100,10 +1168,74 @@ mod touch_projection_tests {
         assert_eq!(second_origin, captured_origin);
         assert_eq!(second - captured_origin, Point::from((512.0, 288.0)));
     }
+
+    #[test]
+    fn fast_rect_hit_resolves_flat_hits_misses_and_signals_fallback() {
+        let hit = FastRectHit {
+            origin: Point::from((5, 10)),
+            rect: Rectangle::from_size((200, 100).into()),
+        };
+        assert_eq!(
+            resolve_fast_rect_hit(Some(hit), Point::from((5.0, 10.0))),
+            Some(Some(Point::from((5, 10))))
+        );
+        assert_eq!(
+            resolve_fast_rect_hit(Some(hit), Point::from((204.5, 109.5))),
+            Some(Some(Point::from((5, 10))))
+        );
+        assert_eq!(
+            resolve_fast_rect_hit(Some(hit), Point::from((205.0, 10.0))),
+            Some(None)
+        );
+        assert_eq!(
+            resolve_fast_rect_hit(Some(hit), Point::from((4.9, 10.0))),
+            Some(None)
+        );
+        // Subsurface / custom non-rect input region sets fast_rect_hit = None -> fallback.
+        assert_eq!(resolve_fast_rect_hit(None, Point::from((50.0, 50.0))), None);
+    }
 }
 
-#[cfg(feature = "flutter")]
 impl WaylandFrontend {
+    fn sync_cached_route_fast_rect_hit(&mut self, surface: &WlSurface, hit: Option<FastRectHit>) {
+        if let Some(route) = self.client_input_route_cache.as_mut()
+            && &route.surface == surface
+        {
+            route.fast_rect_hit = hit;
+        }
+        if let Some(route) = self.client_pointer_capture.as_mut()
+            && &route.surface == surface
+        {
+            route.fast_rect_hit = hit;
+        }
+        for route in self.client_touch_routes.values_mut() {
+            if &route.surface == surface {
+                route.fast_rect_hit = hit;
+            }
+        }
+    }
+
+    /// Invalidates cached flat hit rects on `ancestor` and any higher parents
+    /// when a subsurface child commits or is detached.
+    pub(super) fn invalidate_ancestor_fast_rect_hits(&mut self, ancestor: &WlSurface) {
+        let mut current = Some(ancestor.clone());
+        while let Some(surface) = current {
+            self.surfaces.set_fast_rect_hit(surface.id(), None);
+            self.sync_cached_route_fast_rect_hit(&surface, None);
+            current = get_parent(&surface);
+        }
+    }
+
+    /// Recomputes the flat rect hit-test cache after `surface` commits and
+    /// clears any cached fast rect on parent surfaces that now hold children.
+    pub(super) fn refresh_surface_fast_rect_hit(&mut self, surface: &WlSurface) {
+        let hit = FastRectHit::compute_for_surface(surface);
+        self.surfaces.set_fast_rect_hit(surface.id(), hit);
+        self.sync_cached_route_fast_rect_hit(surface, hit);
+        if let Some(parent) = get_parent(surface) {
+            self.invalidate_ancestor_fast_rect_hits(&parent);
+        }
+    }
     #[cfg(feature = "xwayland")]
     pub(super) fn invalidate_window_input_routes(&mut self, window: &smithay::desktop::Window) {
         if self
@@ -1134,6 +1266,9 @@ impl WaylandFrontend {
     }
 
     pub(super) fn pointer_constraint_released_for_surface(&self, surface: &WlSurface) -> bool {
+        if self.pointer_constraint_escape.released_window_id.is_none() {
+            return false;
+        }
         self.window_id_for_input_surface(surface)
             .is_some_and(|window_id| self.pointer_constraint_escape.suppresses_window(window_id))
     }
@@ -1207,20 +1342,17 @@ impl WaylandFrontend {
     }
 }
 
-#[cfg(feature = "flutter")]
 enum InputTarget {
     Flutter,
     Client(ClientInputRoute),
 }
 
-#[cfg(feature = "flutter")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SuperPointerAction {
     Move,
     Resize,
 }
 
-#[cfg(feature = "flutter")]
 fn super_pointer_action(logo: bool, button: u32) -> Option<SuperPointerAction> {
     if !logo {
         return None;
@@ -1232,7 +1364,6 @@ fn super_pointer_action(logo: bool, button: u32) -> Option<SuperPointerAction> {
     }
 }
 
-#[cfg(feature = "flutter")]
 fn resize_edge_for_geometry(
     pointer: Point<f64, Logical>,
     geometry: Rectangle<i32, Logical>,
@@ -1247,20 +1378,17 @@ fn resize_edge_for_geometry(
     }
 }
 
-#[cfg(feature = "flutter")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RoutedPointerTarget {
     Flutter,
     Client(u64),
 }
 
-#[cfg(feature = "flutter")]
 pub(super) struct PointerMotionTarget {
     routed: RoutedPointerTarget,
     focus: Option<(ClientSurface, Point<f64, Logical>)>,
 }
 
-#[cfg(feature = "flutter")]
 impl PointerMotionTarget {
     pub(super) const FLUTTER: Self = Self {
         routed: RoutedPointerTarget::Flutter,
@@ -1268,9 +1396,16 @@ impl PointerMotionTarget {
     };
 
     pub(super) fn client(route: &ClientInputRoute, position: Point<f64, Logical>) -> Self {
+        Self::client_with_focus(route, route.focus_at(position))
+    }
+
+    pub(super) fn client_with_focus(
+        route: &ClientInputRoute,
+        focus: (ClientSurface, Point<f64, Logical>),
+    ) -> Self {
         Self {
             routed: RoutedPointerTarget::Client(route.region.surface_id),
-            focus: Some(route.focus_at(position)),
+            focus: Some(focus),
         }
     }
 }
@@ -1305,7 +1440,6 @@ fn retired_key_consumes_transition(
     }
 }
 
-#[cfg(feature = "flutter")]
 fn retired_pointer_button_consumes_transition(
     retired: &mut HashSet<u32>,
     button: u32,
@@ -1328,7 +1462,6 @@ fn update_pressed_buttons(buttons: &mut HashSet<u32>, button: u32, state: Button
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn retire_flutter_generation_keys(
     active: &mut HashSet<u32>,
     retired: &mut HashSet<u32>,
@@ -1336,7 +1469,6 @@ pub(super) fn retire_flutter_generation_keys(
     retired.extend(active.drain());
 }
 
-#[cfg(feature = "flutter")]
 fn route_shell_key_transition(
     held: &mut HashSet<u32>,
     keycode: u32,
@@ -1349,7 +1481,6 @@ fn route_shell_key_transition(
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn region_accepts_input(
     region: &InputWindowRegion,
     position: Point<f64, Logical>,
@@ -1360,7 +1491,6 @@ pub(super) fn region_accepts_input(
         && region.window_id == region.object_id
 }
 
-#[cfg(feature = "flutter")]
 fn software_keyboard_owns_touch(
     layout: Option<&InputLayoutSnapshot>,
     scene_position: Point<f64, Logical>,
@@ -1373,7 +1503,6 @@ fn software_keyboard_owns_touch(
     })
 }
 
-#[cfg(feature = "flutter")]
 impl WaylandFrontend {
     fn client_input_route_is_live(&self, route: &ClientInputRoute) -> bool {
         // Window unmap paths invalidate their cached routes explicitly. The
@@ -1395,6 +1524,13 @@ impl WaylandFrontend {
         &mut self,
         position: Point<f64, Logical>,
     ) -> Option<&ClientInputRoute> {
+        self.input_route_with_focus(position).map(|(route, _)| route)
+    }
+
+    pub(super) fn input_route_with_focus(
+        &mut self,
+        position: Point<f64, Logical>,
+    ) -> Option<(&ClientInputRoute, Option<(ClientSurface, Point<f64, Logical>)>)> {
         let layout = self.input_layout.as_ref()?;
         let scene_position = position - self.atlas_origin;
         if layout.exclusive_shell()
@@ -1406,94 +1542,125 @@ impl WaylandFrontend {
             return None;
         }
 
-        // Local Flutter windows participate in the same front-to-back window
-        // region list as client surfaces. They intentionally have no Smithay
-        // input target: once the topmost hit is local, stop traversal so a
-        // covered Wayland client cannot receive the event through it.
-        if layout
-            .windows
-            .iter()
-            .find(|region| region_accepts_input(region, scene_position))
-            .is_some_and(|region| self.local_windows.contains(region.window_id))
-        {
-            self.client_input_route_cache = None;
-            return None;
-        }
-
         // Pointer samples commonly arrive much faster than Flutter layout
         // snapshots. Reuse the fully validated route while it remains the
         // topmost candidate instead of walking Space and the surface tree at
         // input frequency. Regions preceding it still need a cheap geometry
-        // check because windows are ordered front-to-back and may overlap.
-        let cached_is_valid = self.client_input_route_cache.as_ref().is_some_and(|route| {
-            region_accepts_input(&route.region, scene_position)
-                && route.focus_at_if_hit(position).is_some()
-                && layout
-                    .windows
-                    .get(..route.layout_index)
-                    .is_some_and(|higher_regions| {
-                        !higher_regions
-                            .iter()
-                            .any(|region| region_accepts_input(region, scene_position))
-                    })
-                && self.client_input_route_is_live(route)
+        // check because windows are ordered front-to-back and may overlap,
+        // including local Flutter windows sitting above it.
+        let cached_focus = self.client_input_route_cache.as_ref().and_then(|route| {
+            if !region_accepts_input(&route.region, scene_position) {
+                return None;
+            }
+            let higher_hit = layout
+                .windows
+                .get(..route.layout_index)
+                .is_none_or(|higher_regions| {
+                    higher_regions
+                        .iter()
+                        .any(|region| region_accepts_input(region, scene_position))
+                });
+            if higher_hit || !self.client_input_route_is_live(route) {
+                return None;
+            }
+            route.focus_at_if_hit(position)
         });
-        if cached_is_valid {
-            return self.client_input_route_cache.as_ref();
+        if let Some(focus) = cached_focus {
+            return self
+                .client_input_route_cache
+                .as_ref()
+                .map(|route| (route, Some(focus)));
         }
 
-        let route = layout
-            .windows
-            .iter()
-            .enumerate()
-            .find_map(|(layout_index, region)| {
-                if !region_accepts_input(region, scene_position) {
-                    return None;
-                }
-                let surface = self.surfaces_by_id.get(&region.surface_id).cloned()?;
-                if self.input_method.owns_popup_surface(&surface) {
-                    return Some(ClientInputRoute {
+        let mut hit_local_window = false;
+        let mut resolved = None;
+        for (layout_index, region) in layout.windows.iter().enumerate() {
+            if !region_accepts_input(region, scene_position) {
+                continue;
+            }
+            // Local Flutter windows participate in the same front-to-back
+            // window region list as client surfaces. They intentionally have
+            // no Smithay input target: once the topmost hit is local, stop
+            // traversal so a covered Wayland client cannot receive the event
+            // through it.
+            if self.local_windows.contains(region.window_id) {
+                hit_local_window = true;
+                break;
+            }
+            let Some(surface) = self.surfaces_by_id.get(&region.surface_id).cloned() else {
+                continue;
+            };
+            let fast_rect_hit = self.surfaces.fast_rect_hit(&surface.id());
+            if self.input_method.owns_popup_surface(&surface) {
+                resolved = Some((
+                    ClientInputRoute {
                         window: None,
                         layer_root: None,
                         surface,
                         region: *region,
                         layout_index,
                         scene_origin: self.atlas_origin,
-                    });
-                }
-                if let Some((layer_root, _)) = self.layer_root_surface(&surface) {
-                    if self.surface_id(&layer_root) != Some(region.window_id) {
-                        return None;
-                    }
-                    let route = ClientInputRoute {
-                        window: None,
-                        layer_root: Some(layer_root),
-                        surface,
-                        region: *region,
-                        layout_index,
-                        scene_origin: self.atlas_origin,
-                    };
-                    return route.focus_at_if_hit(position).is_some().then_some(route);
-                }
-                let window = self.window_for_id(region.window_id)?;
-                let root_surface = self.window_root_surface(&window)?;
-                if self.owning_toplevel_surface(&surface).as_ref() != Some(&root_surface) {
-                    return None;
+                        fast_rect_hit,
+                    },
+                    None,
+                ));
+                break;
+            }
+            if let Some((layer_root, _)) = self.layer_root_surface(&surface) {
+                if self.surface_id(&layer_root) != Some(region.window_id) {
+                    continue;
                 }
                 let route = ClientInputRoute {
-                    window: Some(window.clone()),
-                    layer_root: None,
+                    window: None,
+                    layer_root: Some(layer_root),
                     surface,
                     region: *region,
                     layout_index,
                     scene_origin: self.atlas_origin,
+                    fast_rect_hit,
                 };
-                route.focus_at_if_hit(position).is_some().then_some(route)
-            });
+                let Some(focus) = route.focus_at_if_hit(position) else {
+                    continue;
+                };
+                resolved = Some((route, Some(focus)));
+                break;
+            }
+            let Some(window) = self.window_for_id(region.window_id) else {
+                continue;
+            };
+            let Some(root_surface) = self.window_root_surface(&window) else {
+                continue;
+            };
+            if self.owning_toplevel_surface(&surface).as_ref() != Some(&root_surface) {
+                continue;
+            }
+            let route = ClientInputRoute {
+                window: Some(window),
+                layer_root: None,
+                surface,
+                region: *region,
+                layout_index,
+                scene_origin: self.atlas_origin,
+                fast_rect_hit,
+            };
+            let Some(focus) = route.focus_at_if_hit(position) else {
+                continue;
+            };
+            resolved = Some((route, Some(focus)));
+            break;
+        }
 
-        if let Some(route) = route {
+        if hit_local_window {
+            self.client_input_route_cache = None;
+            return None;
+        }
+
+        if let Some((route, focus)) = resolved {
             self.client_input_route_cache = Some(route);
-            return self.client_input_route_cache.as_ref();
+            return self
+                .client_input_route_cache
+                .as_ref()
+                .map(|route| (route, focus));
         }
 
         None
@@ -1521,32 +1688,24 @@ impl WaylandFrontend {
             .filter(|region| self.local_windows.contains(region.window_id))
     }
 
-    fn touch_window_target_at(&self, position: Point<f64, Logical>) -> Option<TouchWindowTarget> {
-        let layout = self.input_layout.as_ref()?;
-        let scene_position = position - self.atlas_origin;
-        if layout.exclusive_shell()
-            || layout
-                .shell_regions
-                .iter()
-                .any(|region| region.contains(scene_position.x, scene_position.y))
-        {
-            return None;
-        }
-        let region = layout
-            .windows
-            .iter()
-            .find(|region| region_accepts_input(region, scene_position))?;
-        let geometry = if self.local_windows.contains(region.window_id) {
-            self.local_flutter_window_geometry(region.window_id)?
-        } else {
-            let window = self.window_for_id(region.window_id)?;
-            let geometry = self.window_geometry_target(&window);
+    fn touch_window_target_for_region(
+        &self,
+        region: &InputWindowRegion,
+        scene_position: Point<f64, Logical>,
+        window: Option<&smithay::desktop::Window>,
+    ) -> Option<TouchWindowTarget> {
+        let geometry = if let Some(window) = window {
+            let geometry = self.window_geometry_target(window);
             super::super::wire::WindowGeometry {
                 x: f64::from(geometry.loc.x),
                 y: f64::from(geometry.loc.y),
                 width: f64::from(geometry.size.w),
                 height: f64::from(geometry.size.h),
             }
+        } else if self.local_windows.contains(region.window_id) {
+            self.local_flutter_window_geometry(region.window_id)?
+        } else {
+            return None;
         };
         Some(TouchWindowTarget {
             window_id: region.window_id,
@@ -1567,6 +1726,117 @@ impl WaylandFrontend {
         })
     }
 
+    fn touch_down_hit_test(
+        &mut self,
+        position: Point<f64, Logical>,
+    ) -> (Option<TouchWindowTarget>, InputTarget) {
+        let Some(layout) = self.input_layout.as_ref() else {
+            return (None, InputTarget::Flutter);
+        };
+        let scene_position = position - self.atlas_origin;
+        if layout.exclusive_shell()
+            || layout
+                .shell_regions
+                .iter()
+                .any(|region| region.contains(scene_position.x, scene_position.y))
+        {
+            return (None, InputTarget::Flutter);
+        }
+
+        let mut first_region_seen = false;
+        let mut touch_target = None;
+        let mut hit_local_window = false;
+        let mut resolved = None;
+        for (layout_index, region) in layout.windows.iter().enumerate() {
+            if !region_accepts_input(region, scene_position) {
+                continue;
+            }
+            if self.local_windows.contains(region.window_id) {
+                if !first_region_seen {
+                    touch_target =
+                        self.touch_window_target_for_region(region, scene_position, None);
+                }
+                hit_local_window = true;
+                break;
+            }
+            let window = self.window_for_id(region.window_id);
+            if !first_region_seen {
+                first_region_seen = true;
+                touch_target = window.as_ref().and_then(|window| {
+                    self.touch_window_target_for_region(region, scene_position, Some(window))
+                });
+            }
+            let Some(surface) = self.surfaces_by_id.get(&region.surface_id).cloned() else {
+                continue;
+            };
+            let fast_rect_hit = self.surfaces.fast_rect_hit(&surface.id());
+            if self.input_method.owns_popup_surface(&surface) {
+                resolved = Some(ClientInputRoute {
+                    window: None,
+                    layer_root: None,
+                    surface,
+                    region: *region,
+                    layout_index,
+                    scene_origin: self.atlas_origin,
+                    fast_rect_hit,
+                });
+                break;
+            }
+            if let Some((layer_root, _)) = self.layer_root_surface(&surface) {
+                if self.surface_id(&layer_root) != Some(region.window_id) {
+                    continue;
+                }
+                let route = ClientInputRoute {
+                    window: None,
+                    layer_root: Some(layer_root),
+                    surface,
+                    region: *region,
+                    layout_index,
+                    scene_origin: self.atlas_origin,
+                    fast_rect_hit,
+                };
+                if route.focus_at_if_hit(position).is_none() {
+                    continue;
+                }
+                resolved = Some(route);
+                break;
+            }
+            let Some(window) = window else {
+                continue;
+            };
+            let Some(root_surface) = self.window_root_surface(&window) else {
+                continue;
+            };
+            if self.owning_toplevel_surface(&surface).as_ref() != Some(&root_surface) {
+                continue;
+            }
+            let route = ClientInputRoute {
+                window: Some(window),
+                layer_root: None,
+                surface,
+                region: *region,
+                layout_index,
+                scene_origin: self.atlas_origin,
+                fast_rect_hit,
+            };
+            if route.focus_at_if_hit(position).is_none() {
+                continue;
+            }
+            resolved = Some(route);
+            break;
+        }
+
+        if hit_local_window {
+            self.client_input_route_cache = None;
+            return (touch_target, InputTarget::Flutter);
+        }
+        if let Some(route) = resolved {
+            self.client_input_route_cache = Some(route.clone());
+            return (touch_target, InputTarget::Client(route));
+        }
+        (touch_target, InputTarget::Flutter)
+    }
+
     fn input_target(&mut self, position: Point<f64, Logical>) -> InputTarget {
         self.input_route(position)
             .cloned()
@@ -1575,7 +1845,6 @@ impl WaylandFrontend {
 
     /// While the phone is locked, only the calls app's window shown over the
     /// lock screen takes input; everything else goes to the lock screen.
-    #[cfg(feature = "flutter")]
     fn locked_input_target(&mut self, position: Point<f64, Logical>) -> InputTarget {
         match self.input_target(position) {
             InputTarget::Client(route)
@@ -1594,9 +1863,10 @@ impl WaylandFrontend {
         &mut self,
         position: Point<f64, Logical>,
     ) -> PointerMotionTarget {
-        self.input_route(position)
-            .map_or(PointerMotionTarget::FLUTTER, |route| {
-                PointerMotionTarget::client(route, position)
+        self.input_route_with_focus(position)
+            .map_or(PointerMotionTarget::FLUTTER, |(route, focus)| {
+                let focus = focus.unwrap_or_else(|| route.focus_at(position));
+                PointerMotionTarget::client_with_focus(route, focus)
             })
     }
 }
@@ -1619,12 +1889,23 @@ pub(in super::super) fn init_libinput(
     // the loop's next turn instead of waiting for unrelated input.
     let lifecycle_context = context.clone();
     let backend = LibinputBatchSource::new(context);
+    let mut had_user_activity = false;
     event_loop
         .handle()
-        .insert_source(backend, |event, batch, state| {
+        .insert_source(backend, move |event, batch, state| {
             match event {
                 InputBatchEvent::Input(event) => {
-                    batch.flush_clients |= process_input_event(state, event);
+                    batch.flush_clients |=
+                        process_input_event(state, event, &mut had_user_activity);
+                }
+                InputBatchEvent::PointerMotion(motion) => {
+                    had_user_activity = true;
+                    batch.flush_clients |= flutter_route::route_relative_pointer_motion(
+                        state,
+                        motion.delta,
+                        motion.delta_unaccel,
+                        motion.time,
+                    );
                 }
                 // libinput is independent from the Wayland client socket
                 // source. Flush after the source has drained the complete batch:
@@ -1632,6 +1913,9 @@ pub(in super::super) fn init_libinput(
                 // samples costs one non-blocking socket flush instead of one
                 // syscall per event.
                 InputBatchEvent::Complete => {
+                    if std::mem::take(&mut had_user_activity) {
+                        state.note_user_activity();
+                    }
                     if batch.flush_clients
                         && let Some(frontend) = state.wayland.as_mut()
                         && let Err(error) = frontend.display_handle.flush_clients()
@@ -1650,7 +1934,6 @@ impl WaylandFrontend {
     }
 
     pub(in super::super) fn resume_input_session(&mut self) -> Result<(), &'static str> {
-        #[cfg(feature = "flutter")]
         self.input_rescan.request();
         self.libinput
             .resume()
@@ -1659,13 +1942,11 @@ impl WaylandFrontend {
 }
 
 /// KEY_VOLUMEDOWN and KEY_VOLUMEUP with the XKB offset.
-#[cfg(feature = "flutter")]
 const VOLUME_KEYS: [u32; 2] = [114 + 8, 115 + 8];
 
 /// Whether the mobile shell's phone panel is dark. Only the power button and
 /// KEY_WAKEUP light it then: volume keys and shoulder triggers brushed in a
 /// pocket must not.
-#[cfg(feature = "flutter")]
 pub(super) fn phone_panel_dark(state: &RuntimeState) -> bool {
     state
         .wayland
@@ -1682,7 +1963,6 @@ pub(super) fn phone_panel_dark(state: &RuntimeState) -> bool {
 
 /// A key from a keyboard: shortcuts first, then the Mac preset's
 /// translation, then the seat.
-#[cfg(feature = "flutter")]
 fn process_keyboard_transition(
     state: &mut RuntimeState,
     keycode: Keycode,
@@ -1750,7 +2030,6 @@ fn process_key_transition(
 }
 
 /// Feeds the Mac preset's transitions to the seat.
-#[cfg(feature = "flutter")]
 fn deliver_mac_key_events(
     state: &mut RuntimeState,
     events: &[mac_keys::KeyEvent],
@@ -1770,7 +2049,6 @@ fn deliver_mac_key_events(
     }
 }
 
-#[cfg(feature = "flutter")]
 fn deliver_key(
     state: &mut RuntimeState,
     keycode: Keycode,
@@ -1778,21 +2056,11 @@ fn deliver_key(
     time: InputTime,
     source: KeyboardSource,
 ) {
-    if state.flutter_active {
-        process_flutter_keyboard_transition(state, keycode, key_state, time, source);
-        return;
-    }
-    if state.secure_session_locked() {
-        // Native lock state remains authoritative if Flutter is restarting or
-        // unavailable. No keyboard source may fall through to a client.
-        return;
-    }
-    process_wayland_keyboard_transition_from(state, keycode, key_state, time, source);
+    process_flutter_keyboard_transition(state, keycode, key_state, time, source);
 }
 
 /// The keyboard source of the keys the Mac preset adds: a synthetic Ctrl
 /// joins a held physical Ctrl instead of replacing it.
-#[cfg(feature = "flutter")]
 fn mac_keys_source() -> KeyboardSource {
     static SOURCE: std::sync::OnceLock<KeyboardSource> = std::sync::OnceLock::new();
     *SOURCE.get_or_init(KeyboardSource::new_auxiliary)
@@ -1800,7 +2068,6 @@ fn mac_keys_source() -> KeyboardSource {
 
 /// Keys reach the focused app as they are: the session is locked, or the
 /// app holds Denial's shortcuts (a remote desktop, a virtual machine).
-#[cfg(feature = "flutter")]
 fn keys_reach_apps_raw(state: &RuntimeState) -> bool {
     state.secure_session_locked()
         || state
@@ -1811,7 +2078,6 @@ fn keys_reach_apps_raw(state: &RuntimeState) -> bool {
 
 /// Whether the keyboard's focus is a terminal, by its app ID or X11 class.
 /// The shell and windows without an ID are ordinary.
-#[cfg(feature = "flutter")]
 fn focused_client_kind(state: &RuntimeState) -> mac_keys::ClientKind {
     let Some(frontend) = state.wayland.as_ref() else {
         return mac_keys::ClientKind::Ordinary;
@@ -1836,7 +2102,6 @@ fn focused_client_kind(state: &RuntimeState) -> mac_keys::ClientKind {
 
 /// The Mac preset follows `shortcuts.preset`. Turning it off lets go of the
 /// keys it holds for an app.
-#[cfg(feature = "flutter")]
 pub(in super::super) fn set_mac_keys_enabled(state: &mut RuntimeState, enabled: bool) {
     let events = state.mac_keys.set_enabled(enabled);
     if !events.is_empty() {
@@ -1847,7 +2112,6 @@ pub(in super::super) fn set_mac_keys_enabled(state: &mut RuntimeState, enabled: 
 /// Whether the focused app saw a modifier that is still held go down, as
 /// Alt does in the standard keys: the app switcher then takes the keyboard
 /// from the app until it ends.
-#[cfg(feature = "flutter")]
 fn app_saw_a_held_modifier(state: &RuntimeState) -> bool {
     [
         mac_keys::KEY_LEFTALT,
@@ -1863,7 +2127,6 @@ fn app_saw_a_held_modifier(state: &RuntimeState) -> bool {
 
 /// A pointer button goes down: with ⌘ held in the Mac preset, the app gets
 /// Ctrl with it (⌘-click).
-#[cfg(feature = "flutter")]
 fn note_mac_keys_pointer_button(state: &mut RuntimeState) {
     let raw = keys_reach_apps_raw(state);
     let events = state.mac_keys.pointer_button(raw);
@@ -2182,7 +2445,6 @@ fn configure_mouse_device(
     Ok(())
 }
 
-#[cfg(feature = "flutter")]
 pub(in super::super) fn install_mouse_settings(
     state: &mut RuntimeState,
     settings: &MouseSettings,
@@ -2193,7 +2455,6 @@ pub(in super::super) fn install_mouse_settings(
     Ok(())
 }
 
-#[cfg(feature = "flutter")]
 pub(in super::super) fn install_touchpad_settings(
     state: &mut RuntimeState,
     settings: &TouchpadSettings,
@@ -2204,12 +2465,11 @@ pub(in super::super) fn install_touchpad_settings(
     Ok(())
 }
 
-#[cfg(feature = "flutter")]
 fn process_touchpad_gesture_event(
     state: &mut RuntimeState,
     event: &InputEvent<LibinputInputBackend>,
 ) -> Option<bool> {
-    if !state.flutter_active || state.secure_session_locked() {
+    if state.secure_session_locked() {
         if matches!(
             event,
             InputEvent::GestureSwipeBegin { .. }
@@ -2259,7 +2519,6 @@ fn process_touchpad_gesture_event(
 /// sideways the strip of a scrolling or full-screen apps layout, up and down
 /// the full-screen apps layout's overview and app windows. `position`: where
 /// fingers on the touchscreen came down.
-#[cfg(feature = "flutter")]
 fn swipe_tracking(
     state: &RuntimeState,
     position: Option<Point<f64, Logical>>,
@@ -2275,7 +2534,6 @@ fn swipe_tracking(
     }
 }
 
-#[cfg(feature = "flutter")]
 fn horizontal_swipe_directions(
     state: &RuntimeState,
     position: Option<Point<f64, Logical>>,
@@ -2313,7 +2571,6 @@ fn horizontal_swipe_directions(
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn dispatch_swipe_gesture(
     state: &mut RuntimeState,
     gesture_event: super::super::touchpad_gestures::TouchpadGestureEvent,
@@ -2321,7 +2578,7 @@ pub(super) fn dispatch_swipe_gesture(
 ) -> bool {
     use super::super::touchpad_gestures::TouchpadGestureEvent;
 
-    if !state.flutter_active || state.secure_session_locked() {
+    if state.secure_session_locked() {
         match gesture_event {
             TouchpadGestureEvent::HorizontalScrollEnd { .. } => {
                 finish_horizontal_layout_scroll(state, true, None);
@@ -2416,7 +2673,6 @@ pub(super) fn dispatch_swipe_gesture(
 /// layout's overview or app windows fully: the same hand movement that
 /// moves its strip by one screen (400 units, about 37 mm on the cover's
 /// touchpad; `TOUCHPAD_SCREEN_SWIPE_DISTANCE`).
-#[cfg(feature = "flutter")]
 const TOUCHPAD_SHELL_GESTURE_TRAVEL: f64 = 400.0;
 
 /// The same for three fingers on the touchscreen, as a share of the height
@@ -2678,7 +2934,6 @@ fn dispatch_screens_gesture(
     }
 }
 
-#[cfg(feature = "flutter")]
 /// `direct`: fingers on the touchscreen rather than a touchpad.
 fn update_horizontal_layout_scroll(state: &mut RuntimeState, delta_x: f64, direct: bool) -> bool {
     let Some(frame) = state
@@ -2707,7 +2962,6 @@ fn update_horizontal_layout_scroll(state: &mut RuntimeState, delta_x: f64, direc
 
 /// A middle-button drag moves the full-screen apps layout's strip by
 /// `delta_x` logical px, exactly with the pointer.
-#[cfg(feature = "flutter")]
 pub(in super::super) fn middle_drag_moves_strip(state: &mut RuntimeState, delta_x: f64) -> bool {
     update_horizontal_layout_scroll(state, delta_x, true)
 }
@@ -2715,7 +2969,6 @@ pub(in super::super) fn middle_drag_moves_strip(state: &mut RuntimeState, delta_
 /// A middle-button drag that moved the strip ended: it settles on the
 /// screen `projected_delta_x` reaches, or goes back where it was
 /// (`cancelled`).
-#[cfg(feature = "flutter")]
 pub(in super::super) fn middle_drag_releases_strip(
     state: &mut RuntimeState,
     cancelled: bool,
@@ -2724,7 +2977,6 @@ pub(in super::super) fn middle_drag_releases_strip(
     finish_horizontal_layout_scroll_from(state, cancelled, Some(projected_delta_x), true)
 }
 
-#[cfg(feature = "flutter")]
 fn update_mouse_wheel_layout_scroll(state: &mut RuntimeState, vertical_delta: f64) -> bool {
     let Some(frame) = state
         .wayland
@@ -2750,7 +3002,6 @@ fn update_mouse_wheel_layout_scroll(state: &mut RuntimeState, vertical_delta: f6
     changed
 }
 
-#[cfg(feature = "flutter")]
 fn finish_horizontal_layout_scroll(
     state: &mut RuntimeState,
     cancelled: bool,
@@ -2795,14 +3046,13 @@ fn finish_horizontal_layout_scroll_from(
 fn process_input_event(
     state: &mut RuntimeState,
     mut event: InputEvent<LibinputInputBackend>,
+    had_user_activity: &mut bool,
 ) -> bool {
     let mut tablet_clients_changed = false;
-    #[cfg(feature = "flutter")]
     let device_kinds = state.input_devices.kinds();
     if let InputEvent::DeviceAdded { device } = &mut event {
         info!(device = %device.name(), node = device.sysname(), "input device added");
         tablet_clients_changed = tablet::register_device(state, device);
-        #[cfg(feature = "flutter")]
         if Device::has_capability(device, DeviceCapability::Touch) {
             state
                 .input_devices
@@ -2860,7 +3110,6 @@ fn process_input_event(
             if let Err(error) = configure_touchpad_device(device, &settings) {
                 warn!(%error, "could not apply persisted touchpad settings");
             }
-            #[cfg(feature = "flutter")]
             state
                 .input_devices
                 .touchpads
@@ -2876,13 +3125,11 @@ fn process_input_event(
             if let Err(error) = configure_mouse_device(device, &settings) {
                 warn!(%error, "could not apply persisted mouse settings");
             }
-            #[cfg(feature = "flutter")]
             state
                 .input_devices
                 .mice
                 .insert(device.sysname().to_owned(), device.clone());
         }
-        #[cfg(feature = "flutter")]
         {
             state.input_device_capabilities_changed |= state.input_devices.kinds() != device_kinds;
         }
@@ -2890,7 +3137,6 @@ fn process_input_event(
 
     if let InputEvent::DeviceRemoved { device } = &event {
         info!(device = %device.name(), node = device.sysname(), "input device removed");
-        #[cfg(feature = "flutter")]
         state.power_button.remove_device(device.sysname());
         tablet_clients_changed = tablet::unregister_device(state, device);
         #[cfg(feature = "flutter")]
@@ -2902,7 +3148,11 @@ fn process_input_event(
             info!(device = %device.name(), "a keyboard to type on is detached");
         }
         state.input_devices.remove(device.sysname());
-        #[cfg(feature = "flutter")]
+        if let Some(frontend) = state.wayland.as_ref() {
+            frontend
+                .output_window_membership
+                .remove_touch_device(device.sysname());
+        }
         {
             state.screen_off_touch.remove_device(device.sysname());
             state.input_device_capabilities_changed |= state.input_devices.kinds() != device_kinds;
@@ -2921,7 +3171,6 @@ fn process_input_event(
     // While the lid is closed the built-in touchscreen and pen reach neither
     // the shell nor a client, and they are no activity: they neither light
     // the screen nor restart the idle timer.
-    #[cfg(feature = "flutter")]
     if state.lid.closed()
         && input_event_device(&event)
             .is_some_and(|device| state.input_devices.lid_covered.contains(device.sysname()))
@@ -2929,7 +3178,6 @@ fn process_input_event(
         return false;
     }
 
-    #[cfg(feature = "flutter")]
     if let InputEvent::Keyboard {
         event: key_event, ..
     } = &event
@@ -3003,7 +3251,8 @@ fn process_input_event(
         );
     }
 
-    #[cfg(feature = "flutter")]
+    let mut touch_output_id = None;
+    let mut touch_mapping = None;
     {
         use crate::screen_off_touch::Event as TouchPowerEvent;
         let touch = match &event {
@@ -3025,17 +3274,26 @@ fn process_input_event(
             _ => None,
         };
         if let Some((device, touch)) = touch {
-            let powered = state
+            let (output_id, mapping, powered) = state
                 .wayland
                 .as_ref()
-                .and_then(|frontend| touch_output_for_device(frontend, &device))
-                .is_none_or(|output| {
-                    state
-                        .output_power_requests
-                        .get(&output.id)
-                        .copied()
-                        .unwrap_or(output.powered)
-                });
+                .map(|frontend| {
+                    let output = touch_output_for_device(frontend, &device);
+                    let powered = output.is_none_or(|output| {
+                        state
+                            .output_power_requests
+                            .get(&output.id)
+                            .copied()
+                            .unwrap_or(output.powered)
+                    });
+                    let mapping = output
+                        .map(|output| (output.logical_geometry, output.transform))
+                        .unwrap_or((frontend.touch_bounds, frontend.touch_transform));
+                    (output.map(|output| output.id), Some(mapping), powered)
+                })
+                .unwrap_or((None, None, true));
+            touch_output_id = output_id;
+            touch_mapping = mapping;
             // The root fingerprint listener has its own read-only evdev stream.
             // Only its bounded presentation or an explicit wake gesture/button
             // may wake this panel; raw DOWN/MOTION must not expose the lock UI.
@@ -3048,7 +3306,6 @@ fn process_input_event(
         }
     }
 
-    #[cfg(feature = "flutter")]
     if state.fingerprint.active()
         && matches!(
             &event,
@@ -3063,7 +3320,6 @@ fn process_input_event(
     }
 
     // libinput's own event type has an inherent `switch()`; ask Smithay's.
-    #[cfg(feature = "flutter")]
     if let InputEvent::SwitchToggle { event } = &event
         && SwitchToggleEvent::switch(event) == Some(Switch::Lid)
     {
@@ -3107,18 +3363,14 @@ fn process_input_event(
         return false;
     }
 
-    #[cfg(feature = "flutter")]
     if !matches!(&event, InputEvent::DeviceAdded { .. }) {
-        state.note_user_activity();
+        *had_user_activity = true;
     }
 
     // New windows open where the user last pressed: the phone or a desk.
-    #[cfg(feature = "flutter")]
     if let Some(frontend) = state.wayland.as_mut() {
         let output = match &event {
-            InputEvent::TouchDown { event, .. } => {
-                touch_output_for_device(frontend, &event.device()).map(|output| output.id)
-            }
+            InputEvent::TouchDown { .. } => touch_output_id,
             InputEvent::PointerButton { event, .. }
                 if event.state() == smithay::backend::input::ButtonState::Pressed =>
             {
@@ -3136,7 +3388,6 @@ fn process_input_event(
         }
     }
 
-    #[cfg(feature = "flutter")]
     if let Some(flush_clients) = process_touchpad_gesture_event(state, &event) {
         return flush_clients;
     }
@@ -3155,50 +3406,22 @@ fn process_input_event(
         return true;
     }
 
-    #[cfg(not(feature = "flutter"))]
-    match &event {
-        InputEvent::Keyboard {
-            event: key_event, ..
-        } if intercept_native_escape(state, key_event.key_code().raw(), key_event.state()) => {
-            // Native window actions may emit configure/focus messages. This
-            // edge is infrequent, so retain the conservative immediate flush.
-            return true;
-        }
-        _ => {}
-    }
-
-    #[cfg(feature = "flutter")]
     if let InputEvent::PointerButton { event, .. } = &event
         && event.state() == ButtonState::Pressed
     {
         note_mac_keys_pointer_button(state);
     }
 
-    #[cfg(feature = "flutter")]
-    if state.flutter_active {
-        return process_flutter_input_event(state, event);
-    }
-
-    #[cfg(feature = "flutter")]
-    if state.secure_session_locked() {
-        // Native lock state remains authoritative if Flutter is restarting or
-        // unavailable. No physical input may fall through to a client.
-        return true;
-    }
-
-    process_wayland_input_event(state, event);
-    true
+    process_flutter_input_event(state, event, touch_mapping)
 }
 
 pub(in super::super) fn reset_all_input_devices(state: &mut RuntimeState) {
-    #[cfg(feature = "flutter")]
     {
         state.power_button = Default::default();
     }
     reset_input_devices(state, InputDeviceReset::ALL);
 }
 
-#[cfg(feature = "flutter")]
 pub(in super::super) fn reset_touch_input_devices(state: &mut RuntimeState) {
     reset_input_devices(
         state,
@@ -3210,7 +3433,6 @@ pub(in super::super) fn reset_touch_input_devices(state: &mut RuntimeState) {
     );
 }
 
-#[cfg(feature = "flutter")]
 pub(in super::super) fn install_keyboard_settings(
     state: &mut RuntimeState,
     settings: &KeyboardSettings,
@@ -3270,6 +3492,7 @@ pub(in super::super) fn install_keyboard_settings(
             },
         )?;
     }
+    SHELL_KEYMAP_REVISION.fetch_add(1, Ordering::Release);
     keyboard.change_repeat_info(
         i32::try_from(settings.repeat_rate_hz)?,
         i32::try_from(settings.repeat_delay_ms)?,
@@ -3281,7 +3504,6 @@ pub(in super::super) fn install_keyboard_settings(
     }
     {
         let frontend = state.frontend_mut();
-        #[cfg(feature = "flutter")]
         if let Some(compose) = frontend.flutter_compose.as_mut() {
             compose.reset();
         }
@@ -3391,7 +3613,6 @@ fn set_shell_typing_layouts(state: &mut RuntimeState, layouts: &[String]) -> boo
 fn reset_input_devices(state: &mut RuntimeState, reset: InputDeviceReset) {
     // End direct-touch shortcut lifecycles before a seat-wide reset clears
     // their shortcut owner; otherwise the window switcher cannot finish.
-    #[cfg(feature = "flutter")]
     if reset.touch {
         super::input_deck::cancel_screen_gestures(state);
         let actions = state
@@ -3413,22 +3634,18 @@ fn reset_input_devices(state: &mut RuntimeState, reset: InputDeviceReset) {
     }
     if reset.keyboard {
         state.native_escape_shortcut.reset();
-        #[cfg(feature = "flutter")]
+        cancel_flutter_repeat(state);
+        // The keys the Mac preset holds go with the device's.
+        state.mac_keys.reset();
+        if let Some(keyboard) = state
+            .wayland
+            .as_ref()
+            .and_then(|frontend| frontend.seat.get_keyboard())
         {
-            cancel_flutter_repeat(state);
-            // The keys the Mac preset holds go with the device's.
-            state.mac_keys.reset();
-            if let Some(keyboard) = state
-                .wayland
-                .as_ref()
-                .and_then(|frontend| frontend.seat.get_keyboard())
-            {
-                keyboard.release_source(state, mac_keys_source());
-            }
-            super::focus::restore_keyboard_focus_after_switcher(state);
+            keyboard.release_source(state, mac_keys_source());
         }
+        super::focus::restore_keyboard_focus_after_switcher(state);
     }
-    #[cfg(feature = "flutter")]
     if reset.pointer {
         settle_touchpad_swipe_reset(state, "the pointer devices were reset");
         state.native_escape_shortcut.cancel_gestures();
@@ -3437,12 +3654,9 @@ fn reset_input_devices(state: &mut RuntimeState, reset: InputDeviceReset) {
         // libinput ends no gesture of a device it removed or suspended.
         cancel_client_gesture(state, InputTime::now());
     }
-    #[cfg(feature = "flutter")]
-    if state.flutter_active {
-        state
-            .flutter_input
-            .cancel_device_lifecycles(reset.pointer, reset.touch);
-    }
+    state
+        .flutter_input
+        .cancel_device_lifecycles(reset.pointer, reset.touch);
     let Some(frontend) = state.wayland.as_mut() else {
         return;
     };
@@ -3461,7 +3675,6 @@ fn reset_input_devices(state: &mut RuntimeState, reset: InputDeviceReset) {
             .into_iter()
             .collect::<Vec<_>>();
         buttons.sort_unstable();
-        #[cfg(feature = "flutter")]
         {
             frontend.client_pointer_capture = None;
             frontend.pointer_constraint_escape.reset();
@@ -3477,22 +3690,18 @@ fn reset_input_devices(state: &mut RuntimeState, reset: InputDeviceReset) {
     } else {
         Vec::new()
     };
-    #[cfg(feature = "flutter")]
     let cancel_client_touch = reset.touch
         && (!frontend.client_touch_routes.is_empty()
             || touch.as_ref().is_some_and(|touch| touch.is_grabbed()));
-    #[cfg(not(feature = "flutter"))]
-    let cancel_client_touch = reset.touch;
     if reset.touch {
-        #[cfg(feature = "flutter")]
         {
             frontend.flutter_touch_slots.clear();
             frontend.client_touch_routes.clear();
+            frontend.edge_swipe_candidates.clear();
             frontend.client_touch_frame_pending = false;
         }
     }
 
-    #[cfg(feature = "flutter")]
     if reset.keyboard {
         frontend.shell_keyboard_keys.clear();
     }
@@ -3564,7 +3773,6 @@ fn reset_input_devices(state: &mut RuntimeState, reset: InputDeviceReset) {
     state.scene_sync.mark_dirty();
 }
 
-#[cfg(feature = "flutter")]
 fn flutter_unicode_for_keysym(
     compose: Option<&mut xkb::compose::State>,
     keysym: xkb::Keysym,
@@ -3592,26 +3800,29 @@ fn flutter_unicode_for_keysym(
     }
 }
 
-#[cfg(feature = "flutter")]
 fn single_unicode_scalar(value: &str) -> Option<u32> {
     let mut characters = value.chars();
     let character = characters.next()?;
     characters.next().is_none().then(|| u32::from(character))
 }
 
-#[cfg(feature = "flutter")]
 fn flutter_key_repeats(key: &smithay::input::keyboard::KeysymHandle<'_>) -> bool {
-    let xkb = key.xkb().lock().unwrap();
+    let xkb = key
+        .xkb()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     // SAFETY: the keymap reference is used only while the owning XKB mutex is
     // held and is not retained beyond this call.
     unsafe { xkb.keymap() }.key_repeats(key.raw_code())
 }
 
-#[cfg(feature = "flutter")]
 fn flutter_modifiers_for_key(
     key: &smithay::input::keyboard::KeysymHandle<'_>,
 ) -> smithay::input::keyboard::ModifiersState {
-    let xkb = key.xkb().lock().unwrap();
+    let xkb = key
+        .xkb()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut modifiers = smithay::input::keyboard::ModifiersState::default();
     // SAFETY: the state reference remains inside the XKB mutex guard.
     modifiers.update_with(unsafe { xkb.state() });
@@ -3623,7 +3834,6 @@ fn flutter_modifiers_for_key(
 ///
 /// This is the sole Flutter hardware-key delivery point. Physical keys and
 /// keys returned by an input method both arrive here through Smithay's seat.
-#[cfg(feature = "flutter")]
 pub(super) fn dispatch_focused_flutter_key(
     state: &mut RuntimeState,
     key: smithay::input::keyboard::KeysymHandle<'_>,
@@ -3641,7 +3851,7 @@ pub(super) fn dispatch_focused_flutter_key(
         };
         (dispatch, frontend.input_method.flutter_editor_active())
     };
-    if !dispatch || !state.flutter_active {
+    if !dispatch {
         return;
     }
 
@@ -3674,7 +3884,6 @@ pub(super) fn dispatch_focused_flutter_key(
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn leave_focused_flutter_keyboard(state: &mut RuntimeState) {
     cancel_flutter_repeat(state);
     let mut keys = {
@@ -3697,10 +3906,8 @@ pub(super) fn leave_focused_flutter_keyboard(state: &mut RuntimeState) {
 
 /// How long a Volume Down press waits for Power to join it as a
 /// screenshot before it changes the volume.
-#[cfg(feature = "flutter")]
 const SCREENSHOT_CHORD_WINDOW: std::time::Duration = std::time::Duration::from_millis(150);
 
-#[cfg(feature = "flutter")]
 fn hold_back_volume_down(state: &mut RuntimeState, keycode: Keycode) {
     let Some(frontend) = state.wayland.as_ref() else {
         return;
@@ -3727,7 +3934,6 @@ fn hold_back_volume_down(state: &mut RuntimeState, keycode: Keycode) {
     }
 }
 
-#[cfg(feature = "flutter")]
 fn cancel_flutter_repeat(state: &mut RuntimeState) {
     let Some(frontend) = state.wayland.as_mut() else {
         return;
@@ -3739,7 +3945,6 @@ fn cancel_flutter_repeat(state: &mut RuntimeState) {
     }
 }
 
-#[cfg(feature = "flutter")]
 fn start_flutter_repeat(state: &mut RuntimeState, keycode: u32) {
     cancel_flutter_repeat(state);
     let Some(frontend) = state.wayland.as_mut() else {
@@ -3776,11 +3981,7 @@ fn start_flutter_repeat(state: &mut RuntimeState, keycode: u32) {
     }
 }
 
-#[cfg(feature = "flutter")]
 fn dispatch_flutter_repeat(state: &mut RuntimeState, keycode: u32) -> bool {
-    if !state.flutter_active {
-        return false;
-    }
     let Some(keyboard) = state
         .wayland
         .as_ref()
@@ -3808,7 +4009,6 @@ fn dispatch_flutter_repeat(state: &mut RuntimeState, keycode: u32) -> bool {
     true
 }
 
-#[cfg(feature = "flutter")]
 fn start_system_control_repeat(state: &mut RuntimeState, keycode: u32) {
     cancel_flutter_repeat(state);
     let Some(frontend) = state.wayland.as_mut() else {
@@ -3845,11 +4045,7 @@ fn start_system_control_repeat(state: &mut RuntimeState, keycode: u32) {
     }
 }
 
-#[cfg(feature = "flutter")]
 fn dispatch_system_control_repeat(state: &mut RuntimeState, xkb_keycode: u32) -> bool {
-    if !state.flutter_active {
-        return false;
-    }
     let Some(evdev_keycode) = xkb_keycode.checked_sub(8) else {
         return false;
     };
@@ -3863,7 +4059,6 @@ fn dispatch_system_control_repeat(state: &mut RuntimeState, xkb_keycode: u32) ->
     execute_shortcut_disposition(state, disposition)
 }
 
-#[cfg(feature = "flutter")]
 fn adjust_locked_call(state: &RuntimeState, disposition: &ShortcutDisposition) -> bool {
     let up = match disposition {
         ShortcutDisposition::RequestVolumeUp => true,
@@ -3886,7 +4081,6 @@ fn intercept_native_escape(
     let Some(evdev_keycode) = xkb_keycode.checked_sub(8) else {
         return false;
     };
-    #[cfg(feature = "flutter")]
     if key_state == KeyState::Released
         && state
             .wayland
@@ -3903,7 +4097,6 @@ fn intercept_native_escape(
     if let ShortcutDisposition::RequestVtSwitch(vt) = &disposition {
         return execute_shortcut_disposition(state, ShortcutDisposition::RequestVtSwitch(*vt));
     }
-    #[cfg(feature = "flutter")]
     if state.secure_session_locked() {
         if adjust_locked_call(state, &disposition) {
             if key_state == KeyState::Pressed {
@@ -3948,13 +4141,11 @@ fn intercept_native_escape(
             }
         }
     }
-    #[cfg(feature = "flutter")]
     let repeats_system_control = key_state == KeyState::Pressed && disposition.repeats_with_timer();
     let handled = execute_shortcut_disposition(state, disposition);
     if !handled && key_state == KeyState::Pressed {
         state.native_escape_shortcut.pass_through_key(evdev_keycode);
     }
-    #[cfg(feature = "flutter")]
     if handled && repeats_system_control {
         start_system_control_repeat(state, xkb_keycode);
     }
@@ -3998,14 +4189,12 @@ fn execute_shortcut_disposition_at(
             true
         }
         ShortcutDisposition::PluginAction(id) => {
-            #[cfg(feature = "flutter")]
             if state.secure_session_locked() {
                 return false;
             }
             state.plugin_actions.queue(id, None)
         }
         ShortcutDisposition::RequestApplications => {
-            #[cfg(feature = "flutter")]
             if state.secure_session_locked() {
                 return false;
             }
@@ -4014,12 +4203,10 @@ fn execute_shortcut_disposition_at(
                 .queue(crate::plugin_actions::LEGACY_LAUNCHER_ACTION.into(), None)
         }
         ShortcutDisposition::RequestDashboard => {
-            #[cfg(feature = "flutter")]
             state.queue_shell_action(super::super::wire::ShellAction::Dashboard, None);
             true
         }
         ShortcutDisposition::RequestOverview => {
-            #[cfg(feature = "flutter")]
             {
                 let monitor_id = prepare_shell_overlay_action(state, _position);
                 state.queue_shell_action(super::super::wire::ShellAction::Overview, monitor_id);
@@ -4028,7 +4215,6 @@ fn execute_shortcut_disposition_at(
         }
         direction @ (ShortcutDisposition::RequestPreviousWorkspace
         | ShortcutDisposition::RequestNextWorkspace) => {
-            #[cfg(feature = "flutter")]
             {
                 let delta = if matches!(direction, ShortcutDisposition::RequestPreviousWorkspace) {
                     -1
@@ -4049,11 +4235,8 @@ fn execute_shortcut_disposition_at(
                     state, monitor_id, target,
                 );
             }
-            #[cfg(not(feature = "flutter"))]
-            false
         }
         ShortcutDisposition::RequestSwitchWorkspace(workspace_id) => {
-            #[cfg(feature = "flutter")]
             {
                 let Some(monitor_id) = prepare_shell_overlay_action(state, _position) else {
                     return false;
@@ -4064,12 +4247,9 @@ fn execute_shortcut_disposition_at(
                     workspace_id,
                 );
             }
-            #[cfg(not(feature = "flutter"))]
-            false
         }
         direction @ (ShortcutDisposition::RequestMoveToPreviousWorkspace
         | ShortcutDisposition::RequestMoveToNextWorkspace) => {
-            #[cfg(feature = "flutter")]
             {
                 let delta = if matches!(
                     direction,
@@ -4095,11 +4275,8 @@ fn execute_shortcut_disposition_at(
                     state, window_id, None, target, true,
                 );
             }
-            #[cfg(not(feature = "flutter"))]
-            false
         }
         ShortcutDisposition::RequestMoveToWorkspace(workspace_id) => {
-            #[cfg(feature = "flutter")]
             {
                 let Some((window_id, _)) =
                     super::window_management::focused_workspace_window(state)
@@ -4114,23 +4291,16 @@ fn execute_shortcut_disposition_at(
                     true,
                 );
             }
-            #[cfg(not(feature = "flutter"))]
-            false
         }
         ShortcutDisposition::RequestResize(action) => {
-            #[cfg(feature = "flutter")]
             super::window_management::resize_focused_toplevel(state, action);
-            #[cfg(not(feature = "flutter"))]
-            let _ = action;
             true
         }
         ShortcutDisposition::RequestToggleVerticalMaximize => {
-            #[cfg(feature = "flutter")]
             super::window_management::toggle_shell_vertical_maximize_focused_toplevel(state);
             true
         }
         ShortcutDisposition::RequestFocus(direction) => {
-            #[cfg(feature = "flutter")]
             {
                 let shell_owns_scene = state
                     .wayland
@@ -4151,16 +4321,12 @@ fn execute_shortcut_disposition_at(
                     true
                 }
             }
-            #[cfg(not(feature = "flutter"))]
-            false
         }
         ShortcutDisposition::RequestSwap(direction) => {
-            #[cfg(feature = "flutter")]
             super::window_management::swap_toplevel_in_direction(state, direction);
             true
         }
         ShortcutDisposition::RequestWindowSwitcherNext => {
-            #[cfg(feature = "flutter")]
             {
                 let monitor_id = prepare_shell_overlay_action(state, _position);
                 state.queue_shell_action(
@@ -4171,7 +4337,6 @@ fn execute_shortcut_disposition_at(
             true
         }
         ShortcutDisposition::RequestWindowSwitcherPrevious => {
-            #[cfg(feature = "flutter")]
             {
                 let monitor_id = prepare_shell_overlay_action(state, _position);
                 state.queue_shell_action(
@@ -4182,7 +4347,6 @@ fn execute_shortcut_disposition_at(
             true
         }
         ShortcutDisposition::RequestWindowSwitcherEnd { forward } => {
-            #[cfg(feature = "flutter")]
             state.queue_shell_action(super::super::wire::ShellAction::WindowSwitcherEnd, None);
             !forward
         }
@@ -4258,7 +4422,6 @@ fn execute_shortcut_disposition_at(
             true
         }
         ShortcutDisposition::RequestClipboard => {
-            #[cfg(feature = "flutter")]
             {
                 let monitor_id = prepare_shell_overlay_action(state, _position);
                 state.queue_shell_action(super::super::wire::ShellAction::Clipboard, monitor_id);
@@ -4266,7 +4429,6 @@ fn execute_shortcut_disposition_at(
             true
         }
         ShortcutDisposition::RequestScreenshotRegion => {
-            #[cfg(feature = "flutter")]
             {
                 let monitor_id = prepare_shell_overlay_action(state, _position);
                 state.request_screenshot_selection(monitor_id);
@@ -4274,32 +4436,26 @@ fn execute_shortcut_disposition_at(
             true
         }
         ShortcutDisposition::RequestMinimize => {
-            #[cfg(feature = "flutter")]
             super::window_management::minimize_focused_toplevel(state);
             true
         }
         ShortcutDisposition::RequestMinimizeAll => {
-            #[cfg(feature = "flutter")]
             super::window_management::minimize_all_toplevels(state);
             true
         }
         ShortcutDisposition::RequestClose => {
-            #[cfg(feature = "flutter")]
             super::window_management::close_focused_toplevel(state);
             true
         }
         ShortcutDisposition::RequestToggleMaximize => {
-            #[cfg(feature = "flutter")]
             super::window_management::toggle_shell_maximize_focused_toplevel(state);
             true
         }
         ShortcutDisposition::RequestToggleFullscreen => {
-            #[cfg(feature = "flutter")]
             super::window_management::toggle_shell_fullscreen_focused_toplevel(state);
             true
         }
         ShortcutDisposition::RequestToggleWindowAlwaysOnTop => {
-            #[cfg(feature = "flutter")]
             super::window_management::toggle_always_on_top_focused_toplevel(state);
             true
         }
@@ -4307,12 +4463,10 @@ fn execute_shortcut_disposition_at(
             if let Some(frontend) = state.wayland.as_mut() {
                 frontend.suspend_shortcuts_inhibit();
             }
-            #[cfg(feature = "flutter")]
             release_pointer_to_shell(state);
             true
         }
         ShortcutDisposition::RequestLock => {
-            #[cfg(feature = "flutter")]
             if let Some(authentication) = state.authentication.as_ref() {
                 authentication.lock();
             }
@@ -4353,7 +4507,6 @@ fn execute_shortcut_disposition_at(
             true
         }
         ShortcutDisposition::RequestOpenSettings => {
-            #[cfg(feature = "flutter")]
             state.queue_shell_action(super::super::wire::ShellAction::OpenSettings, None);
             true
         }
@@ -4361,7 +4514,6 @@ fn execute_shortcut_disposition_at(
             command,
             desktop_file_id,
         } => {
-            #[cfg(feature = "flutter")]
             state
                 .pending_shortcut_launches
                 .push_back(ShortcutTarget::Spawn {
@@ -4371,7 +4523,6 @@ fn execute_shortcut_disposition_at(
             true
         }
         ShortcutDisposition::SpawnSh(command) => {
-            #[cfg(feature = "flutter")]
             state
                 .pending_shortcut_launches
                 .push_back(ShortcutTarget::SpawnSh { command });
@@ -4514,7 +4665,6 @@ fn publish_active_keyboard_layout(state: &mut RuntimeState, active: usize) {
     );
 }
 
-#[cfg(feature = "flutter")]
 fn release_pointer_to_shell(state: &mut RuntimeState) {
     let Some(pointer) = state
         .wayland
@@ -4589,7 +4739,6 @@ fn release_pointer_to_shell(state: &mut RuntimeState) {
     );
 }
 
-#[cfg(feature = "flutter")]
 fn prepare_shell_overlay_action(
     state: &mut RuntimeState,
     position: Option<Point<f64, Logical>>,
@@ -4666,7 +4815,6 @@ fn adjust_brightness_for_pointer_output(state: &RuntimeState, increase: bool) {
     }
 }
 
-#[cfg(feature = "flutter")]
 fn process_flutter_keyboard_transition(
     state: &mut RuntimeState,
     keycode: Keycode,

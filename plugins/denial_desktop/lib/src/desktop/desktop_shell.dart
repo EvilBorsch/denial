@@ -84,6 +84,53 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
         },
         dismiss: _dismissOverview,
       );
+  List<ShellAction>? _desktopActionsSource;
+  VoidCallback? _colorTuningToggle;
+  List<ShellAction>? _cachedActions;
+  DesktopShellServices? _cachedServices;
+  Widget? _cachedActionsBinding;
+
+  Widget _actionsBinding(
+    List<ShellAction> desktopActions,
+    VoidCallback colorTuningToggle,
+  ) {
+    final services = _cachedServices ??= DesktopShellServices(
+      ref: ref,
+      onOpenPowerSettings: _openPowerSettings,
+      onToggleLauncher: _toggleLauncher,
+      onOpenDashboard: _openDashboard,
+      onToggleDashboard: _toggleDashboard,
+    );
+    final actionsUnchanged =
+        _cachedActions != null &&
+        identical(_desktopActionsSource, desktopActions) &&
+        _colorTuningToggle == colorTuningToggle;
+    if (!actionsUnchanged) {
+      _desktopActionsSource = desktopActions;
+      _colorTuningToggle = colorTuningToggle;
+      _cachedActions = List<ShellAction>.unmodifiable(<ShellAction>[
+        ...desktopActions,
+        ColorTuningAction(colorTuningToggle),
+        T3VoiceToggleAction(
+          () => unawaited(
+            ref.read(t3CodeControllerProvider.notifier).toggleVoice(),
+          ),
+        ),
+      ]);
+      _cachedActionsBinding = null;
+    }
+    return _cachedActionsBinding ??= Positioned(
+      left: 0,
+      top: 0,
+      width: 0,
+      height: 0,
+      child: ShellActionsBinding(
+        actions: _cachedActions!,
+        services: services,
+        child: const SizedBox.shrink(),
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -1386,7 +1433,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
         .state;
     final livePlacementObjectIds = <int>{
       for (final placement in desktop.placements.values)
-        if (placement.dragging) placement.objectId,
+        if (placement.dragging || placement.resizing) placement.objectId,
     };
     final windows = ref
         .watch(
@@ -1513,36 +1560,21 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
     }
     appSwitcherBounds ??=
         mainOutput?.logicalRect ?? Offset.zero & MediaQuery.sizeOf(context);
-    return ShellActionsBinding(
-      actions: <ShellAction>[
-        ...ref.watch(desktopActionsProvider),
-        ColorTuningAction(ref.read(colorTuningProvider.notifier).toggle),
-        T3VoiceToggleAction(
-          () => unawaited(
-            ref.read(t3CodeControllerProvider.notifier).toggleVoice(),
-          ),
+    final desktopActions = ref.watch(desktopActionsProvider);
+    final colorTuningToggle = ref.read(colorTuningProvider.notifier).toggle;
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        _actionsBinding(desktopActions, colorTuningToggle),
+        scene,
+        DesktopAppSwitcherOverlay(
+          switcher: appSwitcher,
+          bounds: appSwitcherBounds,
         ),
+        // A screenshot of the whole screen (Alt+Shift+3 in the Mac keys)
+        // has no selection to see: the shutter flash tells it happened.
+        const MobileScreenshotFlash(),
       ],
-      services: DesktopShellServices(
-        ref: ref,
-        onOpenPowerSettings: _openPowerSettings,
-        onToggleLauncher: _toggleLauncher,
-        onOpenDashboard: _openDashboard,
-        onToggleDashboard: _toggleDashboard,
-      ),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          scene,
-          DesktopAppSwitcherOverlay(
-            switcher: appSwitcher,
-            bounds: appSwitcherBounds,
-          ),
-          // A screenshot of the whole screen (Alt+Shift+3 in the Mac keys)
-          // has no selection to see: the shutter flash tells it happened.
-          const MobileScreenshotFlash(),
-        ],
-      ),
     );
   }
 }

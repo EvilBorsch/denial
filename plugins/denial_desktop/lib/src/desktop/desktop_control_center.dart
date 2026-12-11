@@ -224,12 +224,14 @@ class DesktopControlCenter extends StatelessWidget {
     required this.durationScale,
     required this.child,
     this.onOpened,
+    this.onClosed,
   });
 
   final DesktopControlCenterGeometry geometry;
   final bool visible;
   final double durationScale;
   final VoidCallback? onOpened;
+  final VoidCallback? onClosed;
   final Widget child;
 
   @override
@@ -255,6 +257,7 @@ class DesktopControlCenter extends StatelessWidget {
               curve: DesktopControlCenterMotion.openCurve,
               reverseCurve: DesktopControlCenterMotion.closeCurve,
               onOpened: onOpened,
+              onClosed: onClosed,
               child: child,
             ),
           ),

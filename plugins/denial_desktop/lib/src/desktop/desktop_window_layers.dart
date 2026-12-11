@@ -254,7 +254,11 @@ List<Widget> buildDesktopWindowLayers({
         overviewHome: overviewHome,
       ),
     );
-    if (!desktopWidget && !departing) {
+    if (!desktopWidget &&
+        !departing &&
+        (placement.dragging ||
+            placement.resizing ||
+            window.popupSurfaceLayers.any((layer) => layer.textureId > 0))) {
       layers.add(
         DesktopPopupSurfaceLayers(
           key: ValueKey<String>('desktop-popup-layers-${placement.objectId}'),

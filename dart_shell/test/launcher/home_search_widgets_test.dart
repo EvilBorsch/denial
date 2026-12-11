@@ -8,7 +8,8 @@ import 'package:denial_flutter_sdk/input.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/state.dart' show denialBridgeProvider;
-import 'package:denial_flutter_sdk/platform.dart' show DenialBridge;
+import 'package:denial_flutter_sdk/platform.dart'
+    show DenialBridge, DenialSettingsDocument;
 import 'package:denial_flutter_sdk/shell_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -75,6 +76,9 @@ class _Recents extends ApplicationRecentsController {
 }
 
 class _Bridge implements DenialBridge {
+  @override
+  Stream<DenialSettingsDocument> get settingsDocuments => const Stream.empty();
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

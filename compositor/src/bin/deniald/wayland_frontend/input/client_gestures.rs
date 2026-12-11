@@ -179,10 +179,7 @@ fn begin(state: &mut RuntimeState, gesture: ClientGesture, fingers: u32, time: I
                 },
             );
             // A pinch zooms around the pointer: show where that is.
-            #[cfg(feature = "flutter")]
-            if state.flutter_active {
-                state.frontend_mut().set_pointer_cursor_visible(true);
-            }
+            state.frontend_mut().set_pointer_cursor_visible(true);
         }
         ClientGesture::Hold => pointer.gesture_hold_begin(
             state,
@@ -235,16 +232,11 @@ fn send_end(state: &mut RuntimeState, gesture: ClientGesture, cancelled: bool, t
 /// Whether a gesture beginning now goes to Smithay's pointer, and so to the
 /// client it focuses: decided as scrolling is, and only with a client focused.
 fn begins_at_client(state: &mut RuntimeState) -> bool {
-    #[cfg(feature = "flutter")]
-    {
-        if state.secure_session_locked() {
-            return false;
-        }
-        if state.flutter_active
-            && !super::flutter_route::PointerEventRoute::at_pointer(state).reaches_client()
-        {
-            return false;
-        }
+    if state.secure_session_locked() {
+        return false;
+    }
+    if !super::flutter_route::PointerEventRoute::at_pointer(state).reaches_client() {
+        return false;
     }
     pointer(state).current_focus().is_some()
 }

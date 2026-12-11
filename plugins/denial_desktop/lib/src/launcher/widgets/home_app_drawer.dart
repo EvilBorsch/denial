@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:denial_flutter_sdk/effects.dart';
 import 'package:denial_flutter_sdk/input.dart';
 import 'package:denial_flutter_sdk/localization.dart';
+import 'package:denial_flutter_sdk/rendering.dart' show CompositedTranslation;
 import 'package:denial_flutter_sdk/shell_theme.dart';
 import 'package:denial_flutter_sdk/tokens.dart';
 
@@ -64,6 +65,9 @@ class _HomeAppDrawerState extends ConsumerState<HomeAppDrawer> {
         ..onActivate = _activate
         ..onAskAi = _askAi
         ..fieldIconRect = _fieldIconRect;
+  final _translation = ValueNotifier(Offset.zero);
+  double _height = 0;
+  late bool _offstage;
 
   /// The finger that moves the list, or the sheet once it pulls.
   int? _pointer;
@@ -83,22 +87,43 @@ class _HomeAppDrawerState extends ConsumerState<HomeAppDrawer> {
   @override
   void initState() {
     super.initState();
+    _offstage = widget.openness.value == 0;
     _session.focus.addListener(_focusChanged);
+    widget.openness.addListener(_syncOpenness);
     widget.openness.addStatusListener(_opennessChanged);
+    _syncTranslation();
   }
 
   @override
   void didUpdateWidget(covariant HomeAppDrawer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.openness, widget.openness)) {
+      oldWidget.openness.removeListener(_syncOpenness);
       oldWidget.openness.removeStatusListener(_opennessChanged);
+      widget.openness.addListener(_syncOpenness);
       widget.openness.addStatusListener(_opennessChanged);
+      _offstage = widget.openness.value == 0;
+      _syncTranslation();
+    }
+  }
+
+  void _syncTranslation() {
+    _translation.value = Offset(0, (1 - widget.openness.value) * _height);
+  }
+
+  void _syncOpenness() {
+    _syncTranslation();
+    final offstage = widget.openness.value == 0;
+    if (offstage != _offstage && mounted) {
+      setState(() => _offstage = offstage);
     }
   }
 
   @override
   void dispose() {
+    widget.openness.removeListener(_syncOpenness);
     widget.openness.removeStatusListener(_opennessChanged);
+    _translation.dispose();
     _scroll.dispose();
     _session.focus.removeListener(_focusChanged);
     _session.dispose();
@@ -185,92 +210,104 @@ class _HomeAppDrawerState extends ConsumerState<HomeAppDrawer> {
   Widget build(BuildContext context) {
     final theme = ShellTheme.of(context);
     final padding = MediaQuery.viewPaddingOf(context);
-    return AnimatedBuilder(
-      animation: widget.openness,
-      builder: (context, sheet) {
-        final openness = widget.openness.value;
-        // No fade: glass under an opacity layer has nothing to blur. Closed,
-        // it paints nothing, yet a finger that pulled it down holds it.
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final height = constraints.maxHeight;
+        if (_height != height) {
+          _height = height;
+          _syncTranslation();
+        }
+        // No fade: glass under an opacity layer has nothing to blur.
+        // Closed, it paints nothing, yet a finger that pulled it down
+        // holds it. Snap vertical offset to physical pixels so placed
+        // GPU blits stay 1:1 exact without bilinear softening or settle
+        // re-rasterization.
         return Offstage(
-          offstage: openness == 0,
+          offstage: _offstage,
           child: ExcludeFocus(
-            excluding: openness == 0,
-            child: FractionalTranslation(
-              translation: Offset(0, 1 - openness),
-              child: sheet,
-            ),
-          ),
-        );
-      },
-      child: ShellInputRegion(
-        debugLabel: 'home drawer search',
-        // Typed keys, the software keyboard's too, go to the field.
-        active: _session.focus.hasFocus,
-        pointerPolicy: ShellPointerPolicy.none,
-        keyboardPolicy: ShellKeyboardPolicy.capture,
-        child: Semantics(
-          container: true,
-          label: context.l10n.homeDrawerSemantics,
-          child: ShellBackdropBlur(
-            separateChild: true,
-            blur: theme.effectivePanelOpacity < 1.0,
-            borderRadius: BorderRadius.zero,
-            // Dark like the wallpaper under home: the labels are white.
-            child: ColoredBox(
-              color: ShellMediaColors.darkness.withValues(
-                alpha: MobileUiMetrics.sheetDarkness,
-              ),
-              child: Listener(
-                onPointerDown: _down,
-                onPointerMove: _move,
-                onPointerUp: _up,
-                onPointerCancel: _up,
-                child: Column(
-                  children: [
-                    SizedBox(height: padding.top + 56),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      child: ListenableBuilder(
-                        listenable: _session,
-                        builder: (context, _) {
-                          return ShellSearchField(
-                            key: _field,
-                            style: ShellSearchStyle.touch,
-                            controller: _session.query,
-                            focusNode: _session.focus,
-                            hint: context.l10n.homeSearchHint,
-                            onSubmitted: _session.submit,
-                            aiMode: _session.aiMode,
-                            onAskAi: widget.aiEnabled
-                                ? _session.toggleAiMode
-                                : null,
-                          );
-                        },
+            excluding: _offstage,
+            child: CompositedTranslation(
+              translation: _translation,
+              devicePixelRatio: dpr,
+              child: ShellInputRegion(
+                debugLabel: 'home drawer search',
+                // Typed keys, the software keyboard's too, go to the field.
+                active: _session.focus.hasFocus,
+                pointerPolicy: ShellPointerPolicy.none,
+                keyboardPolicy: ShellKeyboardPolicy.capture,
+                child: Semantics(
+                  container: true,
+                  label: context.l10n.homeDrawerSemantics,
+                  child: ShellBackdropBlur(
+                    separateChild: true,
+                    blur: theme.effectivePanelOpacity < 1.0,
+                    borderRadius: BorderRadius.zero,
+                    // Dark like the wallpaper under home: the labels are white.
+                    child: ColoredBox(
+                      color: ShellMediaColors.darkness.withValues(
+                        alpha: MobileUiMetrics.sheetDarkness,
                       ),
-                    ),
-                    Expanded(
-                      child: ShellSearchResults(
-                        session: _session,
-                        style: ShellSearchStyle.touch,
-                        windows: ShellSearchWindows.phone,
-                        columns: widget.columns,
-                        controller: _scroll,
-                        physics: _physics,
-                        padding: EdgeInsets.only(
-                          top: 16,
-                          bottom: padding.bottom + 72 + widget.keyboardInset,
+                      child: Listener(
+                        onPointerDown: _down,
+                        onPointerMove: _move,
+                        onPointerUp: _up,
+                        onPointerCancel: _up,
+                        child: Column(
+                          children: [
+                            SizedBox(height: padding.top + 56),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                              ),
+                              child: ListenableBuilder(
+                                listenable: _session,
+                                builder: (context, _) {
+                                  return ShellSearchField(
+                                    key: _field,
+                                    style: ShellSearchStyle.touch,
+                                    controller: _session.query,
+                                    focusNode: _session.focus,
+                                    hint: context.l10n.homeSearchHint,
+                                    onSubmitted: _session.submit,
+                                    aiMode: _session.aiMode,
+                                    onAskAi: widget.aiEnabled
+                                        ? _session.toggleAiMode
+                                        : null,
+                                  );
+                                },
+                              ),
+                            ),
+                            Expanded(
+                              child: ShellSearchResults(
+                                session: _session,
+                                style: ShellSearchStyle.touch,
+                                windows: ShellSearchWindows.phone,
+                                columns: widget.columns,
+                                controller: _scroll,
+                                physics: _physics,
+                                padding: EdgeInsets.only(
+                                  top: 16,
+                                  bottom:
+                                      padding.bottom +
+                                      72 +
+                                      widget.keyboardInset,
+                                ),
+                                onLaunchApp: widget.onLaunch,
+                                onOpenWindow: widget.onOpenWindow,
+                              ),
+                            ),
+                          ],
                         ),
-                        onLaunchApp: widget.onLaunch,
-                        onOpenWindow: widget.onOpenWindow,
                       ),
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

@@ -13,7 +13,8 @@ import 'package:denial_flutter_sdk/applications.dart';
 import 'package:denial_flutter_sdk/glass_configuration.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/models.dart';
-import 'package:denial_flutter_sdk/platform.dart' show DenialBridge;
+import 'package:denial_flutter_sdk/platform.dart'
+    show DenialBridge, DenialSettingsDocument;
 import 'package:denial_flutter_sdk/settings.dart';
 import 'package:denial_flutter_sdk/shell_theme.dart';
 import 'package:denial_flutter_sdk/state.dart' show denialBridgeProvider;
@@ -52,10 +53,11 @@ const _backendFile =
 const _matcherFile =
     'packages/denial_flutter_sdk/lib/src/launcher/shell_search.dart';
 
-/// Where `searchableText` is defined rather than read.
+/// Where `searchableText` is defined or populated rather than read for matching.
 const _searchWordsDefinitions = {
   'packages/denial_sdk/lib/src/applications/desktop_app.dart',
   'packages/denial_flutter_sdk/lib/launcher.dart',
+  'plugins/denial_desktop/lib/src/desktop/desktop_application_launcher.dart',
 };
 
 /// Lines the query-matching pattern finds that are not searches, each with
@@ -227,7 +229,13 @@ class _Recents extends ApplicationRecentsController {
   List<String> build() => const [];
 }
 
-class _Bridge extends DenialBridge {}
+class _Bridge implements DenialBridge {
+  @override
+  Stream<DenialSettingsDocument> get settingsDocuments => const Stream.empty();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 const _view = Size(1357, 960);
 

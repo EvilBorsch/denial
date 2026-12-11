@@ -140,8 +140,8 @@ double materialShare(List<WindowPlanePiece> pieces, Matrix4 toDevice) {
 void main() {
   test('the owner\'s glass reads the scene up to its blur and refraction', () {
     // 1.75 sigma of the frost, and the glass's largest refraction: thickness
-    // 25, eight times over at the default bevel, depth 1.1, index 1.04.
-    final refraction = 25 * 8 * 1.1 * math.sqrt(1.04 * 1.04 - 1);
+    // 30, eight times over at the default bevel, depth 1.1, index 1.08.
+    final refraction = 30 * 8 * 1.1 * math.sqrt(1.08 * 1.08 - 1);
     expect(owner.windowMaterialReach, closeTo(1.75 * 26.1 + refraction, 1e-9));
     const blurOnly = ShellThemeData(
       backdropBlurLevel: ShellBackdropBlurLevel.fast,
@@ -161,8 +161,8 @@ void main() {
       expect(pieces.where((piece) => piece.material), hasLength(2));
       expect(pieces.where((piece) => !piece.material), hasLength(1));
       expectSameGlass(pieces, screenWindow, bands, toDevice);
-      // A third of the window instead of all of it.
-      expect(materialShare(pieces, toDevice), lessThan(0.36));
+      // About a third of the window instead of all of it.
+      expect(materialShare(pieces, toDevice), lessThan(0.38));
     },
   );
 
@@ -172,7 +172,7 @@ void main() {
     final pieces = piecesFor(screenWindow, corners, toDevice: toDevice)!;
     expect(pieces.where((piece) => piece.material), hasLength(4));
     expectSameGlass(pieces, screenWindow, corners, toDevice);
-    expect(materialShare(pieces, toDevice), lessThan(1 / 15));
+    expect(materialShare(pieces, toDevice), lessThan(0.09));
   });
 
   test('an app sliding along the strip keeps the same glass at every frame', () {
