@@ -1,0 +1,220 @@
+import 'dart:async';
+
+import 'package:denial_desktop/src/state/reference_shell_controller.dart';
+import 'package:denial_desktop/src/widgets/edge_panel_layer.dart';
+import 'package:denial_desktop/src/widgets/osk/shell_osk_panel.dart';
+import 'package:denial_flutter_sdk/environment.dart';
+import 'package:denial_flutter_sdk/glass_configuration.dart';
+import 'package:denial_flutter_sdk/localization.dart';
+import 'package:denial_flutter_sdk/models.dart';
+import 'package:denial_flutter_sdk/platform.dart';
+import 'package:denial_flutter_sdk/settings.dart';
+import 'package:denial_flutter_sdk/shell_theme.dart';
+import 'package:denial_flutter_sdk/state.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _TestSettingsController extends ShellSettingsController {
+  _TestSettingsController(this._initial);
+
+  final ShellSettings _initial;
+
+  @override
+  ShellSettings build() => _initial;
+
+  @override
+  void cycleOskPredictionLanguage() {
+    state = state.copyWith(osk: state.osk.cyclePredictionLanguage());
+  }
+}
+
+class _FakeOskBridge extends DenialBridge {
+  _FakeOskBridge(this._keyboard);
+
+  DenialKeyboardConfiguration _keyboard;
+  final _keyboards = StreamController<DenialKeyboardConfiguration>.broadcast(
+    sync: true,
+  );
+  final _editors = StreamController<DenialTextInputState>.broadcast(sync: true);
+  final _predictions = StreamController<DenialTextPrediction>.broadcast(
+    sync: true,
+  );
+  int nextKeyboardLayoutCalls = 0;
+
+  @override
+  Stream<DenialKeyboardConfiguration> get keyboardConfigurations =>
+      _keyboards.stream;
+
+  @override
+  Future<DenialKeyboardConfiguration> readKeyboardConfiguration() async =>
+      _keyboard;
+
+  @override
+  Future<void> nextKeyboardLayout() async {
+    nextKeyboardLayoutCalls += 1;
+    if (_keyboard.layouts.length > 1) {
+      final next = (_keyboard.activeLayout + 1) % _keyboard.layouts.length;
+      _keyboard = DenialKeyboardConfiguration(
+        revision: _keyboard.revision + 1,
+        layouts: _keyboard.layouts,
+        options: _keyboard.options,
+        repeatDelayMs: _keyboard.repeatDelayMs,
+        repeatRateHz: _keyboard.repeatRateHz,
+        activeLayout: next,
+      );
+      _keyboards.add(_keyboard);
+    }
+  }
+
+  @override
+  Stream<DenialTextInputState> get textInputStates => _editors.stream;
+
+  @override
+  Stream<DenialTextPrediction> get textPredictions => _predictions.stream;
+
+  @override
+  Future<DenialInputDeviceCapabilities> readInputDeviceCapabilities() async =>
+      const DenialInputDeviceCapabilities.none();
+
+  Future<void> close() async {
+    await _keyboards.close();
+    await _editors.close();
+    await _predictions.close();
+  }
+}
+
+void main() {
+  Future<ProviderContainer> mountOsk(
+    WidgetTester tester,
+    _FakeOskBridge bridge, {
+    ShellSettings? initialSettings,
+  }) async {
+    const view = Size(1280, 800);
+    tester.view
+      ..physicalSize = view
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final container = ProviderContainer(
+      overrides: [
+        denialBridgeProvider.overrideWithValue(bridge),
+        startupEnvironmentProvider.overrideWithValue(
+          StartupEnvironment(const {'DENIAL_SHELL_PROFILE': 'mobile'}),
+        ),
+        if (initialSettings != null)
+          shellSettingsProvider.overrideWith(
+            () => _TestSettingsController(initialSettings),
+          ),
+      ],
+    );
+    container.listen(referenceShellProvider, (_, _) {});
+    container.listen(keyboardConfigurationProvider, (_, _) {});
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: DenialLocalizationScope(
+          locale: const Locale('en'),
+          child: MediaQuery(
+            data: const MediaQueryData(size: view),
+            child: ShellTheme(
+              data: const ShellThemeData(
+                transparencyMode: ShellTransparencyMode.off,
+              ),
+              child: const Directionality(
+                textDirection: TextDirection.ltr,
+                child: Stack(children: [EdgePanelLayer()]),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    container.read(referenceShellProvider.notifier).openEdgePanel();
+    await tester.pumpAndSettle();
+    return container;
+  }
+
+  testWidgets(
+    'multi-layout OSK globe key calls nextKeyboardLayout and switches to Russian',
+    (tester) async {
+      final bridge = _FakeOskBridge(
+        const DenialKeyboardConfiguration(
+          revision: 1,
+          layouts: [
+            DenialKeyboardLayout(layout: 'us', displayName: 'English (US)'),
+            DenialKeyboardLayout(layout: 'ru', displayName: 'Russian'),
+          ],
+          options: [],
+          repeatDelayMs: 600,
+          repeatRateHz: 25,
+          activeLayout: 0,
+        ),
+      );
+      addTearDown(bridge.close);
+
+      final container = await mountOsk(tester, bridge);
+
+      final panel = tester.widget<ShellOskPanel>(find.byType(ShellOskPanel));
+      expect(panel.layoutName, 'English (US)');
+      expect(
+        panel.onNextLayout,
+        isNotNull,
+        reason: 'Globe key must be enabled when multiple XKB layouts exist',
+      );
+
+      // Trigger the globe key callback and verify XKB layout switches to Russian.
+      panel.onNextLayout!();
+      await tester.pumpAndSettle();
+
+      expect(bridge.nextKeyboardLayoutCalls, 1);
+      final updated = tester.widget<ShellOskPanel>(find.byType(ShellOskPanel));
+      expect(updated.layoutName, 'Russian');
+      expect(find.text('й'), findsOneWidget);
+      expect(find.text('ц'), findsOneWidget);
+      expect(find.text('у'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
+
+  testWidgets(
+    'single-layout OSK falls back to prediction language cycling instead of XKB',
+    (tester) async {
+      final bridge = _FakeOskBridge(
+        const DenialKeyboardConfiguration.defaults(),
+      );
+      addTearDown(bridge.close);
+
+      final container = await mountOsk(
+        tester,
+        bridge,
+        initialSettings: const ShellSettings(
+          osk: ShellOskSettings(predictionLanguages: ['en', 'de']),
+        ),
+      );
+
+      final multiPredPanel = tester.widget<ShellOskPanel>(
+        find.byType(ShellOskPanel),
+      );
+      expect(multiPredPanel.layoutName, 'EN + DE');
+      expect(multiPredPanel.onNextLayout, isNotNull);
+
+      multiPredPanel.onNextLayout!();
+      await tester.pumpAndSettle();
+
+      expect(bridge.nextKeyboardLayoutCalls, 0);
+      expect(
+        container.read(shellSettingsProvider).osk.activePredictionLanguage,
+        'en',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
+}
