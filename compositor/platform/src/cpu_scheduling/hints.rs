@@ -860,10 +860,13 @@ impl Worker {
             .iter()
             .map(|slot| slot.load(Ordering::Acquire))
             .filter(|tid| *tid > 0);
-        // Cache unregistered helper threads for FRAME_THREAD_REFRESH so rapid
-        // animation/interaction edges do not rescan /proc/self/task every time.
+        // Cache unregistered helper threads for FRAME_THREAD_REFRESH while
+        // boosted, but always rescan /proc/self/task when dropping to idle
+        // (floor == 0) so freshly spawned DartWorker threads never keep a
+        // non-zero uclamp_min in idle.
         let drivers = match &self.compositor_threads {
-            Some((scanned, tids)) if now.duration_since(*scanned) < FRAME_THREAD_REFRESH => {
+            Some((scanned, tids))
+                if floor > 0 && now.duration_since(*scanned) < FRAME_THREAD_REFRESH => {
                 tids.clone()
             }
             _ => {

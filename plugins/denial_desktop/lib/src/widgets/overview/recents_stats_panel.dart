@@ -172,11 +172,11 @@ class _RecentsStatsPanelState extends State<RecentsStatsPanel>
       _previousStats = _currentStats;
       _currentStats = next;
     });
-    if (_reduceMotion) {
-      _sampleBlend.value = 1;
-    } else {
-      _sampleBlend.forward(from: 0);
-    }
+    // Render each 1 s telemetry sample in a single frame rather than running a
+    // 320 ms 120 Hz ticker animation every second, which otherwise re-triggers
+    // the compositor's GPU/CPU animation boost (~1600 frames/min) while idle
+    // in Recents.
+    _sampleBlend.value = 1;
   }
 
   @override

@@ -58,12 +58,12 @@ static NEXT_READY_FENCE_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 fn kms_submit_lead(blanking: Duration, nominal_interval: Duration) -> Duration {
     // A progressive DRM timestamp can name the end of blanking, while the
-    // driver's atomic latch closes earlier. Reserve 1 ms before the earliest
-    // mode-bounded blanking edge for the nonblocking atomic ioctl (composed
-    // frames with IN_FENCE_FD let the kernel wait on the GPU up to hardware
-    // latch). Never approach the preceding opportunity, including on very high
-    // refresh outputs.
-    Duration::from_millis(1)
+    // driver's atomic latch closes earlier (on Qualcomm msm_dpu, 1 ms misses
+    // the latch and drops animations to half-rate 2-vblank spacing). Reserve
+    // 2 ms before the earliest mode-bounded blanking edge for the nonblocking
+    // atomic ioctl, capped at half a refresh so we never approach the preceding
+    // opportunity on high-refresh outputs.
+    Duration::from_millis(2)
         .saturating_add(blanking)
         .min(nominal_interval / 2)
 }
@@ -4230,11 +4230,11 @@ mod submit_lead_tests {
         let period = Duration::from_nanos(8_333_333);
         assert_eq!(
             kms_submit_lead(blanking, period),
-            Duration::from_nanos(1_925_926)
+            Duration::from_nanos(2_925_926)
         );
         assert_eq!(
             kms_submit_lead(Duration::ZERO, period),
-            Duration::from_millis(1)
+            Duration::from_millis(2)
         );
     }
 
