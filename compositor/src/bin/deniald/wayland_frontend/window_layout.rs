@@ -11,10 +11,8 @@ use smithay::wayland::seat::WaylandFocus;
 use tracing::info;
 
 use super::super::output_topology::ScrollingLayoutAxis;
-#[cfg(feature = "flutter")]
 use super::super::settings::ScrollingLayoutWheelUpDirection;
 use super::super::window_grab::constrain_dimension;
-#[cfg(feature = "flutter")]
 use super::super::window_layout::DEFAULT_SCROLLING_COLUMN_FRACTION;
 use super::super::window_layout::{
     LayoutAxis, LayoutDirection, LayoutInsertion, LayoutPlacement, LayoutResizeEdges,
@@ -22,30 +20,23 @@ use super::super::window_layout::{
     directional_neighbor,
 };
 use super::ShellFrame;
-#[cfg(feature = "flutter")]
 use super::WindowId;
 use super::managed_window::ManagedWindow;
-#[cfg(feature = "flutter")]
 use super::shell_content_geometry;
-#[cfg(feature = "flutter")]
 use super::window_presentation::{ShellFullscreenUnderlay, ShellWindowPresentation};
 use super::{WaylandFrontend, WindowGeometryAuthority};
 
-#[cfg(feature = "flutter")]
 pub(crate) struct HorizontalLayoutScrollFrame {
     pub(crate) selected: Option<Window>,
     pub(crate) placements: Vec<(Window, Rectangle<i32, Logical>)>,
     pub(crate) monitor_geometry: Rectangle<i32, Logical>,
 }
 
-#[cfg(feature = "flutter")]
 const TOUCHPAD_SCROLLING_TILE_SWIPE_DISTANCE: f64 = 125.0;
 /// Touchpad travel per screen of the full-screen apps layout: about 37 mm
 /// of the cover's 120 mm touchpad (libinput reports about 10.7 units per
 /// mm of three-finger travel), so one comfortable swipe moves one screen.
-#[cfg(feature = "flutter")]
 const TOUCHPAD_SCREEN_SWIPE_DISTANCE: f64 = 400.0;
-#[cfg(feature = "flutter")]
 const MOUSE_WHEEL_ANGLE_PER_STEP: f64 = 15.0;
 
 const LAYOUT_DROP_EDGE_FRACTION: f64 = 0.28;
@@ -80,7 +71,6 @@ impl LayoutDropTarget {
     }
 }
 
-#[cfg(feature = "flutter")]
 fn touchpad_scrolling_layout_delta(
     delta_x: f64,
     work_extent: i32,
@@ -136,7 +126,6 @@ fn strip_delta(
     }
 }
 
-#[cfg(feature = "flutter")]
 fn mouse_wheel_scrolling_layout_delta(
     vertical_delta: f64,
     work_extent: i32,
@@ -203,7 +192,6 @@ impl WaylandFrontend {
         )
     }
 
-    #[cfg(feature = "flutter")]
     pub(crate) fn set_scrolling_layout_axes(
         &mut self,
         axes: &std::collections::BTreeMap<String, ScrollingLayoutAxis>,
@@ -265,10 +253,7 @@ impl WaylandFrontend {
             .current_layout_placements()
             .into_iter()
             .find_map(|placement| (placement.window == window_id).then_some(placement.geometry))?;
-        #[cfg(feature = "flutter")]
         return Some(shell_content_geometry(frame, self.frame_for(window)));
-        #[cfg(not(feature = "flutter"))]
-        Some(frame)
     }
 
     /// Follow an activated window in layouts with a movable viewport.
@@ -282,12 +267,10 @@ impl WaylandFrontend {
         self.arrange_layout_windows()
     }
 
-    #[cfg(feature = "flutter")]
     pub(crate) fn can_scroll_layout_horizontally(&self) -> bool {
         self.can_scroll_layout_horizontally_at(None)
     }
 
-    #[cfg(feature = "flutter")]
     pub(crate) fn can_scroll_layout_horizontally_at(
         &self,
         position: Option<Point<f64, Logical>>,
@@ -300,7 +283,6 @@ impl WaylandFrontend {
                 })
     }
 
-    #[cfg(feature = "flutter")]
     /// `direct`: fingers on the touchscreen rather than a touchpad.
     pub(crate) fn scroll_layout_horizontally(
         &mut self,
@@ -335,7 +317,6 @@ impl WaylandFrontend {
         ))
     }
 
-    #[cfg(feature = "flutter")]
     pub(crate) fn scroll_layout_with_mouse_wheel(
         &mut self,
         vertical_delta: f64,
@@ -368,7 +349,6 @@ impl WaylandFrontend {
         ))
     }
 
-    #[cfg(feature = "flutter")]
     pub(crate) fn finish_layout_horizontal_scroll(
         &mut self,
         cancelled: bool,
@@ -409,7 +389,6 @@ impl WaylandFrontend {
         ))
     }
 
-    #[cfg(feature = "flutter")]
     fn horizontal_layout_scroll_context(
         &self,
     ) -> Option<(
@@ -450,7 +429,6 @@ impl WaylandFrontend {
         ))
     }
 
-    #[cfg(feature = "flutter")]
     fn horizontal_layout_scroll_frame(
         &self,
         layout_space: LayoutSpace,
@@ -583,7 +561,6 @@ impl WaylandFrontend {
     /// every changed sibling lets Flutter animate a whole scrolling column as
     /// one coherent rearrangement. The grab may request these speculative
     /// client sizes, but this disposable layout never becomes authoritative.
-    #[cfg(feature = "flutter")]
     pub(crate) fn layout_drop_preview(
         &self,
         window: &Window,
@@ -599,7 +576,6 @@ impl WaylandFrontend {
     /// joins an empty space. `include_dragged` also reports the dragged
     /// window's planned rectangle, which the overview presents as its landing
     /// slot while the window itself stays under the pointer.
-    #[cfg(feature = "flutter")]
     pub(crate) fn layout_drop_preview_in(
         &self,
         window: &Window,
@@ -717,7 +693,6 @@ impl WaylandFrontend {
         self.window_for_layout_id(&neighbor)
     }
 
-    #[cfg(feature = "flutter")]
     pub(crate) fn resize_layout_window_from_keyboard(
         &mut self,
         window: &Window,
@@ -862,7 +837,6 @@ impl WaylandFrontend {
     /// hidden one. A window joining from elsewhere never exchanges places with
     /// the tile under it: in Dwindle it opens beside that tile as a new window
     /// would, and in a scrolling strip it takes a column on the nearer side.
-    #[cfg(feature = "flutter")]
     pub(crate) fn workspace_drop_target(
         &self,
         window: &Window,
@@ -903,7 +877,6 @@ impl WaylandFrontend {
     /// re-enrolls through the ordinary reconciliation path so its floating
     /// restore rectangle and size hints are retained. Returns false for a
     /// window that the managed layout cannot hold.
-    #[cfg(feature = "flutter")]
     pub(crate) fn apply_workspace_drop(
         &mut self,
         window: &Window,
@@ -996,7 +969,6 @@ impl WaylandFrontend {
         next.set_default_column_fraction(self.settings.scrolling_layout_default_column_width());
         let next_managed = next.manages_geometry();
         let restore_stacking = previously_managed && !next_managed;
-        #[cfg(feature = "flutter")]
         let restore_stacking = restore_stacking && (!self.mobile_shell || self.phone_with_desk());
         if restore_stacking {
             self.restore_stacking_geometries();
@@ -1033,11 +1005,9 @@ impl WaylandFrontend {
         // A phone window fills the panel; one that left a desk leaves its
         // layout. The phone alone keeps the desktop's layout as it is for
         // the desktop's return (`presentation_switch.rs`).
-        #[cfg(feature = "flutter")]
         if self.desktop_layout_dormant() {
             return false;
         }
-        #[cfg(feature = "flutter")]
         if self.window_on_phone(window) {
             let removed = self
                 .window_root_surface(window)
@@ -1096,8 +1066,7 @@ impl WaylandFrontend {
         else {
             return false;
         };
-        #[cfg(feature = "flutter")]
-        if let Some(stable_id) = self.surface_ids.get(&window_id).copied() {
+        if let Some(stable_id) = self.surfaces.stable_id(&window_id) {
             self.reconcile_workspace_assignment(stable_id, physical_output, false);
         }
         let space = self.layout_space_for_window(window, physical_output);
@@ -1183,7 +1152,6 @@ impl WaylandFrontend {
 
     /// Transfer only the requested window's leaf. A global rebuild discards
     /// Dwindle trees and resets scrolling view state on unrelated workspaces.
-    #[cfg(feature = "flutter")]
     pub(super) fn move_window_layout_to_workspace(
         &mut self,
         window: &Window,
@@ -1219,7 +1187,6 @@ impl WaylandFrontend {
         // The phone alone: every window fills it, and the desktop's layout
         // waits as it is. Windows a desk took away with it leave that desk's
         // strip when the desktop rebuilds it.
-        #[cfg(feature = "flutter")]
         if self.desktop_layout_dormant() {
             return self.arrange_layout_windows();
         }
@@ -1293,7 +1260,6 @@ impl WaylandFrontend {
     }
 
     pub(super) fn arrange_layout_windows(&mut self) -> bool {
-        #[cfg(feature = "flutter")]
         if self.mobile_shell {
             let windows = self.space.elements().cloned().collect::<Vec<_>>();
             for window in windows {
@@ -1336,10 +1302,7 @@ impl WaylandFrontend {
             if self.window_has_constrained_state(&window) {
                 continue;
             }
-            #[cfg(feature = "flutter")]
             let target = shell_content_geometry(frame, self.frame_for(&window));
-            #[cfg(not(feature = "flutter"))]
-            let target = frame;
             let previous = self.window_geometry_target(&window);
             if let Some(managed) = ManagedWindow::new(&window) {
                 managed.prepare_tiled_geometry(
@@ -1348,11 +1311,24 @@ impl WaylandFrontend {
                     layout_maximized,
                 );
             }
-            self.set_window_geometry_target_with_authority(
-                &window,
-                target,
-                WindowGeometryAuthority::Layout,
-            );
+            let layout_authority_matches = self
+                .window_root_surface(&window)
+                .and_then(|root| self.window_record_for_surface(&root.id()))
+                .is_some_and(|record| {
+                    record.geometry_intent.is_some_and(|intent| {
+                        intent.authority == WindowGeometryAuthority::Layout
+                            && intent.target == target
+                    }) && record.vertical_restore_geometry.is_none()
+                        && record.pending_client_sized_placement.is_none()
+                        && record.pending_auxiliary_toplevel_placement.is_none()
+                });
+            if previous != target || !layout_authority_matches {
+                self.set_window_geometry_target_with_authority(
+                    &window,
+                    target,
+                    WindowGeometryAuthority::Layout,
+                );
+            }
             if previous != target {
                 changed = true;
                 changed_parents.push(window);
@@ -1369,19 +1345,13 @@ impl WaylandFrontend {
 
     fn layout_minimum_size(&self, window: &Window) -> Size<i32, Logical> {
         let minimum = self.window_size_constraints(window).0;
-        #[cfg(feature = "flutter")]
         let frame = self.frame_for(window);
-        #[cfg(not(feature = "flutter"))]
-        let frame = ShellFrame::NONE;
         layout_frame_minimum_size(minimum, frame)
     }
 
     fn layout_maximum_size(&self, window: &Window) -> Size<i32, Logical> {
         let maximum = self.window_size_constraints(window).1;
-        #[cfg(feature = "flutter")]
         let frame = self.frame_for(window);
-        #[cfg(not(feature = "flutter"))]
-        let frame = ShellFrame::NONE;
         layout_frame_maximum_size(maximum, frame)
     }
 
@@ -1487,7 +1457,6 @@ impl WaylandFrontend {
             if self.window_has_constrained_state(&window) {
                 if let Some(record) = self.window_record_for_surface_mut(&window_id) {
                     record.restore_geometry = Some(restore);
-                    #[cfg(feature = "flutter")]
                     if let Some(presentation) = record.shell_presentation.as_mut() {
                         presentation.update_normal_geometry(restore);
                     }
@@ -1529,25 +1498,15 @@ impl WaylandFrontend {
         let Some(root) = self.window_root_surface(window) else {
             return false;
         };
-        #[cfg(feature = "flutter")]
         let minimized = !restoring && self.surface_is_minimized(&root.id());
-        #[cfg(not(feature = "flutter"))]
-        let minimized = {
-            let _ = restoring;
-            false
-        };
-        #[cfg(feature = "flutter")]
         let pinned = self.window_is_pinned(window)
             || self
                 .window_record_for_surface(&root.id())
                 .is_some_and(|record| record.floating);
-        #[cfg(not(feature = "flutter"))]
-        let pinned = false;
         let Some(facts) = ManagedWindow::new(window).map(|window| window.facts()) else {
             return false;
         };
         // Phone windows fill the panel; only desk windows take part.
-        #[cfg(feature = "flutter")]
         if self.window_on_phone(window) {
             return false;
         }
@@ -1591,14 +1550,11 @@ impl WaylandFrontend {
         }
         let client_maximized =
             ManagedWindow::new(window).is_some_and(|window| window.facts().client_state.maximized);
-        #[cfg(feature = "flutter")]
         let shell_maximized = self.window_root_surface(window).is_some_and(|root| {
             self.window_record_for_surface(&root.id())
                 .and_then(|record| record.shell_presentation)
                 .is_some_and(ShellWindowPresentation::has_maximized_underlay)
         });
-        #[cfg(not(feature = "flutter"))]
-        let shell_maximized = false;
         client_maximized || shell_maximized
     }
 
@@ -1607,7 +1563,6 @@ impl WaylandFrontend {
         if !changed && !self.window_layout.is_maximized(window) {
             return false;
         }
-        #[cfg(feature = "flutter")]
         let removed_shell_overlay = match self
             .window_record_for_surface_mut(window)
             .and_then(|record| record.shell_presentation.take())
@@ -1633,13 +1588,10 @@ impl WaylandFrontend {
             }
             None => false,
         };
-        #[cfg(not(feature = "flutter"))]
-        let removed_shell_overlay = false;
         changed || removed_shell_overlay
     }
 
     pub(super) fn window_has_constrained_state(&self, window: &Window) -> bool {
-        #[cfg(feature = "flutter")]
         {
             let root = self.window_root_surface(window);
             if root.as_ref().is_some_and(|root| {
@@ -1665,7 +1617,6 @@ impl WaylandFrontend {
         let Some(root) = self.window_root_surface(window) else {
             return fallback;
         };
-        #[cfg(feature = "flutter")]
         if let Some(restore) = self
             .window_record_for_surface(&root.id())
             .and_then(|record| record.shell_presentation)
@@ -1688,7 +1639,6 @@ impl WaylandFrontend {
     }
 
     pub(super) fn layout_workspace_count(&self) -> u8 {
-        #[cfg(feature = "flutter")]
         {
             if self.workspaces_enabled() {
                 return self.workspace_count();
@@ -1697,26 +1647,17 @@ impl WaylandFrontend {
         1
     }
 
-    #[cfg(not(feature = "flutter"))]
-    fn active_workspace(&self, _output: OutputId) -> u8 {
-        1
-    }
 
     fn layout_space_for_window(&self, window: &Window, physical_output: OutputId) -> LayoutSpace {
-        #[cfg(feature = "flutter")]
         {
             let location = self
                 .window_root_surface(window)
-                .and_then(|root| self.surface_ids.get(&root.id()).copied())
+                .and_then(|root| self.surfaces.stable_id(&root.id()))
                 .and_then(|stable_id| self.workspace_location(stable_id));
             return location.map_or_else(
                 || LayoutSpace::new(physical_output, self.active_workspace(physical_output)),
                 |location| LayoutSpace::new(location.output, location.workspace),
             );
-        }
-        #[cfg(not(feature = "flutter"))]
-        {
-            LayoutSpace::new(physical_output, 1)
         }
     }
 
@@ -1754,14 +1695,13 @@ impl WaylandFrontend {
     /// The shell cache is a projection used by visibility, focus, and wire
     /// publication; refresh it as part of the same arrangement transaction.
     fn reconcile_layout_workspace_ownership(&mut self) -> bool {
-        #[cfg(feature = "flutter")]
         {
             let assignments = self
                 .space
                 .elements()
                 .filter_map(|window| {
                     let root = self.window_root_surface(window)?;
-                    let stable_id = self.surface_ids.get(&root.id()).copied()?;
+                    let stable_id = self.surfaces.stable_id(&root.id())?;
                     let space = self.window_layout.space_for(&root.id())?;
                     Some((stable_id, space))
                 })
@@ -1777,10 +1717,6 @@ impl WaylandFrontend {
                 changed |= record.workspace.replace(location) != Some(location);
             }
             return changed;
-        }
-        #[cfg(not(feature = "flutter"))]
-        {
-            false
         }
     }
 }

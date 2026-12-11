@@ -10,7 +10,6 @@ pub(super) fn collect_output_power_requests(events: &mut RuntimeState) {
         .map(wayland_frontend::WaylandFrontend::take_output_power_requests)
         .unwrap_or_default();
     for request in requests {
-        #[cfg(feature = "flutter")]
         events
             .idle_policy
             .note_external_power_request(request.output, request.powered);
@@ -132,7 +131,6 @@ impl DpmsTopologyGuard {
 /// KEY_WAKEUP, such as a touch controller's double tap, is a key press that
 /// also lights the built-in panel, even beside a desk where other keys leave
 /// it dark. It never turns a lit panel off and never unlocks.
-#[cfg(feature = "flutter")]
 pub(super) fn synchronize_wake_key(scanouts: &[Scanout], events: &mut RuntimeState) {
     if !std::mem::take(&mut events.wake_key_pressed) {
         return;
@@ -174,7 +172,6 @@ pub(super) fn synchronize_wake_key(scanouts: &[Scanout], events: &mut RuntimeSta
 /// stays on). Beside another display, as logind's HandleLidSwitchDocked, the
 /// display policy alone leaves the panel under the cover dark. Opening the
 /// cover lights the screen, also when only logind reports it after a resume.
-#[cfg(feature = "flutter")]
 pub(super) fn synchronize_cover(scanouts: &[Scanout], events: &mut RuntimeState) {
     match events.cover.update(events.lid.closed()) {
         None => {}
@@ -198,11 +195,8 @@ pub(super) fn synchronize_cover(scanouts: &[Scanout], events: &mut RuntimeState)
         Some(lid_switch::CoverChange::Opened) => events.note_user_activity(),
     }
 }
-
-#[cfg(feature = "flutter")]
 /// Tells the idle policy whether a desk shares the session with the phone,
 /// and locks if the phone's panel is left dark and alone.
-#[cfg(feature = "flutter")]
 fn synchronize_phone_with_desk(events: &mut RuntimeState, now: Instant) {
     let phone = events
         .wayland
@@ -269,7 +263,6 @@ pub(super) fn synchronize_power_button(
     if events.power_button.take_screenshot() {
         events.screenshot_requested = true;
     }
-    #[cfg(feature = "flutter")]
     synchronize_phone_with_desk(events, now);
     let phone = events.idle_policy.phone_output();
     let power_on_pending = scanouts
@@ -447,7 +440,6 @@ fn apply_screen_actions(
     true
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn synchronize_idle_dpms(scanouts: &[Scanout], events: &mut RuntimeState, now: Instant) {
     // Presentation and the always-on clock own bounded wakes and restore
     // the prior power state.
@@ -526,7 +518,6 @@ pub(super) fn synchronize_idle_dpms(scanouts: &[Scanout], events: &mut RuntimeSt
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn synchronize_idle_dpms_configuration(
     runtime: &mut flutter_runtime::FlutterRuntime,
     events: &mut RuntimeState,
@@ -559,14 +550,13 @@ pub(super) fn synchronize_idle_dpms_configuration(
     );
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn synchronize_requested_display_power(
     runtime: &mut flutter_runtime::FlutterRuntime,
     scanouts: &[Scanout],
     events: &mut RuntimeState,
-) {
+) -> bool {
     match runtime.take_display_power_request() {
-        None => {}
+        None => false,
         Some(idle_policy::DisplayPowerRequest::Off) => {
             // The Screen off tile and a double tap to sleep are the power
             // button pressed on a lit screen: beside a desk they turn off the
@@ -575,7 +565,9 @@ pub(super) fn synchronize_requested_display_power(
             synchronize_phone_with_desk(events, Instant::now());
             if turn_screen_off(scanouts, events) {
                 info!("shell turned the screen off as the power button does");
+                return !events.output_power_requests.is_empty();
             }
+            false
         }
         Some(idle_policy::DisplayPowerRequest::On) => {
             // The idle timer starts again, so the screen stays on for the
@@ -583,13 +575,13 @@ pub(super) fn synchronize_requested_display_power(
             let requests = events.idle_policy.note_activity(Instant::now());
             events.queue_idle_power_requests(requests);
             info!("requested compositor-owned display power-on");
+            !events.output_power_requests.is_empty()
         }
     }
 }
 
 /// Follows whether a media player plays, as the shell reports it: while one
 /// does, the system does not suspend by itself under a dark screen.
-#[cfg(feature = "flutter")]
 pub(super) fn synchronize_media_playback(
     runtime: &mut flutter_runtime::FlutterRuntime,
     events: &mut RuntimeState,
@@ -602,8 +594,6 @@ pub(super) fn synchronize_media_playback(
         );
     }
 }
-
-#[cfg(feature = "flutter")]
 pub(super) fn apply_output_power_requests(
     runtime: &mut flutter_runtime::FlutterRuntime,
     scheduler: &mut output_scheduler::OutputScheduler,
@@ -689,7 +679,7 @@ pub(super) fn apply_output_power_requests(
             for &(output, scanout_index, framebuffer_index) in &cleared {
                 let pool = swapchain
                     .outputs()
-                    .and_then(|outputs| outputs.for_output(output))
+                    .for_output(output)
                     .ok_or("DPMS rollback output has no physical buffer pool")?;
                 let framebuffer = pool
                     .buffers
@@ -769,9 +759,7 @@ pub(super) fn apply_output_power_requests(
                 scanout_index,
                 framebuffer_index,
                 scanouts,
-                swapchain
-                    .outputs()
-                    .ok_or("DPMS wake has no physical output pools")?,
+                swapchain.outputs(),
             )?;
             scanouts[scanout_index].powered = true;
             events.dpms_topology.note_wake(output, wake_now);

@@ -17,7 +17,6 @@ impl WindowId {
         Self(raw)
     }
 
-    #[cfg(any(feature = "flutter", feature = "xwayland"))]
     pub(super) const fn get(self) -> u64 {
         self.0
     }
@@ -29,10 +28,8 @@ pub(super) struct WindowRecord {
     pub(super) layout_preview_size: Option<Size<i32, Logical>>,
     pub(super) restore_geometry: Option<Rectangle<i32, Logical>>,
     pub(super) layout_restore_geometry: Option<Rectangle<i32, Logical>>,
-    #[cfg(feature = "flutter")]
     pub(super) mobile_restore: Option<(WindowGeometryIntent, WindowPlacementState)>,
     /// Where the window was on a desk while it is on the phone.
-    #[cfg(feature = "flutter")]
     pub(super) desk_placement: Option<phone_desk::DeskPlacement>,
     pub(super) layout_insertion_anchor: Option<ObjectId>,
     pub(super) restored_position: bool,
@@ -42,39 +39,27 @@ pub(super) struct WindowRecord {
     pub(super) shown: bool,
     /// The client asked for full screen while on the phone: it gets the whole
     /// output and the shell hides the status bar over it.
-    #[cfg(feature = "flutter")]
     pub(super) mobile_fullscreen: bool,
     pub(super) pending_client_sized_placement: Option<PendingClientSizedPlacement>,
     pub(super) pending_auxiliary_toplevel_placement: Option<PendingAuxiliaryToplevelPlacement>,
     pub(super) placed_transient_parent: Option<ObjectId>,
     pub(super) placed_transient_parent_geometry: Option<Rectangle<i32, Logical>>,
-    #[cfg(feature = "flutter")]
     pub(super) shell_presentation: Option<window_presentation::ShellWindowPresentation>,
-    #[cfg(feature = "flutter")]
     pub(super) vertical_restore_geometry: Option<(f64, f64)>,
-    #[cfg(feature = "flutter")]
     pub(super) minimized: bool,
     /// Minimized while the tablet presentation held the panel: the phone
     /// pauses an app the user left. The desktop shows it again.
-    #[cfg(feature = "flutter")]
     pub(super) minimized_in_tablet: bool,
-    #[cfg(feature = "flutter")]
     pub(super) pinned: bool,
     /// Out of the layouts, by a window rule.
-    #[cfg(feature = "flutter")]
     pub(super) floating: bool,
-    #[cfg(feature = "flutter")]
     pub(super) visible: bool,
     /// True once Flutter's input layout has reported this window visible at least once,
     /// so newly mapped windows are not suspended before their first layout snapshot.
-    #[cfg(feature = "flutter")]
     pub(super) seen_visible: bool,
     /// True while desktop `Screens` layout places this window off every output.
-    #[cfg(feature = "flutter")]
     pub(super) offscreen_in_screens: bool,
-    #[cfg(feature = "flutter")]
     pub(super) workspace: Option<workspace::WorkspaceLocation>,
-    #[cfg(feature = "flutter")]
     pub(super) minimized_output: Option<OutputId>,
 }
 
@@ -104,7 +89,6 @@ impl WindowRegistry {
         self.windows.values_mut()
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn iter(&self) -> impl Iterator<Item = (WindowId, &WindowRecord)> {
         self.windows.iter().map(|(&id, record)| (id, record))
     }
@@ -112,15 +96,13 @@ impl WindowRegistry {
 
 impl WaylandFrontend {
     pub(super) fn window_id_for_surface(&self, surface: &ObjectId) -> Option<WindowId> {
-        self.surface_ids.get(surface).copied().map(WindowId::new)
+        self.surfaces.stable_id(surface).map(WindowId::new)
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn window_record(&self, id: u64) -> Option<&WindowRecord> {
         self.window_registry.get(WindowId::new(id))
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn window_record_mut(&mut self, id: u64) -> Option<&mut WindowRecord> {
         self.window_registry.get_mut(WindowId::new(id))
     }
@@ -152,34 +134,28 @@ impl WaylandFrontend {
         id
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn window_is_minimized(&self, id: u64) -> bool {
         self.window_record(id)
             .is_some_and(|record| record.minimized)
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn surface_is_minimized(&self, surface: &ObjectId) -> bool {
         self.window_record_for_surface(surface)
             .is_some_and(|record| record.minimized)
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn window_id_is_pinned(&self, id: u64) -> bool {
         self.window_record(id).is_some_and(|record| record.pinned)
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn window_id_is_visible(&self, id: u64) -> bool {
         self.window_record(id).is_some_and(|record| record.visible)
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn window_expects_sample(&self, id: u64) -> bool {
         !self.input_visibility_known || self.window_id_is_visible(id)
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn surface_expects_sample(&self, id: u64) -> bool {
         // Cursor and newly published surfaces have no desktop visibility
         // entry yet. Preserve their conservative lifetime contract. Once
@@ -189,14 +165,12 @@ impl WaylandFrontend {
             || self.sampled_surface_ids.contains(&id)
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn clear_visible_windows(&mut self) {
         for record in self.window_registry.values_mut() {
             record.visible = false;
         }
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn take_shell_presentation(
         &mut self,
         surface: &ObjectId,
@@ -206,7 +180,6 @@ impl WaylandFrontend {
             .take()
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn set_shell_presentation(
         &mut self,
         surface: &ObjectId,
@@ -226,7 +199,6 @@ impl WaylandFrontend {
             .take()
     }
 
-    #[cfg(feature = "flutter")]
     pub(super) fn clear_restore_geometry(&mut self, surface: &ObjectId) {
         if let Some(record) = self.window_record_for_surface_mut(surface) {
             record.restore_geometry = None;

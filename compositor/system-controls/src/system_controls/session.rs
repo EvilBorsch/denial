@@ -26,8 +26,8 @@ const LID_SWITCH_INHIBITOR: (&str, &str, &str, &str) = (
 );
 static SUSPEND_MODE_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn run_session_worker(commands: Receiver<SessionCommand>) {
-    while let Ok(command) = commands.recv() {
+pub(super) async fn run_session_worker(commands: async_channel::Receiver<SessionCommand>) {
+    while let Ok(command) = commands.recv().await {
         match command {
             SessionCommand::SetSuspendMode(mode) => {
                 if let Err(error) = synchronize_suspend_mode(mode) {
@@ -38,50 +38,55 @@ pub(super) fn run_session_worker(commands: Receiver<SessionCommand>) {
                 action,
                 interactive,
             } => {
-                if let Err(error) = perform_power_action(action, interactive) {
-                    warn!(%error, ?action, "system power action failed");
+                // Spawn power requests independently on the shared async
+                // executor so an interactive polkit wait never delays suspend
+                // mode updates or shutdown cleanup.
+                let spawned = denial_platform::services::spawn(async move {
+                    if let Err(error) = perform_power_action(action, interactive).await {
+                        warn!(%error, ?action, "system power action failed");
+                    }
+                });
+                match spawned {
+                    Ok(task) => task.detach(),
+                    Err(error) => warn!(%error, ?action, "could not schedule system power action"),
                 }
             }
-            SessionCommand::Stop => {
-                if let Err(error) = remove_suspend_mode_marker() {
-                    warn!(%error, "could not remove the suspend mode marker");
-                }
-                return;
-            }
+            SessionCommand::Stop => break,
         }
+    }
+    if let Err(error) = remove_suspend_mode_marker() {
+        warn!(%error, "could not remove the suspend mode marker");
     }
 }
 
-pub(super) fn run_sleep_monitor(shared: Arc<SleepMonitorShared>) {
-    future::block_on(async {
-        let mut sleep_in_progress = None;
-        while !shared.stopping() {
-            if let Err(error) = monitor_sleep_transitions(&shared, &mut sleep_in_progress).await
-                && !shared.stopping()
-            {
-                warn!(%error, "logind sleep monitoring is unavailable; retrying");
-            }
-            shared.release_delay_inhibitor();
-            shared.release_shutdown_delay_inhibitor();
-            shared.release_power_key_inhibitor();
-            // The lid switch inhibitor stays: logind keeps an inhibitor's
-            // pipe across its own restart, and letting go while the cover is
-            // closed would have logind suspend at once. The next connection
-            // takes it only if it is not held.
-            //
-            // Without logind nobody holds an inhibitor; the next connection
-            // reads them again.
-            shared.set_blocks(LogindBlocks::default());
-            shared.set_logind_lid_closed(None);
-            // Nor is line power known: a suspend the system does not take is
-            // asked for again after each timeout, as on battery.
-            shared.set_line_power(false);
-            future::race(shared.stopped(), async {
-                async_io::Timer::after(SLEEP_MONITOR_RECONNECT_DELAY).await;
-            })
-            .await;
+pub(super) async fn run_sleep_monitor(shared: Arc<SleepMonitorShared>) {
+    let mut sleep_in_progress = None;
+    while !shared.stopping() {
+        if let Err(error) = monitor_sleep_transitions(&shared, &mut sleep_in_progress).await
+            && !shared.stopping()
+        {
+            warn!(%error, "logind sleep monitoring is unavailable; retrying");
         }
-    });
+        shared.release_delay_inhibitor();
+        shared.release_shutdown_delay_inhibitor();
+        shared.release_power_key_inhibitor();
+        // The lid switch inhibitor stays: logind keeps an inhibitor's
+        // pipe across its own restart, and letting go while the cover is
+        // closed would have logind suspend at once. The next connection
+        // takes it only if it is not held.
+        //
+        // Without logind nobody holds an inhibitor; the next connection
+        // reads them again.
+        shared.set_blocks(LogindBlocks::default());
+        shared.set_logind_lid_closed(None);
+        // Nor is line power known: a suspend the system does not take is
+        // asked for again after each timeout, as on battery.
+        shared.set_line_power(false);
+        future::race(shared.stopped(), async {
+            async_io::Timer::after(SLEEP_MONITOR_RECONNECT_DELAY).await;
+        })
+        .await;
+    }
 }
 
 /// What wakes the logind monitor.
@@ -108,17 +113,24 @@ async fn monitor_sleep_transitions(
     let connection = denial_platform::bus::system()
         .await
         .map_err(|error| format!("could not connect to the system bus: {error}"))?;
-    let manager = zbus::Proxy::new(&connection, LOGIND, LOGIND_PATH, LOGIND_MANAGER)
+    let manager = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&connection)
+        .destination(LOGIND)
+        .and_then(|builder| builder.path(LOGIND_PATH))
+        .and_then(|builder| builder.interface(LOGIND_MANAGER))
+        .map_err(|error| format!("could not open the logind manager: {error}"))?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
         .await
         .map_err(|error| format!("could not open the logind manager: {error}"))?;
-    let properties = zbus::Proxy::new(
-        &connection,
-        LOGIND,
-        LOGIND_PATH,
-        "org.freedesktop.DBus.Properties",
-    )
-    .await
-    .map_err(|error| format!("could not open the logind manager properties: {error}"))?;
+    let properties = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&connection)
+        .destination(LOGIND)
+        .and_then(|builder| builder.path(LOGIND_PATH))
+        .and_then(|builder| builder.interface("org.freedesktop.DBus.Properties"))
+        .map_err(|error| format!("could not open the logind manager properties: {error}"))?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+        .map_err(|error| format!("could not open the logind manager properties: {error}"))?;
     if let Err(error) = acquire_power_key_inhibitor(&manager, shared).await {
         warn!(%error, "could not acquire the logind power-key inhibitor");
     }
@@ -619,24 +631,69 @@ fn remove_suspend_mode_marker_at(path: &Path) -> Result<(), String> {
     }
 }
 
-fn perform_power_action(
+async fn perform_power_action(
     action: crate::idle_policy::PowerButtonAction,
     interactive: bool,
 ) -> Result<(), String> {
     let method = action
         .logind_method()
         .ok_or_else(|| "DPMS is not a logind power action".to_owned())?;
-    let connection = zbus::blocking::Connection::system()
+    let connection = denial_platform::bus::system()
+        .await
         .map_err(|error| format!("could not connect to the system bus: {error}"))?;
-    let manager = zbus::blocking::Proxy::new(
-        &connection,
-        "org.freedesktop.login1",
-        "/org/freedesktop/login1",
-        "org.freedesktop.login1.Manager",
-    )
-    .map_err(|error| format!("could not open the logind manager: {error}"))?;
+    if interactive {
+        // An interactive logind action may wait for a polkit prompt longer than
+        // the shared bus method timeout. Send the call and match its reply
+        // serial directly so it still reuses the shared system connection.
+        let mut builder = zbus::Message::method_call("/org/freedesktop/login1", method)
+            .and_then(|builder| builder.destination("org.freedesktop.login1"))
+            .and_then(|builder| builder.interface("org.freedesktop.login1.Manager"))
+            .map_err(|error| format!("could not build logind {method} call: {error}"))?;
+        if let Some(sender) = connection.unique_name() {
+            builder = builder
+                .sender(sender)
+                .map_err(|error| format!("could not build logind {method} call: {error}"))?;
+        }
+        let request = builder
+            .build(&interactive)
+            .map_err(|error| format!("could not build logind {method} call: {error}"))?;
+        let serial = request.primary_header().serial_num();
+        let mut replies = zbus::MessageStream::from(&connection);
+        connection
+            .send(&request)
+            .await
+            .map_err(|error| format!("logind {method} failed: {error}"))?;
+        loop {
+            let message = replies
+                .next()
+                .await
+                .ok_or_else(|| format!("logind {method} failed: system bus closed"))?
+                .map_err(|error| format!("logind {method} failed: {error}"))?;
+            if message.header().reply_serial() != Some(serial) {
+                continue;
+            }
+            match message.message_type() {
+                zbus::message::Type::MethodReturn => return Ok(()),
+                zbus::message::Type::Error => {
+                    let error: zbus::Error = message.into();
+                    return Err(format!("logind {method} failed: {error}"));
+                }
+                _ => continue,
+            }
+        }
+    }
+    let manager = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&connection)
+        .destination("org.freedesktop.login1")
+        .and_then(|builder| builder.path("/org/freedesktop/login1"))
+        .and_then(|builder| builder.interface("org.freedesktop.login1.Manager"))
+        .map_err(|error| format!("could not open the logind manager: {error}"))?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+        .map_err(|error| format!("could not open the logind manager: {error}"))?;
     let _: () = manager
         .call(method, &interactive)
+        .await
         .map_err(|error| format!("logind {method} failed: {error}"))?;
     Ok(())
 }

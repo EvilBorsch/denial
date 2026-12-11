@@ -25,17 +25,55 @@ mod services;
 
 const BACKGROUND_SERVICE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const BACKGROUND_MAINTENANCE_INTERVAL: Duration = Duration::from_millis(100);
+const STARTUP_HEAP_TRIM_DELAY: Duration = Duration::from_secs(5);
 
-/// Runs a background check after the loop wakes, at most once per interval.
+/// Decides when to return freed glibc arena pages to the kernel: once after
+/// startup settles on a quiescent turn, and on every transition to DPMS-off.
+struct HeapTrimPolicy {
+    startup_trim_at: Option<Instant>,
+    any_output_powered: bool,
+}
+
+impl HeapTrimPolicy {
+    fn new(started: Instant, any_output_powered: bool) -> Self {
+        Self {
+            startup_trim_at: started.checked_add(STARTUP_HEAP_TRIM_DELAY),
+            any_output_powered,
+        }
+    }
+
+    fn limit_dispatch_timeout(&self, now: Instant, timeout: Duration) -> Duration {
+        match self.startup_trim_at {
+            Some(trim_at) if trim_at > now => timeout.min(trim_at.saturating_duration_since(now)),
+            _ => timeout,
+        }
+    }
+
+    fn should_trim(&mut self, now: Instant, frames_wanted: bool, any_powered: bool) -> bool {
+        let transitioned_to_dpms_off = self.any_output_powered && !any_powered;
+        self.any_output_powered = any_powered;
+        let startup_due = !frames_wanted
+            && self
+                .startup_trim_at
+                .is_some_and(|trim_at| now >= trim_at);
+        if transitioned_to_dpms_off || startup_due {
+            self.startup_trim_at = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Runs a background check after the loop wakes, at most once per interval
+/// unless urgent work bypasses the cooldown.
 ///
 /// The loop has no periodic tick: it wakes for its sources, for deadlines it
-/// knows of, and for workers through `loop_wake`. Every wake may have queued
-/// work for the check, so a wake that comes too soon after the last run owes
-/// one more run when the interval ends.
+/// knows of, and for workers through `loop_wake`; non-urgent event bursts
+/// never arm a trailing idle timer.
 struct Cadence {
     interval: Duration,
     next: Option<Instant>,
-    owed: bool,
 }
 
 impl Cadence {
@@ -43,25 +81,16 @@ impl Cadence {
         Self {
             interval,
             next: None,
-            owed: false,
         }
     }
 
     /// Notes a loop iteration and says whether the check runs in it.
-    fn turn(&mut self, now: Instant, forced: bool) -> bool {
-        let due = forced || self.next.is_none_or(|next| now >= next);
+    fn turn(&mut self, now: Instant, urgent: bool) -> bool {
+        let due = urgent || self.next.is_none_or(|next| now >= next);
         if due {
             self.next = now.checked_add(self.interval);
         }
-        self.owed = !due;
         due
-    }
-
-    fn limit_dispatch_timeout(&self, now: Instant, timeout: Duration) -> Duration {
-        match self.next {
-            Some(next) if self.owed => timeout.min(next.saturating_duration_since(now)),
-            _ => timeout,
-        }
     }
 }
 
@@ -78,18 +107,25 @@ impl BackgroundCadences {
             maintenance: Cadence::new(BACKGROUND_MAINTENANCE_INTERVAL),
         }
     }
-
-    fn limit_dispatch_timeout(&self, now: Instant, timeout: Duration) -> Duration {
-        let timeout = self.services.limit_dispatch_timeout(now, timeout);
-        self.maintenance.limit_dispatch_timeout(now, timeout)
-    }
 }
 
-fn interactive_service_work_pending(events: &RuntimeState) -> bool {
+fn interactive_service_work_pending(events: &RuntimeState, now: Instant) -> bool {
     !events.plugin_actions.pending.is_empty()
         || !events.pending_shell_actions.is_empty()
         || !events.pending_shortcut_launches.is_empty()
         || !events.window_events.pending.is_empty()
+        || !events.pending_notification_events.is_empty()
+        || !events.control.system.is_empty()
+        || !events.control.settings.is_empty()
+        || events
+            .control
+            .system_waits
+            .iter()
+            .any(|wait| now >= wait.expires_at())
+        || events.settings_external_change_pending
+        || events.charge_hold.changed
+        || events.weather.has_pending_update()
+        || events.pending_text_prediction.is_some()
         || events
             .wayland
             .as_ref()
@@ -127,7 +163,6 @@ fn create_frame_schedulers(
     swapchain: &RenderSwapchains,
     flutter: &mut flutter_runtime::FlutterRuntime,
     events: &mut RuntimeState,
-    missing_swapchains: &'static str,
 ) -> Result<
     (
         output_scheduler::OutputScheduler,
@@ -135,16 +170,9 @@ fn create_frame_schedulers(
     ),
     Box<dyn Error>,
 > {
-    let scheduler = output_scheduler::OutputScheduler::new(
-        drm,
-        volition_events.clone(),
-        scanouts,
-        swapchain.outputs().ok_or(missing_swapchains)?,
-        flutter,
-        events,
-    )?;
     // Refresh this CRTC timing policy at every initial/modeset/recovery
-    // scheduler boundary. Unknown CRTCs continue to reject future metadata.
+    // scheduler boundary before constructing `OutputScheduler`, so initial
+    // pipeline blanking and future metadata both observe the active mode.
     events.presentation_timings = scanouts
         .iter()
         .filter(|s| s.powered)
@@ -155,6 +183,14 @@ fn create_frame_schedulers(
             )
         })
         .collect();
+    let scheduler = output_scheduler::OutputScheduler::new(
+        drm,
+        volition_events.clone(),
+        scanouts,
+        swapchain.outputs(),
+        flutter,
+        events,
+    )?;
     let mut frame_scheduler = frame_scheduler::FrameScheduler::new(scanouts, Instant::now());
     frame_scheduler.set_clock_by_motion(flutter.reports_scene_changes());
     Ok((scheduler, frame_scheduler))
@@ -198,14 +234,12 @@ fn dispatch_when_background_slice_expires(
 fn synchronize_periodic_power_configuration(
     runtime: &mut flutter_runtime::FlutterRuntime,
     flutter_launcher: &mut FlutterLauncher,
-    scanouts: &[Scanout],
     events: &mut RuntimeState,
 ) -> Result<(), Box<dyn Error>> {
     if flutter_launcher.synchronize_ui_development(runtime)? {
         events.flutter_reload_requested = true;
     }
     synchronize_idle_dpms_configuration(runtime, events);
-    synchronize_requested_display_power(runtime, scanouts, events);
     synchronize_media_playback(runtime, events);
     Ok(())
 }
@@ -220,6 +254,14 @@ fn synchronize_periodic_shell_services(
     synchronize_xembed_tray(runtime, events)?;
     synchronize_shell_keyboard(runtime, events)?;
     synchronize_settings(runtime, events)?;
+    let settings_revision = events.frontend().settings.revision();
+    if events.weather.stale(settings_revision) {
+        let weather_settings = events.frontend().settings.weather();
+        events
+            .weather
+            .synchronize_settings(settings_revision, weather_settings);
+    }
+    events.weather.publish(runtime)?;
     crate::charge_hold::publish(runtime, events)?;
     Ok(())
 }
@@ -265,9 +307,12 @@ struct Session<'a, 'event_loop> {
     events: RuntimeState,
     scheduler: output_scheduler::OutputScheduler,
     frame_scheduler: frame_scheduler::FrameScheduler,
+    bypass_tracker: frames::DirectBypassTracker,
     volition_events: output_scheduler::VolitionEvents,
+    worker_wake: Arc<std::sync::atomic::AtomicBool>,
     screenshot_manager: Option<screenshot::ScreenshotManager>,
     background: BackgroundCadences,
+    heap_trim: HeapTrimPolicy,
     ui_floor: cpu_scheduling::UiFloor,
     gamma_topology: Option<Vec<(OutputId, crtc::Handle)>>,
     max_outputs: usize,
@@ -288,18 +333,26 @@ struct Session<'a, 'event_loop> {
     delivered_vsyncs: u64,
     /// Page flips presented by schedulers that were since replaced.
     retired_output_flips: u64,
+    /// Zero-engine direct-scanout bypass frames published by replaced schedulers.
+    retired_direct_bypass_frames: u64,
+    /// Zero-engine Stagecraft retained scene replay frames published by replaced schedulers.
+    retired_retained_replay_frames: u64,
 }
 
 impl Session<'_, '_> {
     /// Installs fresh schedulers for the current scanouts, keeping the count of
     /// page flips the old one presented.
-    fn replace_frame_schedulers(
-        &mut self,
-        missing_swapchains: &'static str,
-    ) -> Result<(), Box<dyn Error>> {
+    fn replace_frame_schedulers(&mut self) -> Result<(), Box<dyn Error>> {
         self.retired_output_flips = self
             .retired_output_flips
             .saturating_add(self.scheduler.presented_frames());
+        self.retired_direct_bypass_frames = self
+            .retired_direct_bypass_frames
+            .saturating_add(self.scheduler.direct_bypass_frames());
+        self.retired_retained_replay_frames = self
+            .retired_retained_replay_frames
+            .saturating_add(self.scheduler.retained_replay_frames());
+        self.flutter.invalidate_retained_scenes();
         (self.scheduler, self.frame_scheduler) = create_frame_schedulers(
             self.drm,
             &self.volition_events,
@@ -307,8 +360,15 @@ impl Session<'_, '_> {
             self.swapchain,
             self.flutter,
             &mut self.events,
-            missing_swapchains,
         )?;
+        self.bypass_tracker.reset();
+        Ok(())
+    }
+
+    fn install_pending_ready_fence_watches(&mut self) -> Result<(), Box<dyn Error>> {
+        for watch in self.scheduler.drain_ready_fence_watches() {
+            install_ready_fence_watch(self.event_loop, watch)?;
+        }
         Ok(())
     }
 
@@ -317,6 +377,7 @@ impl Session<'_, '_> {
             flutter,
             scheduler,
             swapchain,
+            scanout_allocator,
             scanouts,
             events,
             event_loop,
@@ -324,7 +385,17 @@ impl Session<'_, '_> {
             ..
         } = self;
         let deadline = *deadline;
-        submit_ready_frames(flutter, scheduler, swapchain, scanouts, events)?;
+        submit_ready_frames(
+            flutter,
+            scheduler,
+            swapchain,
+            scanout_allocator,
+            scanouts,
+            events,
+        )?;
+        for watch in scheduler.drain_ready_fence_watches() {
+            install_ready_fence_watch(event_loop, watch)?;
+        }
         let now = Instant::now();
         let timeout = deadline.map_or(Duration::from_millis(50), |deadline| {
             Duration::from_millis(50).min(deadline.saturating_duration_since(now))
@@ -335,7 +406,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    fn handle_ui_development_requests(&mut self) {
+    fn handle_ui_development_requests(&mut self, now: Instant) {
         let Self {
             scheduler,
             events,
@@ -355,10 +426,8 @@ impl Session<'_, '_> {
             // user is not in the middle of something.
             let state = state.with_session_activity(ui_development::SessionActivity {
                 locked: events.secure_session_locked(),
-                input_idle_ms: u64::try_from(
-                    events.idle_policy.idle_for(Instant::now()).as_millis(),
-                )
-                .unwrap_or(u64::MAX),
+                input_idle_ms: u64::try_from(events.idle_policy.idle_for(now).as_millis())
+                    .unwrap_or(u64::MAX),
                 shell_captures_keyboard: events.frontend().shell_captures_keyboard(),
                 idle_inhibited: events.frontend_mut().idle_inhibited(),
             });
@@ -420,7 +489,6 @@ impl Session<'_, '_> {
         let Self {
             flutter: runtime,
             frame_scheduler,
-            background,
             events,
             drm,
             scheduler,
@@ -433,11 +501,11 @@ impl Session<'_, '_> {
         if let Some(until) = events.frontend().direct_slot_deadline() {
             timeout = timeout.min(until.saturating_duration_since(now));
         }
-        timeout = background.limit_dispatch_timeout(now, timeout);
         timeout = events.idle_policy.limit_dispatch_timeout(now, timeout);
         timeout = events.power_button.limit_dispatch_timeout(now, timeout);
         timeout = events.dpms_topology.limit_dispatch_timeout(now, timeout);
         timeout = events.ambient_display.limit_dispatch_timeout(now, timeout);
+        timeout = self.heap_trim.limit_dispatch_timeout(now, timeout);
         if let Some(release) = events.frontend().capture_snapshots_release_at() {
             timeout = timeout.min(release.saturating_duration_since(now));
         }
@@ -463,7 +531,11 @@ impl Session<'_, '_> {
             timeout = scheduler.limit_presentation_watchdog_timeout(now, timeout);
             timeout = scheduler.limit_vrr_refresh_timeout(now, timeout);
         }
-        if events.flutter_input.has_pending() || !events.flutter_events.is_empty() {
+        if events.flutter_input.has_pending()
+            || !events.flutter_events.is_empty()
+            || !events.volition_events.is_empty()
+            || (!events.completed_page_flips.is_empty() && self.volition_events.has_pending())
+        {
             timeout = Duration::ZERO;
         }
         match deadline {
@@ -476,13 +548,15 @@ impl Session<'_, '_> {
     /// Runs until the session ends: a shutdown request, the shell logging
     /// out, or the finite run's deadline or frame limit.
     fn run(&mut self) -> Result<(), Box<dyn Error>> {
+        let mut next_iteration_now: Option<Instant> = None;
         loop {
             if self.service_kms_lifecycle()? {
+                next_iteration_now = None;
                 continue;
             }
             self.synchronize_software_dimming()?;
             self.events.frontend_mut().reap_capture_source_reads();
-            let iteration_now = Instant::now();
+            let iteration_now = next_iteration_now.take().unwrap_or_else(Instant::now);
             if self.events.dpms_topology.service_deadline(iteration_now) {
                 self.events.topology_dirty = true;
                 info!("DPMS wake topology grace expired; applying the observed connector state");
@@ -492,9 +566,19 @@ impl Session<'_, '_> {
                 .flutter_events
                 .iter()
                 .any(flutter_runtime::RuntimeEvent::queues_background_service_work);
+            let worker_woke = self
+                .worker_wake
+                .swap(false, std::sync::atomic::Ordering::AcqRel);
+            let ui_development_due = self
+                .flutter_launcher
+                .ui_development_deadline(iteration_now)
+                .is_some_and(|deadline| iteration_now >= deadline);
             let background_services_due = self.background.services.turn(
                 iteration_now,
-                flutter_background_event || interactive_service_work_pending(&self.events),
+                flutter_background_event
+                    || worker_woke
+                    || ui_development_due
+                    || interactive_service_work_pending(&self.events, iteration_now),
             );
             let background_maintenance_due = self.background.maintenance.turn(
                 iteration_now,
@@ -513,6 +597,10 @@ impl Session<'_, '_> {
                 continue;
             }
             self.apply_pending_sensor_orientation(iteration_now)?;
+            self.events.fingerprint.synchronize_sensor_transform(
+                self.events.authentication.as_deref(),
+                &self.scanouts,
+            );
             self.synchronize_sensors();
             self.apply_pending_lid_position();
             self.apply_stay_awake_display_policy();
@@ -550,7 +638,7 @@ impl Session<'_, '_> {
             // unrelated publication boundary skip topology repair for one
             // iteration; the stale scheduler then immediately redetects the same
             // submitted frame and can spin in KMS recovery with every CRTC off.
-            if scanout_rebased {
+            let background_started = if scanout_rebased {
                 self.events.frontend_mut().close_direct_slot(false)?;
                 cancel_active_screenshot(
                     &mut self.screenshot_manager,
@@ -558,8 +646,9 @@ impl Session<'_, '_> {
                     true,
                     "scanout state changed",
                 )?;
+                iteration_now
             } else {
-                if self.service_page_flip_completions(iteration_now)? {
+                if self.service_page_flip_completions(iteration_now, background_services_due)? {
                     continue;
                 }
                 self.publish_completed_flutter_frames()?;
@@ -568,17 +657,27 @@ impl Session<'_, '_> {
                 // The output timeline is driven by its own dispatch deadline.
                 // An unrelated Wayland, input, or acquire-fence wake cannot
                 // produce a tick, and frame readiness remains latched until one.
-                if self.frame_scheduler.output_tick_due(Instant::now()) {
+                let tick_now = Instant::now();
+                let ticked = self.frame_scheduler.output_tick_due(tick_now);
+                if ticked {
                     self.schedule_next_flutter_frame()?;
                     self.dispatch_output_ticks()?;
                 }
+                let screenshot_waiting = self
+                    .screenshot_manager
+                    .as_ref()
+                    .is_some_and(|manager| manager.waiting_since().is_some());
                 self.capture_waiting_screenshots()?;
-            }
+                if ticked || screenshot_waiting {
+                    Instant::now()
+                } else {
+                    tick_now
+                }
+            };
             if let Some(error) = self.events.error.take() {
                 return Err(format!("DRM event error in Flutter event loop: {error}").into());
             }
 
-            let background_started = Instant::now();
             if self.synchronize_power_policy(
                 background_services_due,
                 background_maintenance_due,
@@ -590,7 +689,7 @@ impl Session<'_, '_> {
                 continue;
             }
 
-            self.handle_ui_development_requests();
+            self.handle_ui_development_requests(background_started);
 
             if self.handle_output_confirmation_requests() {
                 continue;
@@ -633,6 +732,12 @@ impl Session<'_, '_> {
             // work. Drain them before a spent background slice can defer them;
             // otherwise busy frames can indefinitely postpone an app's close.
             process_flutter_event_batch(self.flutter, &mut self.events)?;
+            // A shell display-power request (such as double-tap to sleep on a
+            // quiet lock screen) is interactive work: drain it immediately and
+            // run the power-policy gate before the loop can sleep idle.
+            if synchronize_requested_display_power(self.flutter, self.scanouts, &mut self.events) {
+                continue;
+            }
             // Apply scene work-area changes before its input layout can switch
             // native presentation and restore desktop window geometry. This is
             // interactive state, so it must not wait for periodic shell services.
@@ -652,20 +757,19 @@ impl Session<'_, '_> {
                 synchronize_periodic_power_configuration(
                     self.flutter,
                     self.flutter_launcher,
-                    self.scanouts,
                     &mut self.events,
                 )?;
             }
             self.cancel_invalid_screenshot_selection()?;
             if background_services_due {
                 synchronize_periodic_shell_services(self.flutter, &mut self.events)?;
-            }
-            if dispatch_when_background_slice_expires(
-                background_started,
-                self.event_loop,
-                &mut self.events,
-            )? {
-                continue;
+                if dispatch_when_background_slice_expires(
+                    background_started,
+                    self.event_loop,
+                    &mut self.events,
+                )? {
+                    continue;
+                }
             }
             synchronize_flutter_scene_and_input(
                 &self.output_control,
@@ -688,11 +792,15 @@ impl Session<'_, '_> {
             }
             self.scheduler.sync_cursor(
                 self.flutter,
-                self.swapchain.outputs().ok_or("missing output pools")?,
+                self.swapchain.outputs(),
                 &self.events,
                 &cursor_demand,
             );
-            collect_flutter_output_damage(self.flutter, &mut self.frame_scheduler);
+            frames::collect_flutter_output_damage_tracked(
+                self.flutter,
+                &mut self.frame_scheduler,
+                &mut self.bypass_tracker,
+            );
             if dispatch_when_background_slice_expires(
                 background_started,
                 self.event_loop,
@@ -743,7 +851,12 @@ impl Session<'_, '_> {
             let frontend = self.events.frontend_mut();
             frontend.process_pending_dmabufs(self.renderer)?;
             frontend.process_toplevel_screencopies(self.renderer)?;
-            frontend.release_idle_capture_snapshots(self.renderer, Instant::now())?;
+            if frontend
+                .capture_snapshots_release_at()
+                .is_some_and(|release| background_started >= release)
+            {
+                frontend.release_idle_capture_snapshots(self.renderer, background_started)?;
+            }
 
             // A cover the shell is done with goes before a new one starts.
             self.handle_presentation_cover_release(presentation_cover_released)?;
@@ -757,14 +870,16 @@ impl Session<'_, '_> {
             let frames_wanted = self.output_ticks_wanted();
             self.frame_scheduler.idle_ticks(!frames_wanted);
             let now = Instant::now();
+            let any_powered = self.scanouts.iter().any(|scanout| scanout.powered);
+            if self.heap_trim.should_trim(now, frames_wanted, any_powered) {
+                crate::trim_allocator_heap();
+            }
             // Raise DENIAL_UI_CPU_MIN only while the shell is interacting,
-            // animating, or producing Flutter frames, so passive 30/60 fps
-            // client video does not pin the big cluster to 4 GHz.
-            self.ui_floor.update(
-                self.shell_ui_floor_wanted()
-                    && self.scanouts.iter().any(|scanout| scanout.powered),
-                now,
-            );
+            // animating, or producing Flutter frames (and a display is
+            // powered), so passive 30/60 fps client video does not pin the big
+            // cluster to 4 GHz.
+            self.ui_floor
+                .update(self.shell_ui_floor_wanted() && any_powered, now);
             let Some(dispatch_timeout) = self.next_dispatch_timeout(now) else {
                 return Ok(());
             };
@@ -780,6 +895,7 @@ impl Session<'_, '_> {
             {
                 dispatch_timeout = dispatch_timeout.min(deadline.saturating_duration_since(now));
             }
+            self.install_pending_ready_fence_watches()?;
             // Events queued outside a client dispatch, such as a buffer
             // release on its GPU fence, wait in each client's buffer until a
             // flush. Send them before sleeping, as libwayland's loop does; an
@@ -787,7 +903,11 @@ impl Session<'_, '_> {
             self.events.frontend_mut().display_handle.flush_clients()?;
             self.event_loop
                 .dispatch(dispatch_timeout, &mut self.events)?;
-            self.frame_scheduler.resume_ticks(Instant::now());
+            if !frames_wanted {
+                let woke_at = Instant::now();
+                self.frame_scheduler.resume_ticks(woke_at);
+                next_iteration_now = Some(woke_at);
+            }
         }
     }
 
@@ -896,14 +1016,9 @@ impl Session<'_, '_> {
                 drm.pause();
                 break;
             }
-            let Some(output_swapchains) = swapchain.outputs_mut() else {
-                warn!("shutdown retirement lost its physical output pools");
-                drm.pause();
-                return;
-            };
             if let Err(error) = scheduler.retire_completions_for_shutdown(
                 runtime,
-                output_swapchains,
+                swapchain.outputs_mut(),
                 scanouts,
                 events,
             ) {
@@ -913,6 +1028,13 @@ impl Session<'_, '_> {
                 );
                 drm.pause();
                 return;
+            }
+            for watch in scheduler.drain_ready_fence_watches() {
+                if let Err(error) = install_ready_fence_watch(event_loop, watch) {
+                    warn!(%error, "could not install ready-fence watch during shutdown");
+                    drm.pause();
+                    return;
+                }
             }
         }
 
@@ -1026,11 +1148,14 @@ pub(super) fn run_flutter_event_loop(
             }),
         shell_presentation: settings::startup_presentation(),
         authentication,
-        flutter_active: true,
         flutter_input: flutter_runtime::InputQueue::new(swapchain.desktop_size()),
         output_control: Some(output_control.clone()),
         ..RuntimeState::default()
     };
+    // Apply the startup lock boundary immediately when launched with
+    // --start-locked so windows_covered and input_method_blocked are enforced
+    // before the first event-loop iteration runs.
+    synchronize_authentication_boundary(&mut events);
     synchronize_fingerprint_unlock(&events);
     synchronize_stay_awake(&mut events);
     synchronize_shortcut_preset(&mut events);
@@ -1041,6 +1166,8 @@ pub(super) fn run_flutter_event_loop(
     if let Err(error) = crate::charge_hold::watch(&event_loop.handle()) {
         warn!(%error, "could not watch the power supplies for bypass charging");
     }
+    let initial_weather = events.frontend().settings.weather();
+    events.weather.start(initial_weather);
     let sensors = services::start_sensors(event_loop)?;
     events.text_prediction = services::start_text_prediction(event_loop)?;
     let (volition_wake, volition_wake_source) = make_ping()?;
@@ -1050,10 +1177,14 @@ pub(super) fn run_flutter_event_loop(
         .insert_source(volition_wake_source, |(), _, _: &mut RuntimeState| {})?;
     let volition_events = output_scheduler::VolitionEvents::new(volition_wake);
     let (loop_wake, loop_wake_source) = make_ping()?;
+    let worker_wake = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_wake_signal = Arc::clone(&worker_wake);
     // Workers publish shared state and then ping; the next iteration reads it.
     event_loop
         .handle()
-        .insert_source(loop_wake_source, |(), _, _: &mut RuntimeState| {})?;
+        .insert_source(loop_wake_source, move |(), _, _: &mut RuntimeState| {
+            worker_wake_signal.store(true, std::sync::atomic::Ordering::Release);
+        })?;
     crate::loop_wake::install(loop_wake);
     let (lid_readings, lid_reading_source) = channel();
     event_loop.handle().insert_source(
@@ -1073,9 +1204,9 @@ pub(super) fn run_flutter_event_loop(
         swapchain,
         flutter,
         &mut events,
-        "output scheduler has no physical output pools",
     )?;
-    flutter.set_outputs_visible(scanouts.iter().any(|scanout| scanout.powered))?;
+    let any_output_powered = scanouts.iter().any(|scanout| scanout.powered);
+    flutter.set_outputs_visible(any_output_powered)?;
     let screenshot_manager = match screenshot::ScreenshotManager::new(events.clipboard.clone()) {
         Ok(manager) => Some(manager),
         Err(error) => {
@@ -1085,12 +1216,17 @@ pub(super) fn run_flutter_event_loop(
     };
     let pending_sensor_rotation = output_configuration.sensor_rotation;
     let background = BackgroundCadences::new();
+    let heap_trim = HeapTrimPolicy::new(started, any_output_powered);
     let ui_floor = cpu_scheduling::UiFloor::new(Instant::now());
 
     // Any native helper inadvertently created by an elevated Flutter thread
     // is normalized before the compositor itself becomes realtime.
     cpu_scheduling::contain_unregistered_priority_threads();
     cpu_scheduling::promote_compositor_thread();
+    // Tighten Linux timer slack to 1 ns (matching Volition) so calloop
+    // frame-clock wakes do not absorb timer-coalescing jitter.
+    #[cfg(target_os = "linux")]
+    let _ = rustix::thread::set_current_timer_slack(std::num::NonZeroU64::new(1));
 
     let mut session = Session {
         renderer,
@@ -1108,9 +1244,12 @@ pub(super) fn run_flutter_event_loop(
         events,
         scheduler,
         frame_scheduler,
+        bypass_tracker: frames::DirectBypassTracker::default(),
         volition_events,
+        worker_wake,
         screenshot_manager,
         background,
+        heap_trim,
         ui_floor,
         gamma_topology: None,
         max_outputs,
@@ -1130,6 +1269,8 @@ pub(super) fn run_flutter_event_loop(
         raster_frames: 0,
         delivered_vsyncs: 0,
         retired_output_flips: 0,
+        retired_direct_bypass_frames: 0,
+        retired_retained_replay_frames: 0,
     };
     session.run()?;
     // A real login session hands KMS ownership back to its display manager.
@@ -1143,8 +1284,16 @@ pub(super) fn run_flutter_event_loop(
     let output_page_flips = session
         .retired_output_flips
         .saturating_add(session.scheduler.presented_frames());
+    let direct_bypass_frames = session
+        .retired_direct_bypass_frames
+        .saturating_add(session.scheduler.direct_bypass_frames());
+    let retained_replay_frames = session
+        .retired_retained_replay_frames
+        .saturating_add(session.scheduler.retained_replay_frames());
     info!(
         raster_frames = session.raster_frames,
+        direct_bypass_frames,
+        retained_replay_frames,
         output_page_flips,
         delivered_vsyncs = session.delivered_vsyncs,
         elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
@@ -1157,10 +1306,12 @@ pub(super) fn run_flutter_event_loop(
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::{
-        RuntimeState, gamma_topology_changed, gamma_work_pending,
-        output_control_publication_became_dirty, output_control_publication_deferred,
-        output_transaction_waiting,
+        HeapTrimPolicy, RuntimeState, STARTUP_HEAP_TRIM_DELAY, gamma_topology_changed,
+        gamma_work_pending, output_control_publication_became_dirty,
+        output_control_publication_deferred, output_transaction_waiting,
     };
 
     #[test]
@@ -1201,5 +1352,40 @@ mod tests {
     fn deferred_dirty_publication_does_not_starve_rollback_reconfiguration() {
         assert!(output_control_publication_became_dirty(false, true));
         assert!(!output_control_publication_became_dirty(true, true));
+    }
+
+    #[test]
+    fn heap_trim_runs_once_after_startup_quiescence_and_on_dpms_off() {
+        let start = Instant::now();
+        let mut policy = HeapTrimPolicy::new(start, true);
+
+        // Before the startup delay, no trim fires and dispatch wakes at the deadline.
+        let early = start + Duration::from_secs(2);
+        assert!(!policy.should_trim(early, false, true));
+        assert_eq!(
+            policy.limit_dispatch_timeout(early, Duration::from_secs(30)),
+            STARTUP_HEAP_TRIM_DELAY - Duration::from_secs(2)
+        );
+
+        // At the startup deadline during active frames, trim is deferred without
+        // forcing a zero-timeout spin.
+        let due = start + STARTUP_HEAP_TRIM_DELAY;
+        assert!(!policy.should_trim(due, true, true));
+        assert_eq!(
+            policy.limit_dispatch_timeout(due, Duration::from_secs(30)),
+            Duration::from_secs(30)
+        );
+
+        // On the first quiescent turn, the startup trim fires once and disarms.
+        assert!(policy.should_trim(due, false, true));
+        assert!(!policy.should_trim(due + Duration::from_secs(1), false, true));
+
+        // Transitioning all outputs to DPMS-off trims once, not on every tick while off.
+        assert!(policy.should_trim(due + Duration::from_secs(2), true, false));
+        assert!(!policy.should_trim(due + Duration::from_secs(3), false, false));
+
+        // Waking up does not trim; the next DPMS-off transition trims again.
+        assert!(!policy.should_trim(due + Duration::from_secs(4), false, true));
+        assert!(policy.should_trim(due + Duration::from_secs(5), false, false));
     }
 }

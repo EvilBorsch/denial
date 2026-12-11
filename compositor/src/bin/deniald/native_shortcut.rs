@@ -2724,7 +2724,6 @@ impl ShortcutEngine {
 
     /// A pointer chord such as SUPER+LMB/RMB must suppress the standalone
     /// SUPER-release launcher action.
-    #[cfg(any(feature = "flutter", test))]
     pub(super) fn note_pointer_button(&mut self, pressed: bool) {
         if pressed && self.logo_keys != 0 {
             self.logo_chorded = true;
@@ -2733,7 +2732,6 @@ impl ShortcutEngine {
 
     /// A compositor-consumed pointer-axis action while SUPER is held is also
     /// a chord, so releasing SUPER must not invoke its modifier-tap action.
-    #[cfg(any(feature = "flutter", test))]
     pub(super) fn note_pointer_axis(&mut self) {
         if self.logo_keys != 0 {
             self.logo_chorded = true;
@@ -2741,7 +2739,6 @@ impl ShortcutEngine {
     }
 
     /// A cancelled input source releases modifiers without performing a tap action.
-    #[cfg(any(feature = "flutter", test))]
     pub(super) fn cancel_modifier_tap(&mut self) {
         if self.logo_keys != 0 {
             self.logo_chorded = true;
@@ -2749,7 +2746,6 @@ impl ShortcutEngine {
     }
 
     /// Whether either physical SUPER key is currently compositor-owned.
-    #[cfg(any(feature = "flutter", test))]
     pub(super) fn super_pressed(&self) -> bool {
         self.logo_keys != 0
     }

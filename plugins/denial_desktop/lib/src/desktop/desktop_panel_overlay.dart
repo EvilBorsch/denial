@@ -71,10 +71,35 @@ class DesktopPanelOverlay extends ConsumerStatefulWidget {
 class _DesktopPanelOverlayState extends ConsumerState<DesktopPanelOverlay> {
   DesktopApplicationLauncher? _applicationLauncher;
   DesktopDashboard? _dashboard;
+  bool _launcherActive = false;
+  bool _dashboardActive = false;
 
-  DesktopApplicationLauncher _cachedApplicationLauncher() {
+  void _handleLauncherClosed() {
+    if (!mounted || !_launcherActive) {
+      return;
+    }
+    if (ref.read(desktopWorkspaceProvider).panel == DesktopPanel.launcher) {
+      return;
+    }
+    setState(() => _launcherActive = false);
+  }
+
+  void _handleDashboardClosed() {
+    if (!mounted || !_dashboardActive) {
+      return;
+    }
+    if (ref.read(desktopWorkspaceProvider).panel == DesktopPanel.dashboard) {
+      return;
+    }
+    setState(() => _dashboardActive = false);
+  }
+
+  DesktopApplicationLauncher _cachedApplicationLauncher({
+    required bool active,
+  }) {
     final cached = _applicationLauncher;
     if (cached != null &&
+        cached.active == active &&
         identical(cached.searchFocusNode, widget.applicationSearchFocusNode) &&
         cached.onEnter == widget.onCancelPanelClose &&
         cached.onExit == widget.onSchedulePanelClose &&
@@ -84,6 +109,7 @@ class _DesktopPanelOverlayState extends ConsumerState<DesktopPanelOverlay> {
       return cached;
     }
     return _applicationLauncher = DesktopApplicationLauncher(
+      active: active,
       searchFocusNode: widget.applicationSearchFocusNode,
       onEnter: widget.onCancelPanelClose,
       onExit: widget.onSchedulePanelClose,
@@ -93,15 +119,21 @@ class _DesktopPanelOverlayState extends ConsumerState<DesktopPanelOverlay> {
     );
   }
 
-  DesktopDashboard _cachedDashboard() {
+  DesktopDashboard _cachedDashboard({required bool active}) {
     final cached = _dashboard;
     if (cached != null &&
+        cached.active == active &&
         cached.onDismiss == widget.onDismissPanel &&
+        cached.onEnter == widget.onCancelPanelClose &&
+        cached.onExit == widget.onSchedulePanelClose &&
         cached.onOpenSettings == widget.onOpenSettings) {
       return cached;
     }
     return _dashboard = DesktopDashboard(
+      active: active,
       onDismiss: widget.onDismissPanel,
+      onEnter: widget.onCancelPanelClose,
+      onExit: widget.onSchedulePanelClose,
       onOpenSettings: widget.onOpenSettings,
     );
   }
@@ -143,7 +175,17 @@ class _DesktopPanelOverlayState extends ConsumerState<DesktopPanelOverlay> {
     );
     final launcherOpen =
         hasLauncher && panelState.panel == DesktopPanel.launcher;
+    if (launcherOpen) {
+      _launcherActive = true;
+    } else if (!hasLauncher) {
+      _launcherActive = false;
+    }
+    final launcherActive = launcherOpen || _launcherActive;
     final dashboardOpen = panelState.panel == DesktopPanel.dashboard;
+    if (dashboardOpen) {
+      _dashboardActive = true;
+    }
+    final dashboardActive = dashboardOpen || _dashboardActive;
     final panelOpen = launcherOpen || dashboardOpen;
 
     return Stack(
@@ -182,7 +224,8 @@ class _DesktopPanelOverlayState extends ConsumerState<DesktopPanelOverlay> {
               entryDistance: widget.panelTravel,
               durationScale: widget.panelDurationScale,
               onOpened: widget.onPanelOpened,
-              child: _cachedApplicationLauncher(),
+              onClosed: _handleLauncherClosed,
+              child: _cachedApplicationLauncher(active: launcherActive),
             ),
           ),
         if (controlCenter != null)
@@ -194,7 +237,8 @@ class _DesktopPanelOverlayState extends ConsumerState<DesktopPanelOverlay> {
               visible: dashboardOpen,
               durationScale: widget.panelDurationScale,
               onOpened: widget.onPanelOpened,
-              child: _cachedDashboard(),
+              onClosed: _handleDashboardClosed,
+              child: _cachedDashboard(active: dashboardActive),
             ),
           ),
         if (hasLauncher &&

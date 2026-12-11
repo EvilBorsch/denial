@@ -16,11 +16,11 @@
 //!
 //! Only a GPU devfreq device whose `min_freq` Denial may write is used. The
 //! system grants that permission with a udev rule (the phone image does for
-//! every Adreno), so a GPU without devfreq, or one whose system does not opt
-//! in, is unchanged. The grant hands that minimum to the session: Denial sets
-//! it to the lowest operating point when it starts, which is the floor devfreq
-//! applies when nobody asks for one, and returns it there after every
-//! interaction.
+//! Adreno and Mali GPUs), so a GPU without devfreq, or one whose system does
+//! not opt in, is unchanged. The grant hands that minimum to the session:
+//! Denial sets it to the lowest operating point when it starts, which is the
+//! floor devfreq applies when nobody asks for one, and returns it there after
+//! every interaction.
 //!
 //! Denial never reads back which minimum to return to. Reading `min_freq`
 //! gives the highest of all minimum-frequency requests on the device, clamped
@@ -43,8 +43,9 @@ use std::path::{Path, PathBuf};
 
 const DEVFREQ: &str = "/sys/class/devfreq";
 /// Kernel drivers whose devfreq device is a GPU. The msm driver binds its
-/// Adreno GPU as a separate platform device named "adreno".
-const GPU_DRIVERS: &[&str] = &["adreno"];
+/// Adreno GPU as "adreno"; ARM Mali GPUs bind as "panfrost" (Midgard, Bifrost
+/// and Valhall JM) or "panthor" (Valhall and 5th-generation CSF).
+const GPU_DRIVERS: &[&str] = &["adreno", "panfrost", "panthor"];
 
 /// A devfreq device's `min_freq` attribute. A write replaces the minimum this
 /// attribute requests; a read returns the device's effective minimum, which

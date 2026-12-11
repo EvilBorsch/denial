@@ -119,8 +119,8 @@ case "$MODE" in
         # As for test: the dialog test runs its own binary again.
         export QEMU_LD_PREFIX="$SYSROOT"
         export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64
-        # The protocol both ends speak (src/portal_protocol.rs).
-        cargo test --locked --jobs "$JOBS" --target "$DENIAL_RUST_TARGET" --lib portal_protocol
+        # The protocol both ends speak (core/src/portal_protocol.rs).
+        cargo test --locked --jobs "$JOBS" --target "$DENIAL_RUST_TARGET" -p denial-core --lib portal_protocol
         # Its D-Bus tests serve on the private bus; one at a time, as the
         # release runs them, since they own the same name.
         DENIAL_PORTAL_TEST_BUS=1 dbus-run-session -- cargo test \

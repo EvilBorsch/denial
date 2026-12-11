@@ -79,17 +79,83 @@ const double launcherOverlayMinimumHeight = 200;
 
 enum ShellLocalePreference { system, english, simplifiedChinese, russian }
 
+enum ShellTemperatureUnit { celsius, fahrenheit }
+
+enum ShellWeatherMode { off, auto, manual }
+
+@immutable
+class ShellWeatherSettings {
+  const ShellWeatherSettings({
+    this.mode = ShellWeatherMode.off,
+    this.country = '',
+    this.city = '',
+  });
+
+  final ShellWeatherMode mode;
+  final String country;
+  final String city;
+
+  ShellWeatherSettings copyWith({
+    ShellWeatherMode? mode,
+    String? country,
+    String? city,
+  }) {
+    return ShellWeatherSettings(
+      mode: mode ?? this.mode,
+      country: country ?? this.country,
+      city: city ?? this.city,
+    );
+  }
+
+  Map<String, Object> toJson() {
+    return <String, Object>{
+      'mode': mode.name,
+      'country': country,
+      'city': city,
+    };
+  }
+
+  factory ShellWeatherSettings.fromJson(Object? raw) {
+    const defaults = ShellWeatherSettings();
+    final json = _map(raw);
+    return ShellWeatherSettings(
+      mode: _enumValue(ShellWeatherMode.values, json['mode'], defaults.mode),
+      country: json['country'] is String
+          ? (json['country'] as String).trim().toUpperCase()
+          : defaults.country,
+      city: json['city'] is String
+          ? (json['city'] as String).trim()
+          : defaults.city,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is ShellWeatherSettings &&
+        other.mode == mode &&
+        other.country == country &&
+        other.city == city;
+  }
+
+  @override
+  int get hashCode => Object.hash(mode, country, city);
+}
+
 @immutable
 class ShellLocalizationSettings {
   const ShellLocalizationSettings({
     this.locale = ShellLocalePreference.system,
     this.twentyFourHourClock = true,
+    this.temperatureUnit = ShellTemperatureUnit.celsius,
   });
 
   final ShellLocalePreference locale;
 
   /// Clocks show 17:45; otherwise 5:45 PM, as the language writes it.
   final bool twentyFourHourClock;
+
+  /// Display unit for weather temperatures (`°C` or `°F`).
+  final ShellTemperatureUnit temperatureUnit;
 
   Locale? get localeOverride => switch (locale) {
     ShellLocalePreference.system => null,
@@ -101,10 +167,12 @@ class ShellLocalizationSettings {
   ShellLocalizationSettings copyWith({
     ShellLocalePreference? locale,
     bool? twentyFourHourClock,
+    ShellTemperatureUnit? temperatureUnit,
   }) {
     return ShellLocalizationSettings(
       locale: locale ?? this.locale,
       twentyFourHourClock: twentyFourHourClock ?? this.twentyFourHourClock,
+      temperatureUnit: temperatureUnit ?? this.temperatureUnit,
     );
   }
 
@@ -112,11 +180,12 @@ class ShellLocalizationSettings {
   bool operator ==(Object other) {
     return other is ShellLocalizationSettings &&
         other.locale == locale &&
-        other.twentyFourHourClock == twentyFourHourClock;
+        other.twentyFourHourClock == twentyFourHourClock &&
+        other.temperatureUnit == temperatureUnit;
   }
 
   @override
-  int get hashCode => Object.hash(locale, twentyFourHourClock);
+  int get hashCode => Object.hash(locale, twentyFourHourClock, temperatureUnit);
 }
 
 @immutable
@@ -624,6 +693,9 @@ class ShellOverlaySettings {
 /// Which side of a tablet's landscape lock screen keeps the PIN pad.
 enum LockPadSide { left, right }
 
+/// Visual layout for the lock screen clock.
+enum LockClockStyle { classic, editorial, stacked, compact, mono }
+
 @immutable
 class ShellLockScreenSettings {
   const ShellLockScreenSettings({
@@ -631,6 +703,7 @@ class ShellLockScreenSettings {
     this.wallpaper = '',
     this.dimAmount = 0.24,
     this.blurRadius = 8,
+    this.clockStyle = LockClockStyle.classic,
     this.clockScale = 1,
     this.showSystemStatus = true,
     this.fingerprintUnlock = true,
@@ -656,6 +729,7 @@ class ShellLockScreenSettings {
   final String wallpaper;
   final double dimAmount;
   final double blurRadius;
+  final LockClockStyle clockStyle;
   final double clockScale;
   final bool showSystemStatus;
 
@@ -684,6 +758,7 @@ class ShellLockScreenSettings {
     String? wallpaper,
     double? dimAmount,
     double? blurRadius,
+    LockClockStyle? clockStyle,
     double? clockScale,
     bool? showSystemStatus,
     bool? fingerprintUnlock,
@@ -698,6 +773,7 @@ class ShellLockScreenSettings {
       wallpaper: wallpaper ?? this.wallpaper,
       dimAmount: dimAmount ?? this.dimAmount,
       blurRadius: blurRadius ?? this.blurRadius,
+      clockStyle: clockStyle ?? this.clockStyle,
       clockScale: clockScale ?? this.clockScale,
       showSystemStatus: showSystemStatus ?? this.showSystemStatus,
       fingerprintUnlock: fingerprintUnlock ?? this.fingerprintUnlock,
@@ -716,6 +792,7 @@ class ShellLockScreenSettings {
         other.wallpaper == wallpaper &&
         other.dimAmount == dimAmount &&
         other.blurRadius == blurRadius &&
+        other.clockStyle == clockStyle &&
         other.clockScale == clockScale &&
         other.showSystemStatus == showSystemStatus &&
         other.fingerprintUnlock == fingerprintUnlock &&
@@ -732,6 +809,7 @@ class ShellLockScreenSettings {
     wallpaper,
     dimAmount,
     blurRadius,
+    clockStyle,
     clockScale,
     showSystemStatus,
     fingerprintUnlock,
@@ -1207,6 +1285,138 @@ class ShellPresentationSettings {
 }
 
 @immutable
+class ShellOskSettings {
+  const ShellOskSettings({
+    this.autocorrect = true,
+    this.keyPopup = true,
+    this.predictionLanguages = const <String>['en'],
+    this.activePredictionLanguage,
+  });
+
+  final bool autocorrect;
+  final bool keyPopup;
+  final List<String> predictionLanguages;
+  final String? activePredictionLanguage;
+
+  bool get canCyclePredictionLanguage => predictionLanguages.length > 1;
+
+  String? get resolvedActivePredictionLanguage {
+    if (!canCyclePredictionLanguage) return null;
+    final active = activePredictionLanguage;
+    if (active != null && predictionLanguages.contains(active)) {
+      return active;
+    }
+    return null;
+  }
+
+  /// Spacebar label while cycling prediction languages: `IT + EN` for all
+  /// enabled languages, or `IT` / `EN` when narrowed to one.
+  String? get predictionLanguageLabel {
+    if (!canCyclePredictionLanguage) return null;
+    final active = resolvedActivePredictionLanguage;
+    if (active != null) return active.toUpperCase();
+    return predictionLanguages.map((code) => code.toUpperCase()).join(' + ');
+  }
+
+  /// Cycles from all enabled languages through each single language and back.
+  ShellOskSettings cyclePredictionLanguage() {
+    if (!canCyclePredictionLanguage) {
+      return copyWith(clearActivePredictionLanguage: true);
+    }
+    final current = resolvedActivePredictionLanguage;
+    if (current == null) {
+      return copyWith(activePredictionLanguage: predictionLanguages.first);
+    }
+    final index = predictionLanguages.indexOf(current);
+    if (index >= 0 && index + 1 < predictionLanguages.length) {
+      return copyWith(activePredictionLanguage: predictionLanguages[index + 1]);
+    }
+    return copyWith(clearActivePredictionLanguage: true);
+  }
+
+  ShellOskSettings copyWith({
+    bool? autocorrect,
+    bool? keyPopup,
+    List<String>? predictionLanguages,
+    String? activePredictionLanguage,
+    bool clearActivePredictionLanguage = false,
+  }) {
+    return ShellOskSettings(
+      autocorrect: autocorrect ?? this.autocorrect,
+      keyPopup: keyPopup ?? this.keyPopup,
+      predictionLanguages: predictionLanguages ?? this.predictionLanguages,
+      activePredictionLanguage: clearActivePredictionLanguage
+          ? null
+          : activePredictionLanguage ?? this.activePredictionLanguage,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'autocorrect': autocorrect,
+    'keyPopup': keyPopup,
+    'predictionLanguages': predictionLanguages,
+    'activePredictionLanguage': activePredictionLanguage,
+  };
+
+  factory ShellOskSettings.fromJson(Object? value) {
+    final json = _map(value);
+    const defaults = ShellOskSettings();
+    final rawLanguages = json['predictionLanguages'];
+    final List<String> predictionLanguages;
+    if (rawLanguages is List) {
+      final parsed = <String>[];
+      for (final entry in rawLanguages) {
+        if (entry is! String) continue;
+        final code = entry.trim().toLowerCase();
+        if (code.isNotEmpty && !parsed.contains(code)) {
+          parsed.add(code);
+          if (parsed.length >= 8) break;
+        }
+      }
+      predictionLanguages = List<String>.unmodifiable(parsed);
+    } else {
+      predictionLanguages = defaults.predictionLanguages;
+    }
+    final rawActive = json['activePredictionLanguage'];
+    String? activePredictionLanguage;
+    if (rawActive is String) {
+      final code = rawActive.trim().toLowerCase();
+      if (predictionLanguages.length > 1 &&
+          predictionLanguages.contains(code)) {
+        activePredictionLanguage = code;
+      }
+    }
+    return ShellOskSettings(
+      autocorrect: json['autocorrect'] is bool
+          ? json['autocorrect'] as bool
+          : defaults.autocorrect,
+      keyPopup: json['keyPopup'] is bool
+          ? json['keyPopup'] as bool
+          : defaults.keyPopup,
+      predictionLanguages: predictionLanguages,
+      activePredictionLanguage: activePredictionLanguage,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is ShellOskSettings &&
+        other.autocorrect == autocorrect &&
+        other.keyPopup == keyPopup &&
+        listEquals(other.predictionLanguages, predictionLanguages) &&
+        other.activePredictionLanguage == activePredictionLanguage;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    autocorrect,
+    keyPopup,
+    Object.hashAll(predictionLanguages),
+    activePredictionLanguage,
+  );
+}
+
+@immutable
 class ShellApplicationEnvironmentSettings {
   const ShellApplicationEnvironmentSettings({
     this.variables = const <String, String?>{},
@@ -1437,8 +1647,10 @@ class ShellSettings {
     this.notifications = const ShellNotificationSettings(),
     this.sound = const ShellSoundSettings(),
     this.presentation = const ShellPresentationSettings(),
+    this.osk = const ShellOskSettings(),
     this.applicationEnvironment = const ShellApplicationEnvironmentSettings(),
     this.phoneTriggers = const ShellPhoneTriggerSettings(),
+    this.weather = const ShellWeatherSettings(),
     this.plugins = const ShellPluginSettings(),
   });
 
@@ -1457,8 +1669,10 @@ class ShellSettings {
   final ShellNotificationSettings notifications;
   final ShellSoundSettings sound;
   final ShellPresentationSettings presentation;
+  final ShellOskSettings osk;
   final ShellApplicationEnvironmentSettings applicationEnvironment;
   final ShellPhoneTriggerSettings phoneTriggers;
+  final ShellWeatherSettings weather;
   final ShellPluginSettings plugins;
 
   ShellSettings copyWith({
@@ -1473,8 +1687,10 @@ class ShellSettings {
     ShellNotificationSettings? notifications,
     ShellSoundSettings? sound,
     ShellPresentationSettings? presentation,
+    ShellOskSettings? osk,
     ShellApplicationEnvironmentSettings? applicationEnvironment,
     ShellPhoneTriggerSettings? phoneTriggers,
+    ShellWeatherSettings? weather,
     ShellPluginSettings? plugins,
   }) {
     return ShellSettings(
@@ -1489,9 +1705,11 @@ class ShellSettings {
       notifications: notifications ?? this.notifications,
       sound: sound ?? this.sound,
       presentation: presentation ?? this.presentation,
+      osk: osk ?? this.osk,
       applicationEnvironment:
           applicationEnvironment ?? this.applicationEnvironment,
       phoneTriggers: phoneTriggers ?? this.phoneTriggers,
+      weather: weather ?? this.weather,
       plugins: plugins ?? this.plugins,
     );
   }
@@ -1516,6 +1734,10 @@ class ShellSettings {
       if (localization.twentyFourHourClock !=
           previous.localization.twentyFourHourClock) {
         section['twentyFourHourClock'] = localization.twentyFourHourClock;
+      }
+      if (localization.temperatureUnit !=
+          previous.localization.temperatureUnit) {
+        section['temperatureUnit'] = localization.temperatureUnit.name;
       }
       patch['localization'] = section;
     }
@@ -1735,6 +1957,9 @@ class ShellSettings {
       if (lockScreen.blurRadius != before.blurRadius) {
         section['blurRadius'] = lockScreen.blurRadius;
       }
+      if (lockScreen.clockStyle != before.clockStyle) {
+        section['clockStyle'] = lockScreen.clockStyle.name;
+      }
       if (lockScreen.clockScale != before.clockScale) {
         section['clockScale'] = lockScreen.clockScale;
       }
@@ -1832,6 +2057,27 @@ class ShellSettings {
       };
     }
 
+    if (osk != previous.osk) {
+      final section = <String, Object?>{};
+      if (osk.autocorrect != previous.osk.autocorrect) {
+        section['autocorrect'] = osk.autocorrect;
+      }
+      if (osk.keyPopup != previous.osk.keyPopup) {
+        section['keyPopup'] = osk.keyPopup;
+      }
+      if (!listEquals(
+        osk.predictionLanguages,
+        previous.osk.predictionLanguages,
+      )) {
+        section['predictionLanguages'] = osk.predictionLanguages;
+      }
+      if (osk.activePredictionLanguage !=
+          previous.osk.activePredictionLanguage) {
+        section['activePredictionLanguage'] = osk.activePredictionLanguage;
+      }
+      patch['osk'] = section;
+    }
+
     if (applicationEnvironment != previous.applicationEnvironment) {
       // This section is a complete desired map: absence means delete the
       // override, so it must never be recursively merged with an older map.
@@ -1840,6 +2086,10 @@ class ShellSettings {
 
     if (phoneTriggers != previous.phoneTriggers) {
       patch['phoneTriggers'] = phoneTriggers.toJson();
+    }
+
+    if (weather != previous.weather) {
+      patch['weather'] = weather.toJson();
     }
 
     if (plugins != previous.plugins) {
@@ -1858,6 +2108,7 @@ class ShellSettings {
       'localization': <String, Object>{
         'locale': localization.locale.name,
         'twentyFourHourClock': localization.twentyFourHourClock,
+        'temperatureUnit': localization.temperatureUnit.name,
       },
       'appearance': <String, Object>{
         'colorSchemePreference': appearance.colorSchemePreference.name,
@@ -1927,6 +2178,7 @@ class ShellSettings {
         'wallpaper': lockScreen.wallpaper,
         'dimAmount': lockScreen.dimAmount,
         'blurRadius': lockScreen.blurRadius,
+        'clockStyle': lockScreen.clockStyle.name,
         'clockScale': lockScreen.clockScale,
         'showSystemStatus': lockScreen.showSystemStatus,
         'fingerprintUnlock': lockScreen.fingerprintUnlock,
@@ -1955,9 +2207,11 @@ class ShellSettings {
       'notifications': notifications.toJson(),
       'sound': sound.toJson(),
       'presentation': presentation.toJson(),
+      'osk': osk.toJson(),
       'inputDeck': inputDeck.toJson(),
       'applicationEnvironment': applicationEnvironment.toJson(),
       'phoneTriggers': phoneTriggers.toJson(),
+      'weather': weather.toJson(),
       'plugins': <String, Object>{...plugins.values},
     };
   }
@@ -2027,6 +2281,11 @@ class ShellSettings {
         twentyFourHourClock: localizationJson['twentyFourHourClock'] is bool
             ? localizationJson['twentyFourHourClock'] as bool
             : defaults.localization.twentyFourHourClock,
+        temperatureUnit: _enumValue(
+          ShellTemperatureUnit.values,
+          localizationJson['temperatureUnit'],
+          defaults.localization.temperatureUnit,
+        ),
       ),
       appearance: ShellAppearanceSettings(
         colorSchemePreference: _enumValue(
@@ -2297,6 +2556,11 @@ class ShellSettings {
           0,
           32,
         ),
+        clockStyle: _enumValue(
+          LockClockStyle.values,
+          lockJson['clockStyle'],
+          defaults.lockScreen.clockStyle,
+        ),
         clockScale: _number(
           lockJson['clockScale'],
           defaults.lockScreen.clockScale,
@@ -2385,11 +2649,13 @@ class ShellSettings {
       notifications: ShellNotificationSettings.fromJson(json['notifications']),
       sound: ShellSoundSettings.fromJson(json['sound']),
       presentation: ShellPresentationSettings.fromJson(json['presentation']),
+      osk: ShellOskSettings.fromJson(json['osk']),
       inputDeck: InputDeckSettings.fromJson(json['inputDeck']),
       applicationEnvironment: ShellApplicationEnvironmentSettings.fromJson(
         json['applicationEnvironment'],
       ),
       phoneTriggers: ShellPhoneTriggerSettings.fromJson(json['phoneTriggers']),
+      weather: ShellWeatherSettings.fromJson(json['weather']),
       plugins: ShellPluginSettings.fromJson(json['plugins']),
     );
   }
@@ -2408,8 +2674,10 @@ class ShellSettings {
         other.notifications == notifications &&
         other.sound == sound &&
         other.presentation == presentation &&
+        other.osk == osk &&
         other.applicationEnvironment == applicationEnvironment &&
         other.phoneTriggers == phoneTriggers &&
+        other.weather == weather &&
         other.plugins == plugins;
   }
 
@@ -2426,8 +2694,10 @@ class ShellSettings {
     notifications,
     sound,
     presentation,
+    osk,
     applicationEnvironment,
     phoneTriggers,
+    weather,
     plugins,
   );
 }

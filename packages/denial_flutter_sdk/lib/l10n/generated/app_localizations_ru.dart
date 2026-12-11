@@ -146,7 +146,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get batteryIdle => 'Не заряжается';
 
   @override
-  String get batteryNotCharging => 'Not charging';
+  String get batteryNotCharging => 'Не заряжается';
 
   @override
   String batteryLowNotificationBody(int percent) {
@@ -3742,7 +3742,7 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
-  String get callVolumeTitle => 'In-call volume';
+  String get callVolumeTitle => 'Громкость вызова';
 
   @override
   String get volumeTitle => 'Громкость';
@@ -5771,4 +5771,28 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get triggerPointsReset => 'Очистить оба';
+
+  @override
+  String get weatherConditionClear => 'Ясно';
+
+  @override
+  String get weatherConditionPartlyCloudy => 'Переменная облачность';
+
+  @override
+  String get weatherConditionCloudy => 'Облачно';
+
+  @override
+  String get weatherConditionFog => 'Туман';
+
+  @override
+  String get weatherConditionDrizzle => 'Морось';
+
+  @override
+  String get weatherConditionRain => 'Дождь';
+
+  @override
+  String get weatherConditionSnow => 'Снег';
+
+  @override
+  String get weatherConditionStorm => 'Гроза';
 }

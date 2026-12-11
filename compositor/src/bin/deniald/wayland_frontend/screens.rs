@@ -394,14 +394,11 @@ impl WaylandFrontend {
                         .contains(self.window_geometry_target(window).loc)
                 })
                 .unwrap_or(0);
-            #[cfg(feature = "flutter")]
             let workspace = self
-                .surface_ids
-                .get(&root.id())
-                .and_then(|stable_id| self.workspace_location(*stable_id))
+                .surfaces
+                .stable_id(&root.id())
+                .and_then(|stable_id| self.workspace_location(stable_id))
                 .map_or(1, |location| location.workspace);
-            #[cfg(not(feature = "flutter"))]
-            let workspace = 1;
             order.insert(root.id(), (output_index, workspace, placed + stacking));
         }
         order

@@ -55,6 +55,24 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   ValueListenable<double> get quickSettingsDrag => _quickSettingsDrag;
   final _quickSettingsDrag = ValueNotifier(0.0);
 
+  /// The keyboard panel's position under the finger, from 0 closed to 1 open,
+  /// while [ReferenceShellState.edgePanelDragActive]. The shell state carries
+  /// only [ReferenceShellState.edgePanelDragged].
+  ValueListenable<double> get edgePanelDrag => _edgePanelDrag;
+  final _edgePanelDrag = ValueNotifier(0.0);
+
+  /// How far the mobile viewport is lifted above the open keyboard by the
+  /// right-edge scroll strip, in logical pixels. Moving layers listen to it
+  /// directly; the shell state carries only
+  /// [ReferenceShellState.edgePanelScrollActive].
+  ValueListenable<double> get edgePanelViewportScroll =>
+      _edgePanelViewportScroll;
+  final _edgePanelViewportScroll = ValueNotifier(0.0);
+
+  /// The keyboard panel's current open fraction, from 0 closed to 1 open.
+  double get edgePanelProgress =>
+      state.edgePanelVisible ? 1.0 : _edgePanelDrag.value;
+
   /// The open apps as the bottom gesture, switching and recents move them.
   AppDeck get deck => _deck;
   late AppDeck _deck;
@@ -66,19 +84,26 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   set state(ReferenceShellState value) {
     final previous = stateOrNull;
     final previousForeground = previous?.foregroundObjectId;
-    _noteRecent(value);
+    final mobile =
+        ref.read(referenceShellPresentationProvider) ==
+        ReferenceShellProfile.mobile;
+    if (mobile) {
+      _noteRecent(value);
+    }
     super.state = value;
     _checkAnswering(value);
-    // However recents is left, its cards leave with it: whatever closes it
-    // without moving the deck sends them home.
-    if ((previous?.overviewVisible ?? false) &&
-        !value.overviewVisible &&
-        _deck.open.target > 0 &&
-        !_deck.open.held) {
-      _deck.homeward.settle(1, ShellSprings.appStrip);
+    if (mobile) {
+      // However recents is left, its cards leave with it: whatever closes it
+      // without moving the deck sends them home.
+      if ((previous?.overviewVisible ?? false) &&
+          !value.overviewVisible &&
+          _deck.open.target > 0 &&
+          !_deck.open.held) {
+        _deck.homeward.settle(1, ShellSprings.appStrip);
+      }
+      _arrangeDeck();
+      _minimizeLeftApp(previousForeground, value);
     }
-    _arrangeDeck();
-    _minimizeLeftApp(previousForeground, value);
     // However a transition ends the gesture, an idle phase has no drag. The
     // drag follows the state, as its moving layers expect.
     if (value.gesture == GestureDragPhase.idle) {
@@ -86,6 +111,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     }
     if (!value.quickSettingsDragged) {
       _quickSettingsDrag.value = 0.0;
+    }
+    if (!value.edgePanelDragged) {
+      _edgePanelDrag.value = 0.0;
     }
   }
 
@@ -192,16 +220,20 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     });
     ref.listen<ReferenceShellProfile>(referenceShellPresentationProvider, (
       _,
-      _,
+      next,
     ) {
-      if (!isBuildGenerationActive(generation) ||
-          _automaticSoftwareKeyboard ||
-          _lockScreenKeyboardOwned) {
+      if (!isBuildGenerationActive(generation)) {
         return;
       }
-      _automaticSoftwareKeyboardCloseTimer?.cancel();
-      _automaticSoftwareKeyboardCloseTimer = null;
-      closeEdgePanel();
+      if (next == ReferenceShellProfile.mobile) {
+        _noteRecent(state);
+        _arrangeDeck();
+      }
+      if (!_automaticSoftwareKeyboard && !_lockScreenKeyboardOwned) {
+        _automaticSoftwareKeyboardCloseTimer?.cancel();
+        _automaticSoftwareKeyboardCloseTimer = null;
+        closeEdgePanel();
+      }
     });
     _textInputStateSubscription = _bridge.textInputStates.listen((input) {
       if (isBuildGenerationActive(generation)) _handleTextInputState(input);
@@ -323,7 +355,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   static const double _switchFlickVelocity = 720.0;
   static const double _quickSettingsOpenDistance = 126.0;
   static const double _quickSettingsFlickVelocity = 520.0;
-  static const double _edgePanelFlickVelocity = 520.0;
+  static const double _edgePanelFlickVelocity = 400.0;
   static const Duration _launchRequestTimeout = Duration(seconds: 15);
 
   /// How long a quick-switch order outlives its last switch, as on Android.
@@ -442,6 +474,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _quickSettingsDragMoved = false;
     _edgePanelDragStartedOpen = false;
     _edgePanelDragMoved = false;
+    _edgePanelDrag.value = 0.0;
+    _edgePanelViewportScroll.value = 0.0;
     _nextLaunchRequestId = 1;
     _launchRequestTimer = null;
     _appSwitchOrderTimer?.cancel();
@@ -460,7 +494,15 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
               ReferenceShellProfile.mobile);
 
   void _handleTextInputState(DenialTextInputState input) {
+    final previous = _lastTextInput;
     _lastTextInput = input;
+    if (previous != null &&
+        previous.active == input.active &&
+        previous.inputPanelVisible == input.inputPanelVisible &&
+        previous.legacy == input.legacy &&
+        previous.activationSerial == input.activationSerial) {
+      return;
+    }
     if (!_automaticSoftwareKeyboard || _lockScreenKeyboardOwned) {
       return;
     }
@@ -569,7 +611,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     state = state.copyWith(lockLayerVisible: false);
   }
 
-  void _resetSecurePresentation() {
+  ReferenceShellState _resetSecurePresentationState(
+    ReferenceShellState current,
+  ) {
     _endFingerGesture();
     _deck.halt();
     _lockScreenOwnsKeyboard = false;
@@ -577,12 +621,14 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _quickSettingsDragMoved = false;
     _edgePanelDragStartedOpen = false;
     _edgePanelDragMoved = false;
+    _edgePanelDrag.value = 0.0;
+    _edgePanelViewportScroll.value = 0.0;
     _launchRequestTimer?.cancel();
     _launchRequestTimer = null;
     _appSwitchOrderTimer?.cancel();
     _appSwitchOrderTimer = null;
 
-    state = state.copyWith(
+    return current.copyWith(
       lockLayerVisible: true,
       appSwitchOrder: const <int>[],
       overviewVisible: false,
@@ -591,9 +637,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       quickSettingsDragged: false,
       quickSettingsDragActive: false,
       edgePanelVisible: false,
-      edgePanelDrag: Offset.zero,
+      edgePanelDragged: false,
       edgePanelDragActive: false,
-      edgePanelViewportScroll: 0.0,
+      edgePanelScrollActive: false,
       homeTransitionActive: false,
       clearLaunchingObjectId: true,
       clearLaunchRequest: true,
@@ -610,60 +656,90 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     final windowsChanged =
         !identical(previous.windows, platform.windows) ||
         !identical(previous.layerSurfaces, platform.layerSurfaces);
-    state = state.copyWith(platform: platform, desk: desk);
-    if (previous.locked != platform.locked) _resetSecurePresentation();
-    if (windowsChanged) _reconcileWindowSnapshot();
-    if (windowsChanged) _checkPendingSplit();
+    var next = state.copyWith(platform: platform, desk: desk);
+    if (previous.locked != platform.locked) {
+      next = _resetSecurePresentationState(next);
+    }
+    DenialWindow? launchWindowToFocus;
+    if (windowsChanged) {
+      (next, launchWindowToFocus) = _reconcileWindowSnapshotState(next);
+    }
     if (previous.activationRevision != platform.activationRevision) {
       final window = platform.foregroundWindow;
-      if (window != null) _handleNativeWindowActivated(window.windowId);
+      if (window != null) {
+        next = _applyNativeWindowActivated(next, window.windowId);
+      }
+    }
+    state = next;
+    if (windowsChanged) {
+      _checkPendingSplit();
+      _recentsClosesChanged(state.openAppWindowsByObjectId);
+    }
+    if (launchWindowToFocus != null) {
+      _platform.focusWindow(launchWindowToFocus);
     }
   }
 
-  void _reconcileWindowSnapshot() {
-    final open = state.openAppWindowsByObjectId;
+  (ReferenceShellState, DenialWindow?) _reconcileWindowSnapshotState(
+    ReferenceShellState current,
+  ) {
+    var next = current;
+    final open = next.openAppWindowsByObjectId;
     _dismissedIds.removeWhere((id) {
       if (open.containsKey(id)) return false;
       _deck.left(id);
       return true;
     });
     if (_deck.presenting.value) {
-      _deck.reorder(_presentedOrder(), ShellSprings.appStrip);
+      _deck.reorder(_presentedOrder(next), ShellSprings.appStrip);
     }
-    if (!_appSwitchOrderMatchesOpenApps()) _releaseAppSwitchOrder();
-    _recentsClosesChanged(open);
-    final request = state.launchRequest;
+    if (!_appSwitchOrderMatchesOpenApps(next)) {
+      _appSwitchOrderTimer?.cancel();
+      _appSwitchOrderTimer = null;
+      if (next.appSwitchOrder.isNotEmpty) {
+        next = next.copyWith(appSwitchOrder: const <int>[]);
+      }
+    }
+    final request = next.launchRequest;
     final launchWindow = request == null
         ? null
-        : _matchingLaunchWindow(state.windows, request);
+        : _matchingLaunchWindow(next, next.windows, request);
     if (launchWindow != null) {
-      final shouldActivate = state.launchingObjectId != launchWindow.objectId;
+      final shouldActivate = next.launchingObjectId != launchWindow.objectId;
       // A gesture holding the opening card keeps holding it.
-      state = state.copyWith(
+      next = next.copyWith(
         overviewVisible: false,
         quickSettingsDragActive: false,
         edgePanelVisible: false,
-        edgePanelDrag: Offset.zero,
+        edgePanelDragged: false,
         edgePanelDragActive: false,
+        edgePanelScrollActive: false,
         foregroundObjectId: launchWindow.objectId,
         launchingObjectId: launchWindow.objectId,
       );
-      if (shouldActivate) _platform.focusWindow(launchWindow);
-      return;
+      return (next, shouldActivate ? launchWindow : null);
     }
-    state = state.copyWith(
-      clearForegroundObjectId:
-          state.windowByObjectId(state.foregroundObjectId) == null,
-      clearLaunchingObjectId:
-          state.windowByObjectId(state.launchingObjectId) == null,
-    );
+    final clearForeground =
+        next.foregroundObjectId != null &&
+        next.windowByObjectId(next.foregroundObjectId) == null;
+    final clearLaunching =
+        next.launchingObjectId != null &&
+        next.windowByObjectId(next.launchingObjectId) == null;
+    if (clearForeground || clearLaunching) {
+      next = next.copyWith(
+        clearForegroundObjectId: clearForeground,
+        clearLaunchingObjectId: clearLaunching,
+      );
+    }
+    return (next, null);
   }
 
   DenialWindow? _matchingLaunchWindow(
+    ReferenceShellState current,
     List<DenialWindow> windows,
     AppLaunchRequest request,
   ) {
-    final boundObjectId = state.launchingObjectId;
+    final boundObjectId = current.launchingObjectId;
     if (boundObjectId != null) {
       for (final window in windows) {
         if (window.objectId == boundObjectId && request.matchesWindow(window)) {
@@ -763,8 +839,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       quickSettingsDragged: false,
       quickSettingsDragActive: false,
       edgePanelVisible: false,
-      edgePanelDrag: Offset.zero,
+      edgePanelDragged: false,
       edgePanelDragActive: false,
+      edgePanelScrollActive: false,
       homeTransitionActive: false,
     );
     if (targetWindow != null) {
@@ -846,8 +923,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
         quickSettingsDragged: false,
         quickSettingsDragActive: false,
         edgePanelVisible: false,
-        edgePanelDrag: Offset.zero,
+        edgePanelDragged: false,
         edgePanelDragActive: false,
+        edgePanelScrollActive: false,
       );
     }
   }
@@ -886,8 +964,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
         quickSettingsDragged: false,
         quickSettingsDragActive: false,
         edgePanelVisible: false,
-        edgePanelDrag: Offset.zero,
+        edgePanelDragged: false,
         edgePanelDragActive: false,
+        edgePanelScrollActive: false,
       );
       return;
     }
@@ -912,8 +991,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       quickSettingsDragged: false,
       quickSettingsDragActive: false,
       edgePanelVisible: false,
-      edgePanelDrag: Offset.zero,
+      edgePanelDragged: false,
       edgePanelDragActive: false,
+      edgePanelScrollActive: false,
       clearForegroundObjectId: true,
     );
   }
@@ -959,8 +1039,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
         gesture: GestureDragPhase.idle,
         quickSettingsDragActive: false,
         edgePanelVisible: false,
-        edgePanelDrag: Offset.zero,
+        edgePanelDragged: false,
         edgePanelDragActive: false,
+        edgePanelScrollActive: false,
         clearForegroundObjectId: true,
       );
     }
@@ -1175,8 +1256,12 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _backgroundLaunchAppIds.remove(
       AppLaunchRequest.normalizeAppId(window.appId),
     );
-    _releaseAppSwitchOrder();
-    _activateWindowInShell(window);
+    _appSwitchOrderTimer?.cancel();
+    _appSwitchOrderTimer = null;
+    final next = _activateWindowState(state, window);
+    state = next.appSwitchOrder.isNotEmpty
+        ? next.copyWith(appSwitchOrder: const <int>[])
+        : next;
     _platform.focusWindow(window);
   }
 
@@ -1206,12 +1291,15 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     state = state.copyWith(clearForegroundObjectId: true);
   }
 
-  void _activateWindowInShell(DenialWindow window) {
+  ReferenceShellState _activateWindowState(
+    ReferenceShellState current,
+    DenialWindow window,
+  ) {
     _endFingerGesture();
     // A deck in motion brings the app to fill the screen from where it is.
     // Recents at rest shows the grid wherever the row is: the row moves to
     // the app at once, and the app grows straight out of its card.
-    final index = _deck.indexOf(state.deckAppOf(window.objectId));
+    final index = _deck.indexOf(current.deckAppOf(window.objectId));
     if (_deck.presenting.value && index != null) {
       if (_deck.open.value == 1 && !_deck.open.moving) {
         _deck.row.jump(index.toDouble());
@@ -1221,7 +1309,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       _deck.open.settle(0, ShellSprings.recentsClose);
       _deck.homeward.settle(0, ShellSprings.appStrip);
     }
-    state = state.copyWith(
+    return current.copyWith(
       foregroundObjectId: window.objectId,
       homeTransitionActive: false,
       overviewVisible: false,
@@ -1230,38 +1318,49 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       quickSettingsDragged: false,
       quickSettingsDragActive: false,
       edgePanelVisible: false,
-      edgePanelDrag: Offset.zero,
+      edgePanelDragged: false,
       edgePanelDragActive: false,
+      edgePanelScrollActive: false,
     );
   }
 
-  void _handleNativeWindowActivated(int windowId) {
+  ReferenceShellState _applyNativeWindowActivated(
+    ReferenceShellState current,
+    int windowId,
+  ) {
     // Closing the native focused window can activate its neighbor. Recents
     // keeps ownership of presentation until the user selects a card or leaves;
     // an automatic focus fallback must not interrupt the removal reflow.
-    if (state.overviewVisible) {
-      return;
+    if (current.overviewVisible) {
+      return current;
     }
-    for (final window in state.windows) {
+    for (final window in current.windows) {
       if (window.windowId == windowId && window.isUserApp) {
         // An app closed from Recents does not come back as the focus moves
         // on to it while others close; one that keeps a window open to ask
         // something comes back through [_keptOpen].
-        if (_dismissedIds.contains(state.deckAppOf(window.objectId))) return;
+        if (_dismissedIds.contains(current.deckAppOf(window.objectId))) {
+          return current;
+        }
         final appId = AppLaunchRequest.normalizeAppId(window.appId);
         if (_backgroundLaunchAppIds.remove(appId)) {
-          return;
+          return current;
         }
         // Activation of the switch target confirms it and changes nothing
         // on screen, even while a swipe moves it. Any other app taking focus
         // ends the switch sequence.
-        if (window.objectId != state.foregroundObjectId) {
-          _releaseAppSwitchOrder();
-          _activateWindowInShell(window);
+        if (window.objectId != current.foregroundObjectId) {
+          _appSwitchOrderTimer?.cancel();
+          _appSwitchOrderTimer = null;
+          final next = current.appSwitchOrder.isNotEmpty
+              ? current.copyWith(appSwitchOrder: const <int>[])
+              : current;
+          return _activateWindowState(next, window);
         }
-        return;
+        return current;
       }
     }
+    return current;
   }
 
   /// Lets go of the row of apps, continuing [velocity] in logical pixels per
@@ -1455,11 +1554,16 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   /// ([openOverview]); the home pill's quick switch keeps this order, so the
   /// app used before is always one swipe away.
   void _arrangeDeck() {
-    if (_deck.presenting.value) return;
+    if (ref.read(referenceShellPresentationProvider) !=
+            ReferenceShellProfile.mobile ||
+        _deck.presenting.value) {
+      return;
+    }
     final current = state;
     final open = current.deckAppsByObjectId;
     final source =
-        _appSwitchOrderMatchesOpenApps() && current.appSwitchOrder.isNotEmpty
+        _appSwitchOrderMatchesOpenApps(current) &&
+            current.appSwitchOrder.isNotEmpty
         ? current.appSwitchOrder
         : _recencyOrder();
     final order = [
@@ -1598,15 +1702,16 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
 
   /// The row while the deck presents: its own order, without the apps that
   /// closed, and new apps at the end.
-  List<int> _presentedOrder() {
-    final open = state.deckAppsByObjectId;
+  List<int> _presentedOrder([ReferenceShellState? target]) {
+    final current = target ?? state;
+    final open = current.deckAppsByObjectId;
     final kept = [
       for (final id in _deck.order)
         if (open.containsKey(id) && !_dismissedIds.contains(id)) id,
     ];
     return [
       ...kept,
-      for (final window in state.deckApps)
+      for (final window in current.deckApps)
         if (!kept.contains(window.objectId) &&
             !_dismissedIds.contains(window.objectId))
           window.objectId,
@@ -1646,9 +1751,10 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     }
   }
 
-  bool _appSwitchOrderMatchesOpenApps() {
-    final order = state.appSwitchOrder;
-    final open = state.deckAppsByObjectId;
+  bool _appSwitchOrderMatchesOpenApps([ReferenceShellState? target]) {
+    final current = target ?? state;
+    final order = current.appSwitchOrder;
+    final open = current.deckAppsByObjectId;
     return order.length == open.length && order.every(open.containsKey);
   }
 
@@ -1747,8 +1853,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       quickSettingsDragActive: false,
       gesture: GestureDragPhase.idle,
       edgePanelVisible: false,
-      edgePanelDrag: Offset.zero,
+      edgePanelDragged: false,
       edgePanelDragActive: false,
+      edgePanelScrollActive: false,
     );
   }
 
@@ -1817,16 +1924,18 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
         !shell.quickSettingsDragActive ||
         shell.gesture != GestureDragPhase.idle ||
         shell.edgePanelVisible ||
-        shell.edgePanelDrag != Offset.zero ||
-        shell.edgePanelDragActive) {
+        shell.edgePanelDragged ||
+        shell.edgePanelDragActive ||
+        shell.edgePanelScrollActive) {
       state = shell.copyWith(
         quickSettingsVisible: false,
         quickSettingsDragged: dragged,
         quickSettingsDragActive: true,
         gesture: GestureDragPhase.idle,
         edgePanelVisible: false,
-        edgePanelDrag: Offset.zero,
+        edgePanelDragged: false,
         edgePanelDragActive: false,
+        edgePanelScrollActive: false,
       );
     }
   }
@@ -1857,7 +1966,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       return;
     }
     if (state.edgePanelVisible &&
-        state.edgePanelDrag == Offset.zero &&
+        !state.edgePanelDragged &&
         !state.edgePanelDragActive) {
       return;
     }
@@ -1865,7 +1974,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _endFingerGesture();
     state = state.copyWith(
       edgePanelVisible: true,
-      edgePanelDrag: Offset.zero,
+      edgePanelDragged: false,
       edgePanelDragActive: false,
       overviewVisible: false,
       gesture: GestureDragPhase.idle,
@@ -1877,16 +1986,25 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
 
   void closeEdgePanel() {
     if (!state.edgePanelVisible &&
-        state.edgePanelDrag == Offset.zero &&
-        !state.edgePanelDragActive) {
+        !state.edgePanelDragged &&
+        !state.edgePanelDragActive &&
+        !state.edgePanelScrollActive) {
       return;
     }
 
     state = state.copyWith(
       edgePanelVisible: false,
-      edgePanelDrag: Offset.zero,
+      edgePanelDragged: false,
       edgePanelDragActive: false,
+      edgePanelScrollActive: false,
     );
+  }
+
+  void startEdgePanelViewportScroll() {
+    if (!state.edgePanelVisible || state.edgePanelScrollActive) {
+      return;
+    }
+    state = state.copyWith(edgePanelScrollActive: true);
   }
 
   void updateEdgePanelViewportScroll(double delta, double maxScroll) {
@@ -1894,14 +2012,21 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       return;
     }
 
-    final next = (state.edgePanelViewportScroll + delta)
+    final next = (_edgePanelViewportScroll.value + delta)
         .clamp(0.0, maxScroll)
         .toDouble();
-    if (next == state.edgePanelViewportScroll) {
+    if (next == _edgePanelViewportScroll.value) {
       return;
     }
 
-    state = state.copyWith(edgePanelViewportScroll: next);
+    _edgePanelViewportScroll.value = next;
+  }
+
+  void endEdgePanelViewportScroll() {
+    if (!state.edgePanelScrollActive) {
+      return;
+    }
+    state = state.copyWith(edgePanelScrollActive: false);
   }
 
   void setOskShortcuts(bool shown) {
@@ -1915,11 +2040,12 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _edgePanelDismissalSerial = _lastTextInput?.active == true
         ? _lastTextInput!.activationSerial
         : null;
-    _edgePanelDragStartedOpen =
-        state.edgePanelVisible || state.edgePanelDragProgress >= 1.0;
+    final initialProgress = state.edgePanelVisible ? 1.0 : _edgePanelDrag.value;
+    _edgePanelDragStartedOpen = initialProgress >= 1.0;
     _edgePanelDragMoved = false;
+    _edgePanelDrag.value = initialProgress;
     state = state.copyWith(
-      edgePanelDrag: Offset.zero,
+      edgePanelDragged: initialProgress > 0.0,
       edgePanelVisible: state.edgePanelVisible,
       edgePanelDragActive: true,
     );
@@ -1931,39 +2057,57 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     }
 
     _edgePanelDragMoved = true;
+    const distance = ReferenceShellMetrics.edgePanelDragDistance;
     final current = state.edgePanelVisible
-        ? ReferenceShellMetrics.edgePanelDragDistance
-        : state.edgePanelDrag.dy;
-    final dy = (current - delta.dy)
-        .clamp(0.0, ReferenceShellMetrics.edgePanelDragDistance)
-        .toDouble();
-    if (dy == state.edgePanelDrag.dy) {
+        ? distance
+        : _edgePanelDrag.value * distance;
+    final dy = (current - delta.dy).clamp(0.0, distance).toDouble();
+    if (dy == current && !state.edgePanelVisible) {
       return;
     }
 
-    state = state.copyWith(
-      edgePanelVisible: false,
-      edgePanelDrag: Offset(0.0, dy),
-      edgePanelDragActive: true,
-      overviewVisible: false,
-      gesture: GestureDragPhase.idle,
-      quickSettingsVisible: false,
-      quickSettingsDragged: false,
-      quickSettingsDragActive: false,
-    );
+    _edgePanelDrag.value = dy / distance;
+    // The shell state changes only when the drag takes over or crosses
+    // closed, never on every frame of it.
+    final dragged = dy > 0.0;
+    final shell = state;
+    if (shell.edgePanelVisible ||
+        shell.edgePanelDragged != dragged ||
+        !shell.edgePanelDragActive ||
+        shell.edgePanelScrollActive ||
+        shell.overviewVisible ||
+        shell.gesture != GestureDragPhase.idle ||
+        shell.quickSettingsVisible ||
+        shell.quickSettingsDragged ||
+        shell.quickSettingsDragActive) {
+      state = shell.copyWith(
+        edgePanelVisible: false,
+        edgePanelDragged: dragged,
+        edgePanelDragActive: true,
+        edgePanelScrollActive: false,
+        overviewVisible: false,
+        gesture: GestureDragPhase.idle,
+        quickSettingsVisible: false,
+        quickSettingsDragged: false,
+        quickSettingsDragActive: false,
+      );
+    }
   }
 
   void endEdgePanelDrag(double velocity) {
     final drag = state.edgePanelVisible && !_edgePanelDragMoved
         ? ReferenceShellMetrics.edgePanelDragDistance
-        : state.edgePanelDrag.dy;
+        : _edgePanelDrag.value * ReferenceShellMetrics.edgePanelDragDistance;
     final flickOpen = velocity <= -_edgePanelFlickVelocity;
     final flickClose = velocity >= _edgePanelFlickVelocity;
     final shouldOpen =
         !flickClose &&
-        ((_edgePanelDragStartedOpen && !_edgePanelDragMoved) ||
-            drag >= ReferenceShellMetrics.edgePanelOpenDistance ||
-            flickOpen);
+        (flickOpen ||
+            (_edgePanelDragStartedOpen
+                ? !_edgePanelDragMoved ||
+                      ReferenceShellMetrics.edgePanelDragDistance - drag <
+                          ReferenceShellMetrics.edgePanelOpenDistance
+                : drag >= ReferenceShellMetrics.edgePanelOpenDistance));
     // Only a completed user dismissal sends feedback. Automatic hides and
     // animation frames must not ask the application to dismiss another editor.
     if (!shouldOpen &&
@@ -2038,6 +2182,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       state: state,
       viewSize: viewSize,
       interactions: interactions,
+      edgePanelProgress: edgePanelProgress,
+      edgePanelViewportScroll: _edgePanelViewportScroll.value,
       topInset: topInset,
       appsMoving: _deck.presenting.value,
       overLockWindow: ref.read(overLockWindowProvider),

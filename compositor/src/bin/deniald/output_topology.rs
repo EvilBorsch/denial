@@ -352,7 +352,6 @@ pub(super) fn configured_outputs(
     })
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn output_control_state(
     scanner: &DrmScanner<SimpleCrtcMapper>,
     drm: &DrmDevice,
@@ -461,7 +460,6 @@ pub(super) fn output_control_state(
     })
 }
 
-#[cfg(feature = "flutter")]
 fn output_control_modes(connector: &connector::Info) -> Vec<output_control::OutputControlMode> {
     let mut modes = BTreeMap::new();
     for mode in connector.modes() {
@@ -502,7 +500,6 @@ fn output_control_modes(connector: &connector::Info) -> Vec<output_control::Outp
     modes
 }
 
-#[cfg(feature = "flutter")]
 fn output_control_mode(
     connector: &connector::Info,
     mode: Mode,
@@ -571,7 +568,6 @@ fn density_scale_120(diagonal_pixels: f64, diagonal_mm: f64) -> u32 {
     ((scale_120 / DENSITY_SCALE_STEP_120).round() * DENSITY_SCALE_STEP_120) as u32
 }
 
-#[cfg(feature = "flutter")]
 fn logical_size_for_control(
     mode: output_control::OutputControlMode,
     scale_120: u32,
@@ -593,7 +589,6 @@ fn logical_size_for_control(
     (scaled(width), scaled(height))
 }
 
-#[cfg(feature = "flutter")]
 fn output_transform_name(transform: OutputTransform) -> output_control::OutputTransformName {
     match transform {
         OutputTransform::Normal => output_control::OutputTransformName::Normal,
@@ -607,7 +602,6 @@ fn output_transform_name(transform: OutputTransform) -> output_control::OutputTr
     }
 }
 
-#[cfg(feature = "flutter")]
 fn output_transform_from_name(transform: output_control::OutputTransformName) -> OutputTransform {
     match transform {
         output_control::OutputTransformName::Normal => OutputTransform::Normal,
@@ -621,7 +615,6 @@ fn output_transform_from_name(transform: output_control::OutputTransformName) ->
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn output_request_changes_only_transforms(
     current: &[output_control::OutputControlOutput],
     requested: &[output_control::RequestedOutput],
@@ -658,7 +651,6 @@ pub(super) fn output_request_changes_only_transforms(
     transform_changed
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn configuration_from_output_request(
     request: &output_control::ApplyOutputConfiguration,
     connectors: &[ConnectedConnector],

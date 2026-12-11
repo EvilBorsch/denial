@@ -7,7 +7,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-#[cfg(feature = "flutter")]
 pub mod idle_policy;
 
 use std::collections::{HashMap, VecDeque};
@@ -16,12 +15,10 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;
 use std::fs;
 use std::io;
-#[cfg(feature = "flutter")]
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
-#[cfg(feature = "flutter")]
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
@@ -334,7 +331,6 @@ enum AudioCommand {
         request_serial: u32,
     },
     Adjust(f64),
-    #[cfg(feature = "flutter")]
     AdjustCallOnly(bool),
     ToggleMute,
     SetCallVolume(u32),
@@ -393,7 +389,6 @@ pub enum BrightnessFade {
     Restore { duration: Duration },
 }
 
-#[cfg(feature = "flutter")]
 enum SessionCommand {
     SetSuspendMode(crate::idle_policy::SuspendMode),
     Power {
@@ -403,7 +398,6 @@ enum SessionCommand {
     Stop,
 }
 
-#[cfg(feature = "flutter")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SleepTransition {
     Preparing,
@@ -421,7 +415,6 @@ pub enum SleepTransition {
 /// the Manager's `BlockInhibited` and `BlockWeakInhibited` properties. A weak
 /// block counts too: it lets the user's explicit request through, not an
 /// automatic one.
-#[cfg(feature = "flutter")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LogindBlocks {
     /// `idle`: the session does not go idle. Nothing locks, darkens the
@@ -431,7 +424,6 @@ pub struct LogindBlocks {
     pub sleep: bool,
 }
 
-#[cfg(feature = "flutter")]
 impl LogindBlocks {
     const IDLE: u8 = 1 << 0;
     const SLEEP: u8 = 1 << 1;
@@ -468,8 +460,6 @@ impl LogindBlocks {
         }
     }
 }
-
-#[cfg(feature = "flutter")]
 struct SleepMonitorShared {
     transitions: Mutex<VecDeque<SleepTransition>>,
     transitions_pending: AtomicBool,
@@ -496,7 +486,6 @@ struct SleepMonitorShared {
     stop_wake: denial_platform::wakeup::Wakeup,
 }
 
-#[cfg(feature = "flutter")]
 impl SleepMonitorShared {
     const LID_UNKNOWN: u8 = 0;
     const LID_OPEN: u8 = 1;
@@ -777,26 +766,19 @@ impl SystemControlEventSender {
 pub struct SystemControls {
     audio_commands: SyncSender<AudioCommand>,
     brightness_commands: SyncSender<BrightnessCommand>,
-    #[cfg(feature = "flutter")]
-    session_commands: SyncSender<SessionCommand>,
-    #[cfg(feature = "flutter")]
+    session_commands: async_channel::Sender<SessionCommand>,
     suspend_mode: Mutex<Option<crate::idle_policy::SuspendMode>>,
-    #[cfg_attr(not(feature = "flutter"), allow(dead_code))]
     events: Receiver<SystemControlEvent>,
     events_pending: Arc<AtomicBool>,
     audio_worker: Option<JoinHandle<()>>,
     brightness_worker: Option<JoinHandle<()>>,
-    #[cfg(feature = "flutter")]
-    session_worker: Option<JoinHandle<()>>,
-    #[cfg(feature = "flutter")]
+    session_worker: Option<denial_platform::services::Task<()>>,
     sleep_monitor: Arc<SleepMonitorShared>,
-    #[cfg(feature = "flutter")]
-    sleep_monitor_worker: Option<JoinHandle<()>>,
+    sleep_monitor_worker: Option<denial_platform::services::Task<()>>,
 }
 
 impl SystemControls {
     pub fn new() -> io::Result<Self> {
-        #[cfg(feature = "flutter")]
         let sleep_monitor = Arc::new(SleepMonitorShared::new()?);
         let (events_tx, events) = mpsc::sync_channel(EVENT_QUEUE_CAPACITY);
         let events_pending = Arc::new(AtomicBool::new(false));
@@ -826,15 +808,9 @@ impl SystemControls {
             }
         };
 
-        #[cfg(feature = "flutter")]
-        let (session_commands, session_rx) = mpsc::sync_channel(4);
-        #[cfg(feature = "flutter")]
-        let session_worker = match thread::Builder::new()
-            .name("denial-session-power".into())
-            .spawn(move || {
-                denial_platform::cpu_scheduling::normalize_current_worker("session power");
-                run_session_worker(session_rx);
-            }) {
+        let (session_commands, session_rx) = async_channel::bounded(4);
+        let session_worker = match denial_platform::services::spawn(run_session_worker(session_rx))
+        {
             Ok(worker) => worker,
             Err(error) => {
                 let _ = audio_commands.send(AudioCommand::Stop);
@@ -845,23 +821,18 @@ impl SystemControls {
             }
         };
 
-        #[cfg(feature = "flutter")]
         let sleep_monitor_worker = {
             let monitor = Arc::clone(&sleep_monitor);
-            match thread::Builder::new()
-                .name("denial-sleep-monitor".into())
-                .spawn(move || {
-                    denial_platform::cpu_scheduling::normalize_current_worker("sleep monitor");
-                    run_sleep_monitor(monitor);
-                }) {
+            match denial_platform::services::spawn(run_sleep_monitor(monitor)) {
                 Ok(worker) => worker,
                 Err(error) => {
                     let _ = audio_commands.send(AudioCommand::Stop);
                     let _ = brightness_commands.send(BrightnessCommand::Stop);
-                    let _ = session_commands.send(SessionCommand::Stop);
+                    let _ = session_commands.try_send(SessionCommand::Stop);
+                    session_commands.close();
                     let _ = audio_worker.join();
                     let _ = brightness_worker.join();
-                    let _ = session_worker.join();
+                    async_io::block_on(session_worker.cancel());
                     return Err(error);
                 }
             }
@@ -870,19 +841,14 @@ impl SystemControls {
         Ok(Self {
             audio_commands,
             brightness_commands,
-            #[cfg(feature = "flutter")]
             session_commands,
-            #[cfg(feature = "flutter")]
             suspend_mode: Mutex::new(None),
             events,
             events_pending,
             audio_worker: Some(audio_worker),
             brightness_worker: Some(brightness_worker),
-            #[cfg(feature = "flutter")]
             session_worker: Some(session_worker),
-            #[cfg(feature = "flutter")]
             sleep_monitor,
-            #[cfg(feature = "flutter")]
             sleep_monitor_worker: Some(sleep_monitor_worker),
         })
     }
@@ -895,7 +861,6 @@ impl SystemControls {
         self.adjust_audio(-CONTROL_STEP);
     }
 
-    #[cfg(feature = "flutter")]
     pub fn adjust_locked_call(&self, up: bool) {
         let _ = self
             .audio_commands
@@ -952,7 +917,6 @@ impl SystemControls {
     }
 
     /// Puts the system to sleep after inactivity, as the idle policy says.
-    #[cfg(feature = "flutter")]
     pub fn sleep(&self, sleep: crate::idle_policy::IdleSleep) -> bool {
         self.session_commands
             .try_send(SessionCommand::Power {
@@ -962,7 +926,6 @@ impl SystemControls {
             .is_ok()
     }
 
-    #[cfg(feature = "flutter")]
     pub fn power_button_action(
         &self,
         action: crate::idle_policy::PowerButtonAction,
@@ -977,7 +940,6 @@ impl SystemControls {
                 .is_ok()
     }
 
-    #[cfg(feature = "flutter")]
     pub fn set_suspend_mode(&self, mode: crate::idle_policy::SuspendMode) -> bool {
         let Ok(mut current) = self.suspend_mode.lock() else {
             return false;
@@ -996,39 +958,33 @@ impl SystemControls {
         true
     }
 
-    #[cfg(feature = "flutter")]
     pub fn take_sleep_transition(&self) -> Option<SleepTransition> {
         self.sleep_monitor.take_transition()
     }
 
-    #[cfg(feature = "flutter")]
     pub fn release_sleep_delay(&self) -> bool {
         self.sleep_monitor.release_delay_inhibitor()
     }
 
     /// What logind's block inhibitors hold off, as last read from logind.
     /// Nothing while logind is out of reach.
-    #[cfg(feature = "flutter")]
     pub fn logind_blocks(&self) -> LogindBlocks {
         self.sleep_monitor.blocks()
     }
 
     /// Whether the system runs on line power, as UPower last said. False
     /// while UPower is out of reach.
-    #[cfg(feature = "flutter")]
     pub fn line_power(&self) -> bool {
         self.sleep_monitor.line_power()
     }
 
     /// Hardware lid state last reported by logind, or `None` while logind is
     /// unreachable.
-    #[cfg(feature = "flutter")]
     pub fn logind_lid_closed(&self) -> Option<bool> {
         self.sleep_monitor.logind_lid_closed()
     }
 
     /// Consumes a fresh logind `LidClosed` transition, if one arrived.
-    #[cfg(feature = "flutter")]
     pub fn take_logind_lid_closed(&self) -> Option<bool> {
         self.sleep_monitor.take_logind_lid_closed()
     }
@@ -1038,7 +994,6 @@ impl SystemControls {
     /// suspends nor locks the system, and the panel stays lit (Stay awake).
     /// Suspend asked for any other way, such as the power menu, is not held
     /// off. Letting go is immediate; taking it waits for logind.
-    #[cfg(feature = "flutter")]
     pub fn hold_lid_switch(&self, held: bool) {
         if self.sleep_monitor.want_lid_switch(held) {
             if held {
@@ -1050,7 +1005,6 @@ impl SystemControls {
     }
 
     /// Lets a poweroff or reboot go on once the session's apps have quit.
-    #[cfg(feature = "flutter")]
     pub fn release_shutdown_delay(&self) -> bool {
         self.sleep_monitor.release_shutdown_delay_inhibitor()
     }
@@ -1067,7 +1021,6 @@ impl SystemControls {
         self.adjust_brightness(connector, monitor_id, -CONTROL_STEP);
     }
 
-    #[cfg_attr(not(feature = "flutter"), allow(dead_code))]
     pub fn fade_brightness(&self, connector: String, toward: BrightnessFade) {
         let _ = self
             .brightness_commands
@@ -1076,7 +1029,6 @@ impl SystemControls {
 
     /// Sets the panel to the brightness `lux` around it asks for, or stops
     /// following the light.
-    #[cfg_attr(not(feature = "flutter"), allow(dead_code))]
     pub fn follow_light(&self, connector: String, monitor_id: i64, lux: Option<f64>) {
         let _ = self.brightness_commands.try_send(BrightnessCommand::Light {
             connector,
@@ -1095,12 +1047,10 @@ impl SystemControls {
             });
     }
 
-    #[cfg_attr(not(feature = "flutter"), allow(dead_code))]
     pub fn take_event_signal(&self) -> bool {
         self.events_pending.swap(false, Ordering::AcqRel)
     }
 
-    #[cfg_attr(not(feature = "flutter"), allow(dead_code))]
     pub fn try_event(&self) -> Option<SystemControlEvent> {
         self.events.try_recv().ok()
     }
@@ -1108,12 +1058,11 @@ impl SystemControls {
 
 impl Drop for SystemControls {
     fn drop(&mut self) {
-        #[cfg(feature = "flutter")]
         self.sleep_monitor.request_stop();
         let _ = self.audio_commands.send(AudioCommand::Stop);
         let _ = self.brightness_commands.send(BrightnessCommand::Stop);
-        #[cfg(feature = "flutter")]
-        let _ = self.session_commands.send(SessionCommand::Stop);
+        let _ = self.session_commands.try_send(SessionCommand::Stop);
+        self.session_commands.close();
         if self
             .audio_worker
             .take()
@@ -1128,22 +1077,11 @@ impl Drop for SystemControls {
         {
             warn!("native brightness worker panicked during shutdown");
         }
-        #[cfg(feature = "flutter")]
-        {
-            if self
-                .session_worker
-                .take()
-                .is_some_and(|worker| worker.join().is_err())
-            {
-                warn!("native session power worker panicked during shutdown");
-            }
-            if self
-                .sleep_monitor_worker
-                .take()
-                .is_some_and(|worker| worker.join().is_err())
-            {
-                warn!("native sleep monitor worker panicked during shutdown");
-            }
+        if let Some(worker) = self.session_worker.take() {
+            async_io::block_on(worker);
+        }
+        if let Some(worker) = self.sleep_monitor_worker.take() {
+            async_io::block_on(worker.cancel());
         }
     }
 }
@@ -1154,14 +1092,12 @@ mod audio;
 mod brightness;
 #[path = "system_controls/call_volume.rs"]
 mod call_volume;
-#[cfg(feature = "flutter")]
 #[path = "system_controls/session.rs"]
 mod session;
 
 use audio::run_audio_worker;
 pub use brightness::read_backlight_raw;
 use brightness::run_brightness_worker;
-#[cfg(feature = "flutter")]
 use session::{run_session_worker, run_sleep_monitor};
 
 #[cfg(test)]
@@ -1199,7 +1135,7 @@ mod audio_request_tests {
     }
 }
 
-#[cfg(all(test, feature = "flutter"))]
+#[cfg(test)]
 mod sleep_readiness_tests {
     use super::*;
 

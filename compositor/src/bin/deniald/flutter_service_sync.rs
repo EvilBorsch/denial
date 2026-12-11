@@ -7,6 +7,7 @@ pub(super) fn synchronize_fingerprint_display_wake(
     scanouts: &[Scanout],
     scheduler: &output_scheduler::OutputScheduler,
     events: &mut RuntimeState,
+    now: Instant,
 ) {
     // Do not scan outputs or acquire the authentication mutex on unrelated
     // client/KMS wakes. Keep servicing every active unlock until it settles.
@@ -26,9 +27,7 @@ pub(super) fn synchronize_fingerprint_display_wake(
     let wake = events
         .authentication
         .as_ref()
-        .is_some_and(|authentication| {
-            authentication.advance_fingerprint_unlock(Instant::now(), outputs_ready)
-        });
+        .is_some_and(|authentication| authentication.advance_fingerprint_unlock(now, outputs_ready));
     if wake {
         events.fingerprint.authenticated_wake();
         events.note_user_activity();
@@ -89,7 +88,6 @@ pub(super) fn synchronize_authentication_boundary(events: &mut RuntimeState) {
     info!(locked, "Denial native session security state changed");
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn synchronize_clipboard(
     runtime: &mut flutter_runtime::FlutterRuntime,
     events: &mut RuntimeState,
@@ -108,7 +106,6 @@ pub(super) fn synchronize_clipboard(
     runtime.publish_clipboard_state()
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn synchronize_system_control_events(
     runtime: &mut flutter_runtime::FlutterRuntime,
     events: &mut RuntimeState,
@@ -228,10 +225,12 @@ pub(super) fn synchronize_system_control_events(
     Ok(())
 }
 
-#[cfg(feature = "flutter")]
 fn expire_system_control_waits(events: &mut RuntimeState) {
-    let now = Instant::now();
     let pending = events.control.system_waits.len();
+    if pending == 0 {
+        return;
+    }
+    let now = Instant::now();
     for _ in 0..pending {
         let Some(wait) = events.control.system_waits.pop_front() else {
             break;
@@ -247,7 +246,6 @@ fn expire_system_control_waits(events: &mut RuntimeState) {
     }
 }
 
-#[cfg(feature = "flutter")]
 fn resolve_system_control_waits(
     pending_waits: &mut VecDeque<PendingSystemControlWait>,
     update: &system_controls::SystemControlEvent,
@@ -315,7 +313,6 @@ fn resolve_system_control_waits(
     }
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn synchronize_notification_events(
     runtime: &mut flutter_runtime::FlutterRuntime,
     events: &mut RuntimeState,
@@ -370,7 +367,6 @@ pub(super) fn synchronize_notification_events(
     Ok(())
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn synchronize_xembed_tray(
     runtime: &mut flutter_runtime::FlutterRuntime,
     events: &mut RuntimeState,
@@ -408,7 +404,6 @@ pub(super) fn synchronize_xembed_tray(
     Ok(())
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn synchronize_shell_keyboard(
     runtime: &mut flutter_runtime::FlutterRuntime,
     events: &mut RuntimeState,
@@ -437,7 +432,24 @@ pub(super) fn synchronize_shell_keyboard(
         && !events.secure_session_locked()
         && let Some(service) = events.text_prediction.as_ref()
     {
-        service.ask(request);
+        let (xkb_layout, xkb_variant, languages) = events
+            .wayland
+            .as_ref()
+            .map(|frontend| {
+                let keyboard = frontend.settings.keyboard();
+                let (layout, variant) = keyboard
+                    .layouts
+                    .get(frontend.active_keyboard_layout)
+                    .map(|l| (l.layout.clone(), l.variant.clone()))
+                    .unwrap_or_else(|| ("us".to_owned(), String::new()));
+                (
+                    layout,
+                    variant,
+                    frontend.settings.active_prediction_languages(),
+                )
+            })
+            .unwrap_or_else(|| ("us".to_owned(), String::new(), vec!["en".to_owned()]));
+        service.ask(request, xkb_layout, xkb_variant, languages);
     }
     if let Some(prediction) = events.pending_text_prediction.take() {
         runtime.send_text_prediction(&prediction)?;
@@ -465,7 +477,6 @@ pub(super) fn synchronize_shell_keyboard(
     Ok(())
 }
 
-#[cfg(feature = "flutter")]
 fn deliver_flutter_input_method_transactions(
     runtime: &mut flutter_runtime::FlutterRuntime,
     events: &mut RuntimeState,
@@ -492,7 +503,6 @@ fn deliver_flutter_input_method_transactions(
     Ok(())
 }
 
-#[cfg(feature = "flutter")]
 pub(super) fn publish_software_keyboard_state(
     runtime: &mut flutter_runtime::FlutterRuntime,
     events: &RuntimeState,

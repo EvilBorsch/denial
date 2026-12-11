@@ -255,8 +255,9 @@ abstract final class DesktopMetrics {
   /// The strips a finger swipes in from to open the launcher and the
   /// dashboard (the control center, whose strip
   /// `DesktopControlCenterGeometry` places). Touch only: a pointer opens
-  /// neither from an edge. When both panels would open from the same place,
-  /// the launcher keeps it.
+  /// neither from an edge. When both strips lie on the same edge and overlap,
+  /// each keeps its own side of the overlap; when one covers the other
+  /// entirely, the launcher keeps it.
   static ({DesktopPanelSwipe? launcher, DesktopPanelSwipe? dashboard})
   panelSwipes(
     Size viewSize, {
@@ -277,7 +278,40 @@ abstract final class DesktopMetrics {
         dashboard != null &&
         launcher.edge == dashboard.edge &&
         launcher.rect.overlaps(dashboard.rect);
-    return (launcher: launcher, dashboard: shared ? null : dashboard);
+    if (!shared) {
+      return (launcher: launcher, dashboard: dashboard);
+    }
+    return _splitPanelSwipes(launcher, dashboard) ??
+        (launcher: launcher, dashboard: null);
+  }
+
+  /// Splits two overlapping strips on one edge at the middle of their
+  /// overlap. Null when one strip starts no later and ends no earlier than
+  /// the other: there is no side for the other to keep.
+  static ({DesktopPanelSwipe launcher, DesktopPanelSwipe dashboard})?
+  _splitPanelSwipes(DesktopPanelSwipe launcher, DesktopPanelSwipe dashboard) {
+    final alongY =
+        launcher.edge == InputEdge.left || launcher.edge == InputEdge.right;
+    double start(Rect rect) => alongY ? rect.top : rect.left;
+    double end(Rect rect) => alongY ? rect.bottom : rect.right;
+    final a = launcher.rect;
+    final b = dashboard.rect;
+    final launcherFirst = start(a) < start(b) && end(a) < end(b);
+    if (!launcherFirst && !(start(b) < start(a) && end(b) < end(a))) {
+      return null;
+    }
+    final (first, second) = launcherFirst ? (a, b) : (b, a);
+    final split = (start(second) + end(first)) / 2;
+    final head = alongY
+        ? Rect.fromLTRB(first.left, first.top, first.right, split)
+        : Rect.fromLTRB(first.left, first.top, split, first.bottom);
+    final tail = alongY
+        ? Rect.fromLTRB(second.left, split, second.right, second.bottom)
+        : Rect.fromLTRB(split, second.top, second.right, second.bottom);
+    return (
+      launcher: (rect: launcherFirst ? head : tail, edge: launcher.edge),
+      dashboard: (rect: launcherFirst ? tail : head, edge: dashboard.edge),
+    );
   }
 
   /// Where a finger swipes in to open a panel: along the edge the panel
@@ -1072,7 +1106,8 @@ bool _desktopPlacementHasSameSceneStructure(
   if (identical(left, right)) {
     return true;
   }
-  final livePlacementOnly = left.dragging && right.dragging;
+  final livePlacementOnly =
+      (left.dragging && right.dragging) || (left.resizing && right.resizing);
   return left.objectId == right.objectId &&
       (left.frame == right.frame || livePlacementOnly) &&
       left.z == right.z &&

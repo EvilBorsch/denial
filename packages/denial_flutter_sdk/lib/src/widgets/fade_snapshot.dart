@@ -5,96 +5,102 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
-import '../theme/motion.dart';
-
-/// Fades [child] through a snapshot of it.
+/// Fades [child] through a cached snapshot of it.
 ///
-/// Opacity over content with text cannot be pushed down to its draws, so a
-/// plain fade renders the whole subtree into an offscreen layer on every
-/// frame. While [opacity] is strictly between 0 and 1, this draws an image
-/// of [child] with the opacity instead, one image draw per frame. At 1 the
-/// child paints live; at 0 nothing paints.
+/// Opacity over content with overlapping draws (such as shadowed text) cannot
+/// be pushed down to individual draws, so a plain fade would rasterize the
+/// subtree into an offscreen layer on every frame. Instead, this pre-captures
+/// [child] asynchronously while idle at full opacity and keeps that image warm
+/// across fades, so starting a transition draws a single pre-uploaded image
+/// with zero synchronous rasterization stall on the animation's first frames.
 ///
-/// The image shows the child as it was when the fade began: use this for
-/// content that holds still while it fades, such as a home grid behind a
-/// transition. A change made mid-fade shows when the fade ends.
-///
-/// Rendering a large child into the image takes the raster thread one long
-/// frame (40 to 80 ms for the tablet's home grid), the first frame of the
-/// fade. With [retain] the image outlives the fade: the next fade reuses it
-/// while the child has not changed, and a child that changed while shown is
-/// rendered again once nothing has moved for a while, so a fade seldom
-/// starts with that frame. The image then stays in memory as long as this
-/// widget does.
-class FadeSnapshot extends SingleChildRenderObjectWidget {
-  FadeSnapshot({
-    super.key,
-    required this.opacity,
-    this.retain = false,
-    required Widget child,
-  }) : super(child: _FadeSource(child: child));
+/// At 1 the child paints live; at 0 nothing paints while the cached image is
+/// retained for the next fade. If a fade starts before an idle capture is
+/// available, it falls back to a live opacity layer rather than blocking the
+/// frame on synchronous snapshotting.
+class FadeSnapshot extends StatelessWidget {
+  const FadeSnapshot({super.key, required this.opacity, required this.child});
 
   final Animation<double> opacity;
-  final bool retain;
+  final Widget child;
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _RenderFadeSnapshot(
-    opacity: opacity,
-    retain: retain,
-    pixelRatio: MediaQuery.devicePixelRatioOf(context),
-  );
+  Widget build(BuildContext context) {
+    return _FadeSnapshotHost(
+      opacity: opacity,
+      devicePixelRatio: MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0,
+      child: _ObservedRepaintBoundary(child: child),
+    );
+  }
+}
+
+class _FadeSnapshotHost extends SingleChildRenderObjectWidget {
+  const _FadeSnapshotHost({
+    required this.opacity,
+    required this.devicePixelRatio,
+    required super.child,
+  });
+
+  final Animation<double> opacity;
+  final double devicePixelRatio;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderFadeSnapshot(opacity, devicePixelRatio);
 
   @override
   void updateRenderObject(
     BuildContext context,
-    _RenderFadeSnapshot renderObject,
+    covariant _RenderFadeSnapshot renderObject,
   ) {
     renderObject
       ..opacity = opacity
-      ..retain = retain
-      ..pixelRatio = MediaQuery.devicePixelRatioOf(context);
+      ..devicePixelRatio = devicePixelRatio;
   }
 }
 
 class _RenderFadeSnapshot extends RenderProxyBox {
-  _RenderFadeSnapshot({
-    required Animation<double> opacity,
-    required this.retain,
-    required this.pixelRatio,
-  }) : _opacity = opacity;
+  _RenderFadeSnapshot(this._opacity, this._devicePixelRatio);
 
-  /// How long the child must hold still while shown before a retained
-  /// image is rendered again ahead of the next fade.
-  static const _settle = Duration(milliseconds: 1500);
+  static const Duration _settleDelay = Duration(milliseconds: 120);
+
+  // Serialize offscreen boundary.toImage() captures across all FadeSnapshot
+  // instances so boot/lock-screen mounts never allocate multiple transient
+  // MSAA render targets simultaneously on memory-constrained mobile GPUs.
+  static Future<void> _captureChain = Future<void>.value();
 
   Animation<double> _opacity;
+  double _devicePixelRatio;
+  Timer? _timer;
+  ui.Image? _snapshot;
+  Size? _snapshotSize;
+  bool _snapshotUrgent = false;
+  double? _paintedOpacity;
+  int _repaintsSinceCapture = 0;
+  int _generation = 0;
+  bool _capturing = false;
+  bool _urgentScheduled = false;
+  final LayerHandle<OpacityLayer> _opacityLayer = LayerHandle<OpacityLayer>();
+  final Paint _paint = Paint()..filterQuality = FilterQuality.low;
+
   set opacity(Animation<double> value) {
     if (identical(value, _opacity)) return;
     if (attached) {
-      _opacity.removeListener(_opacityChanged);
-      value.addListener(_opacityChanged);
+      _opacity.removeListener(_onOpacityChanged);
+      value.addListener(_onOpacityChanged);
     }
     _opacity = value;
-    _opacityChanged();
+    _onOpacityChanged();
   }
 
-  bool retain;
-  double pixelRatio;
-
-  ui.Image? _image;
-
-  /// The child's generation, size and pixel ratio the image was taken at.
-  int? _imageGeneration;
-  Size? _imageSize;
-  double? _imageRatio;
-
-  double? _painted;
-  bool _fading = false;
-  bool _shown = false;
-  bool _prepare = false;
-  Timer? _idle;
-
-  _RenderFadeSource get _source => child! as _RenderFadeSource;
+  set devicePixelRatio(double value) {
+    if (value == _devicePixelRatio) return;
+    _devicePixelRatio = value;
+    _generation++;
+    _setSnapshot(null);
+    markNeedsPaint();
+    if (attached && _opacity.value >= 1.0) _scheduleCapture();
+  }
 
   @override
   bool get isRepaintBoundary => true;
@@ -102,181 +108,261 @@ class _RenderFadeSnapshot extends RenderProxyBox {
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
-    _opacity.addListener(_opacityChanged);
+    _opacity.addListener(_onOpacityChanged);
   }
 
   @override
   void detach() {
-    _opacity.removeListener(_opacityChanged);
-    _idle?.cancel();
-    _idle = null;
+    _opacity.removeListener(_onOpacityChanged);
+    _cancelTimer();
     super.detach();
   }
 
   @override
   void dispose() {
-    _release();
+    _cancelTimer();
+    _snapshot?.dispose();
+    _snapshot = null;
+    _opacityLayer.layer = null;
     super.dispose();
   }
 
-  @override
-  void adoptChild(RenderObject child) {
-    super.adoptChild(child);
-    (child as _RenderFadeSource).onChanged = _sourceChanged;
+  void _cancelTimer() {
+    _timer?.cancel();
+    _timer = null;
   }
 
-  void _opacityChanged() {
-    if (_opacity.value != _painted) markNeedsPaint();
+  void _onOpacityChanged() {
+    final value = _opacity.value;
+    if (value.clamp(0.0, 1.0).toDouble() != _paintedOpacity) {
+      markNeedsPaint();
+    }
+    if (!attached) return;
+    if (value > 0.0 && value < 1.0) {
+      _cancelTimer();
+      // If a fade starts without a pre-captured snapshot (e.g. a newly mounted
+      // folder or a just-swiped home page), capture once after the first
+      // painted frame so the rest of the fade avoids repeated live opacity
+      // slice fallbacks.
+      _maybeScheduleUrgentCapture();
+    } else if (value >= 1.0) {
+      if (_snapshotUrgent) {
+        _setSnapshot(null);
+      }
+      if (_snapshot == null || _repaintsSinceCapture > 0) {
+        _scheduleCapture();
+      }
+    }
+  }
+
+  void onSubtreeChanged() {
+    _generation++;
+    // A single subtree update (such as hiding a launching icon on Frame 1 or a
+    // clock minute tick) keeps the cached image usable for an immediate fade;
+    // sustained updates (such as swiping home pages) or a resize invalidate it
+    // at once so stale content can never flash.
+    if (_snapshot != null &&
+        (_snapshotSize != size || ++_repaintsSinceCapture >= 2)) {
+      _setSnapshot(null);
+    }
+    final value = _opacity.value;
+    if (value >= 1.0) {
+      _scheduleCapture();
+    } else if (value > 0.0) {
+      _maybeScheduleUrgentCapture();
+    }
+  }
+
+  void _scheduleCapture() {
+    if (!attached) return;
+    _cancelTimer();
+    _timer = Timer(_settleDelay, _capture);
+  }
+
+  void _maybeScheduleUrgentCapture() {
+    if (!attached || _snapshot != null || _capturing || _urgentScheduled) {
+      return;
+    }
+    _urgentScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _urgentScheduled = false;
+      if (!attached) return;
+      final value = _opacity.value;
+      if (value > 0.0 && value < 1.0 && _snapshot == null) {
+        _capture(urgent: true);
+      }
+    });
+  }
+
+  _RenderObservedRepaintBoundary? _readyBoundary(bool urgent) {
+    if (!attached) return null;
+    if (!urgent) {
+      if (_opacity.value < 1.0) return null;
+      // Wait until all shell animations have settled so idle pre-capture never
+      // competes with animated frames on the GPU.
+      if (SchedulerBinding.instance.transientCallbackCount > 0) {
+        _scheduleCapture();
+        return null;
+      }
+    } else if (_opacity.value <= 0.0) {
+      return null;
+    }
+    final boundary = child;
+    return boundary is _RenderObservedRepaintBoundary && boundary.ready
+        ? boundary
+        : null;
+  }
+
+  Future<void> _capture({bool urgent = false}) async {
+    if (!urgent) _timer = null;
+    if (_capturing) {
+      if (!urgent && _opacity.value >= 1.0) _scheduleCapture();
+      return;
+    }
+    if (_readyBoundary(urgent) == null) return;
+    _capturing = true;
+    final previous = _captureChain;
+    final done = Completer<void>();
+    _captureChain = done.future;
+    try {
+      await previous;
+      final boundary = _readyBoundary(urgent);
+      if (boundary == null) return;
+      final generation = _generation;
+      final size = boundary.size;
+      final image = await boundary.captureImage(pixelRatio: _devicePixelRatio);
+      if (!attached ||
+          generation != _generation ||
+          (urgent && (_opacity.value <= 0.0 || _opacity.value >= 1.0))) {
+        image.dispose();
+        if (attached && _opacity.value >= 1.0) _scheduleCapture();
+        return;
+      }
+      _setSnapshot(image, size: size, urgent: urgent);
+    } catch (_) {
+      // Leave the live opacity fallback active if capture fails.
+    } finally {
+      done.complete();
+      _capturing = false;
+    }
+  }
+
+  void _setSnapshot(ui.Image? next, {Size? size, bool urgent = false}) {
+    final previous = _snapshot;
+    if (identical(previous, next)) return;
+    _snapshot = next;
+    _snapshotSize = size;
+    _snapshotUrgent = next != null && urgent;
+    _repaintsSinceCapture = 0;
+    if (previous != null) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => previous.dispose());
+    }
+    if (next != null) {
+      final value = _opacity.value;
+      if (value > 0.0 && value < 1.0) markNeedsPaint();
+    }
   }
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    final source = _source;
-    final value = _painted = _opacity.value;
-    _shown = value >= 1;
-    if (value > 0 && value < 1) {
-      if (!_fading) {
-        _fading = true;
-        _snapshot(source, offset);
-      }
-      final image = _image;
-      if (image == null) {
-        // The child cannot be rasterized (a platform view): fade it live.
-        context.pushOpacity(
-          offset,
-          (value * 255).round(),
-          (context, offset) => context.paintChild(source, offset),
-        );
-        return;
-      }
+    final value = _paintedOpacity = _opacity.value.clamp(0.0, 1.0).toDouble();
+    if (value <= 0.0 || value >= 1.0) {
+      _opacityLayer.layer = null;
+      if (value >= 1.0 && child != null) context.paintChild(child!, offset);
+      return;
+    }
+    final image = _snapshot;
+    if (image != null && _snapshotSize == size) {
+      _opacityLayer.layer = null;
       context.canvas.drawImageRect(
         image,
-        Offset.zero & (_imageSize! * _imageRatio!),
+        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
         offset & size,
-        Paint()
-          ..color = Color.fromRGBO(0, 0, 0, value)
-          ..filterQuality = FilterQuality.low,
+        _paint..color = Color.fromRGBO(0, 0, 0, value),
       );
       return;
     }
-    _fading = false;
-    if (_shown) {
-      if (_prepare) _snapshot(source, offset);
-      context.paintChild(source, offset);
-    }
-    _prepare = false;
-    if (!retain) _release();
-  }
-
-  /// Makes [_image] show the child as it is now: renders it, unless the
-  /// retained image already shows it.
-  void _snapshot(_RenderFadeSource source, Offset offset) {
-    final container = OffsetLayer();
-    PaintingContext(container, offset & size).paintChild(source, offset);
-    if (!container.supportsRasterization()) {
-      container.dispose();
-      _release();
-      return;
-    }
-    final transform = Matrix4.diagonal3Values(pixelRatio, pixelRatio, 1)
-      ..translateByDouble(-offset.dx, -offset.dy, 0, 1);
-    // Building the scene brings the child's layer up to date, which tells
-    // whether anything in it changed since the image was taken.
-    final scene = container.buildScene(
-      ui.SceneBuilder()..pushTransform(transform.storage),
-    );
-    if (_image == null ||
-        source.generation != _imageGeneration ||
-        size != _imageSize ||
-        pixelRatio != _imageRatio) {
-      _image?.dispose();
-      _image = scene.toImageSync(
-        (pixelRatio * size.width).ceil(),
-        (pixelRatio * size.height).ceil(),
-      );
-      _imageGeneration = source.generation;
-      _imageSize = size;
-      _imageRatio = pixelRatio;
-      MotionTelemetry.event(
-        'fade_snapshot',
-        fields: {
-          'width': _image!.width,
-          'height': _image!.height,
-          'ahead': _prepare ? 1 : 0,
-        },
+    if (child != null) {
+      _opacityLayer.layer = context.pushOpacity(
+        offset,
+        (value * 255).round(),
+        (context, offset) => context.paintChild(child!, offset),
+        oldLayer: _opacityLayer.layer,
       );
     }
-    scene.dispose();
-    container.dispose();
-  }
-
-  void _release() {
-    _image?.dispose();
-    _image = null;
-    _imageGeneration = null;
-  }
-
-  /// The child's layer was built anew: something in it changed.
-  void _sourceChanged() {
-    if (!retain || !_shown) return;
-    _idle?.cancel();
-    _idle = Timer(_settle, _prepareWhenIdle);
-  }
-
-  /// Renders the image while the child is shown and nothing moves, so the
-  /// next fade starts from it.
-  void _prepareWhenIdle() {
-    _idle = null;
-    if (!attached ||
-        !_shown ||
-        !(layer?.attached ?? false) ||
-        _source.generation == _imageGeneration) {
-      return;
-    }
-    final scheduler = SchedulerBinding.instance;
-    if (scheduler.hasScheduledFrame || scheduler.transientCallbackCount > 0) {
-      _idle = Timer(_settle, _prepareWhenIdle);
-      return;
-    }
-    _prepare = true;
-    markNeedsPaint();
   }
 }
 
-class _FadeSource extends SingleChildRenderObjectWidget {
-  const _FadeSource({required super.child});
+class _ObservedRepaintBoundary extends SingleChildRenderObjectWidget {
+  const _ObservedRepaintBoundary({required super.child});
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _RenderFadeSource();
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderObservedRepaintBoundary();
 }
 
-/// The faded child's own repaint boundary, whose layer counts the times a
-/// scene had to build it anew.
-class _RenderFadeSource extends RenderProxyBox {
-  int generation = 0;
-  VoidCallback? onChanged;
+class _RenderObservedRepaintBoundary extends RenderRepaintBoundary {
+  bool get ready =>
+      attached && hasSize && !size.isEmpty && layer != null && !debugNeedsPaint;
 
   @override
-  bool get isRepaintBoundary => true;
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    if (layer case final _ObservedOffsetLayer observed) {
+      observed.onSubtreeChanged = _onSubtreeChanged;
+    }
+  }
+
+  @override
+  void detach() {
+    if (layer case final _ObservedOffsetLayer observed) {
+      observed.onSubtreeChanged = null;
+    }
+    super.detach();
+  }
 
   @override
   OffsetLayer updateCompositedLayer({
-    required covariant _SourceLayer? oldLayer,
-  }) => oldLayer ?? _SourceLayer(this);
+    required covariant _ObservedOffsetLayer? oldLayer,
+  }) {
+    final observed = oldLayer ?? _ObservedOffsetLayer();
+    observed.onSubtreeChanged = _onSubtreeChanged;
+    return observed;
+  }
+
+  Future<ui.Image> captureImage({required double pixelRatio}) {
+    final observed = layer;
+    if (observed is _ObservedOffsetLayer) {
+      observed.capturing = true;
+      try {
+        return toImage(pixelRatio: pixelRatio);
+      } finally {
+        observed.capturing = false;
+      }
+    }
+    return toImage(pixelRatio: pixelRatio);
+  }
+
+  void _onSubtreeChanged() {
+    final host = parent;
+    if (host is _RenderFadeSnapshot) {
+      host.onSubtreeChanged();
+    }
+  }
 }
 
-/// A scene keeps a layer whose subtree has not changed as it is, without
-/// calling [addToScene]: a call means the child changed (or was never
-/// shown).
-class _SourceLayer extends OffsetLayer {
-  _SourceLayer(this._source);
-
-  final _RenderFadeSource _source;
+/// Observes layer-tree scene rebuilds across nested repaint boundaries (such
+/// as [AnimatedOpacity] and [PageView]'s viewport) so [FadeSnapshot] never
+/// keeps a stale snapshot when only a descendant boundary repaints.
+class _ObservedOffsetLayer extends OffsetLayer {
+  VoidCallback? onSubtreeChanged;
+  bool capturing = false;
 
   @override
   void addToScene(ui.SceneBuilder builder) {
-    _source.generation += 1;
-    _source.onChanged?.call();
     super.addToScene(builder);
+    if (!capturing) {
+      onSubtreeChanged?.call();
+    }
   }
 }

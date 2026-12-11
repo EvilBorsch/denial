@@ -18,9 +18,7 @@
 //! is closed ([`ignored_under_closed_lid`]): they register touches through
 //! the closed cover. Every other input device goes on working.
 
-#[cfg(feature = "flutter")]
 use smithay::reexports::calloop::channel::Sender;
-#[cfg(feature = "flutter")]
 use tracing::warn;
 use tracing::{debug, info};
 
@@ -61,14 +59,12 @@ pub(super) fn startup_closed() -> bool {
 }
 
 /// A logind reading, tagged with the libinput toggle it follows.
-#[cfg(feature = "flutter")]
 pub(super) struct LidReading {
     generation: u64,
     closed: bool,
 }
 
 /// Lid observations waiting for the compositor loop to apply them.
-#[cfg(feature = "flutter")]
 #[derive(Default)]
 pub(super) struct LidSwitch {
     /// The last position the lid switch reported, by either source.
@@ -80,7 +76,6 @@ pub(super) struct LidSwitch {
     readings: Option<Sender<LidReading>>,
 }
 
-#[cfg(feature = "flutter")]
 impl LidSwitch {
     /// `closed` is the position logind reported at startup.
     pub(super) fn new(readings: Sender<LidReading>, closed: bool) -> Self {
@@ -150,7 +145,6 @@ impl LidSwitch {
 }
 
 /// The cover opening or closing, as the compositor loop sees the lid.
-#[cfg(feature = "flutter")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CoverChange {
     Closed,
@@ -159,13 +153,11 @@ pub(super) enum CoverChange {
 
 /// Turns the lid position into changes, once each, whether libinput or a
 /// logind reading reported it. The position at startup is no change.
-#[cfg(feature = "flutter")]
 #[derive(Debug, Default)]
 pub(super) struct Cover {
     closed: Option<bool>,
 }
 
-#[cfg(feature = "flutter")]
 impl Cover {
     pub(super) fn update(&mut self, closed: bool) -> Option<CoverChange> {
         match self.closed.replace(closed) {
@@ -181,15 +173,11 @@ impl Cover {
 
 /// Linux input bus types (`linux/input.h`) of devices plugged in or paired
 /// and of virtual ones: none of them is under the cover.
-#[cfg(feature = "flutter")]
 const BUS_USB: u16 = 0x03;
-#[cfg(feature = "flutter")]
 const BUS_BLUETOOTH: u16 = 0x05;
-#[cfg(feature = "flutter")]
 const BUS_VIRTUAL: u16 = 0x06;
 
 /// What decides whether an input device is ignored while the lid is closed.
-#[cfg(feature = "flutter")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct InputDeviceTraits {
     /// The kernel's bus type (`id/bustype`), if it could be read.
@@ -213,13 +201,12 @@ pub(super) struct InputDeviceTraits {
 /// touchscreens or pens, virtual devices, and the power/volume/lid buttons
 /// keep working. A covered device whose bus could not be read counts as built
 /// in.
-#[cfg(feature = "flutter")]
 pub(super) fn ignored_under_closed_lid(device: InputDeviceTraits) -> bool {
     let attached = matches!(device.bus, Some(BUS_USB | BUS_BLUETOOTH | BUS_VIRTUAL));
     !attached && (device.touch || device.tablet || device.keyboard || device.touchpad)
 }
 
-#[cfg(all(test, feature = "flutter"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
