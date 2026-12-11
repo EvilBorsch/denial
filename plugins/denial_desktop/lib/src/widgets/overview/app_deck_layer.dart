@@ -441,6 +441,7 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
                   geometry: geometry,
                   fullyOpen: _recentsFullyOpen,
                   occluded: widget.statsOccluded,
+                  hasCloseAll: deck.length > 0 || _closingAll,
                 ),
               if ((deck.length > 0 || _closingAll) && !geometry.isEmpty)
                 Positioned(
@@ -1279,35 +1280,49 @@ class _RecentsCloseAllButtonState extends State<RecentsCloseAllButton> {
   }
 }
 
-/// Places [RecentsStatsPanel] in the open band below the recents preview card.
+/// Places [RecentsStatsPanel] in the open band below the recents preview card,
+/// or in the top margin above the grid when «Close all» occupies the bottom band.
 class _RecentsStatsDockSlot extends StatelessWidget {
   const _RecentsStatsDockSlot({
     required this.geometry,
     required this.fullyOpen,
     required this.occluded,
+    this.hasCloseAll = false,
   });
 
   final DeckGeometry geometry;
   final bool fullyOpen;
   final ValueListenable<bool>? occluded;
+  final bool hasCloseAll;
 
   @override
   Widget build(BuildContext context) {
     final landscape = geometry.size.width > geometry.size.height;
-    final top = geometry.grid.bottom + (landscape ? 6.0 : 8.0);
-    final bottomInset = math.max(
-      geometry.padding.bottom,
-      landscape ? 18.0 : 24.0,
-    );
-    final availableHeight = math.max(
-      0.0,
-      geometry.size.height - top - bottomInset,
-    );
+    final double top;
+    final double? bottom;
+    final double availableHeight;
+    if (hasCloseAll) {
+      top = geometry.padding.top + 4.0;
+      availableHeight = math.max(0.0, geometry.grid.top - top - 4.0);
+      bottom = null;
+    } else {
+      top = geometry.grid.bottom + (landscape ? 6.0 : 8.0);
+      final bottomInset = math.max(
+        geometry.padding.bottom,
+        landscape ? 18.0 : 24.0,
+      );
+      availableHeight = math.max(
+        0.0,
+        geometry.size.height - top - bottomInset,
+      );
+      bottom = bottomInset;
+    }
     return Positioned(
       left: 0,
       right: 0,
       top: top,
-      bottom: bottomInset,
+      bottom: bottom,
+      height: bottom == null ? availableHeight : null,
       child: ValueListenableBuilder<bool>(
         valueListenable: occluded ?? const AlwaysStoppedAnimation<bool>(false),
         builder: (context, hiddenByShade, _) => RecentsStatsPanel(
