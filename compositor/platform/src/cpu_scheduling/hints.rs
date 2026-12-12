@@ -52,6 +52,10 @@ const DEFAULT_DEMOTE_DELAY: Duration = Duration::from_millis(2000);
 const DEFAULT_FOCUS_MINIMUM: u32 = 256;
 const HOMOGENEOUS_BOOST: u32 = 512;
 const MAX_TREE_PROCESSES: usize = 512;
+/// Bounds the number of threads given the interaction floor in a single
+/// focused application's process tree, so a thread bomb cannot stall the
+/// hints worker.
+const MAX_INTERACTION_THREADS: usize = 1024;
 /// How long a process's frame threads are reused without rescanning
 /// `/proc/PID/task`. Focus that briefly visits the shell, such as an overview
 /// toggle, reapplies floors to the same few threads; reading the name of every
@@ -466,37 +470,11 @@ fn frame_thread_name(name: &str, extra: &[String]) -> bool {
         // Freedreno/Turnip IR3 shader compile queue ("<process>:ir3qN").
         || name.contains(":gdrv")
         || name.contains(":ir3q")
-        // Gecko/Firefox/Zen WebRender frame pipeline threads (the kernel
-        // truncates task names to 15 bytes: "WRRende~ckend#N", "WRScene~ilder#N").
-        || name.starts_with("WRRende")
-        || name.starts_with("WRScene")
         || matches!(
             name,
-            "Renderer"
-                | "RenderThread"
-                | "QSGRenderThread"
-                | "VizCompositorTh"
-                | "Compositor"
-                | "CrGpuMain"
-                | "Chrome_InProcGp"
-                | "CrRendererMain"
+            "Renderer" | "RenderThread" | "QSGRenderThread" | "VizCompositorTh"
         )
         || extra.iter().any(|extra| extra == name)
-}
-
-/// Recognizes descendant content and GPU worker processes of multi-process
-/// browsers (Gecko/Firefox/Zen, Chromium/Electron) whose main thread drives
-/// layout, scroll handlers, and display-list building for the focused tab.
-fn browser_content_process(name: &str) -> bool {
-    matches!(
-        name,
-        "Isolated Web Co"
-            | "Web Content"
-            | "Privileged Cont"
-            | "GPU Process"
-            | "CrRendererMain"
-            | "CrGpuMain"
-    )
 }
 
 fn compositor_driver_thread(name: &str) -> bool {
@@ -538,8 +516,11 @@ struct Worker {
     /// Each demoted application and the processes its demotion moved.
     demoted: HashMap<Process, Vec<Process>>,
     frame_threads: HashMap<Process, (Instant, Vec<libc::pid_t>)>,
-    descendant_frame_threads: Option<(Process, Instant, Vec<libc::pid_t>)>,
-    boosted_descendants: Vec<libc::pid_t>,
+    /// Last focused-tree scan during active interaction: `(process, scanned_at, floor)`.
+    interaction_tree_scan: Option<(Process, Instant, u32)>,
+    /// Every TID currently holding the focused-tree interaction floor so
+    /// teardown always drops all of them back to 0 without leaks.
+    boosted_interaction_threads: HashSet<libc::pid_t>,
     compositor_threads: Option<(Instant, Vec<libc::pid_t>)>,
     boosting: bool,
     compositor_boosted: bool,
@@ -563,8 +544,8 @@ impl Worker {
             pending: Vec::new(),
             demoted: HashMap::new(),
             frame_threads: HashMap::new(),
-            descendant_frame_threads: None,
-            boosted_descendants: Vec::new(),
+            interaction_tree_scan: None,
+            boosted_interaction_threads: HashSet::new(),
             compositor_threads: None,
             boosting: false,
             compositor_boosted: false,
@@ -673,8 +654,16 @@ impl Worker {
             .animation
             .map(|start| start + ANIMATION_LIMIT)
             .filter(|limit| *limit > Instant::now());
+        let interaction_refresh = self
+            .boosting
+            .then(|| {
+                self.interaction_tree_scan
+                    .map(|(_, scanned, _)| scanned + FRAME_THREAD_REFRESH)
+            })
+            .flatten();
         interaction
             .into_iter()
+            .chain(interaction_refresh)
             .chain(demotion)
             .chain(animation)
             .chain(self.animation_hold)
@@ -703,8 +692,8 @@ impl Worker {
         if let Some(previous) = self.focused.take() {
             // Promote at once but demote lazily: a brief trip through the
             // shell or a dialog must not churn every thread of the app.
+            self.clear_interaction_tree_floors();
             self.apply_frame_floor(previous, 0);
-            self.clear_descendant_floors();
             self.pending.retain(|(process, _)| *process != previous);
             self.pending
                 .push((previous, Instant::now() + self.config.demote_delay));
@@ -717,10 +706,11 @@ impl Worker {
             // the demoted cap is still in place is lost for the interaction.
             self.restore_focused(process, &topology);
             let floor = self.current_floor(&topology);
-            self.apply_frame_floor(process, floor);
-            if self.boosting {
-                self.apply_descendant_floor(process, floor);
+            if self.boosting && floor > 0 {
+                self.apply_interaction_tree_floor(process, floor);
                 focused_floor = floor;
+            } else {
+                self.apply_frame_floor(process, floor);
             }
         }
         FOCUSED_FLOOR.store(focused_floor, Ordering::Relaxed);
@@ -765,8 +755,8 @@ impl Worker {
             // Clear any interaction/focus floor before game mode takes over,
             // otherwise expire() skips this process and leaves a stale boost
             // floor pinned on threads that game demand does not track.
+            self.clear_interaction_tree_floors();
             self.apply_frame_floor(process, 0);
-            self.clear_descendant_floors();
         }
         self.game = Some(Game::new(key, source));
     }
@@ -783,7 +773,11 @@ impl Worker {
                 if let Some(process) = self.focused.filter(|process| process.pid == pid) {
                     let topology = self.topology();
                     let floor = self.current_floor(&topology);
-                    self.apply_frame_floor(process, floor);
+                    if self.boosting && floor > 0 {
+                        self.apply_interaction_tree_floor(process, floor);
+                    } else {
+                        self.apply_frame_floor(process, floor);
+                    }
                 }
             }
             Source::Remote => publish_remote(key, floors),
@@ -847,15 +841,15 @@ impl Worker {
 
     fn apply_floors(&mut self, floor: u32) {
         if let Some(process) = self.focused {
-            self.apply_frame_floor(process, floor);
             if self.boosting && floor > 0 {
-                self.apply_descendant_floor(process, floor);
+                self.apply_interaction_tree_floor(process, floor);
             } else {
-                self.clear_descendant_floors();
+                self.clear_interaction_tree_floors();
+                self.apply_frame_floor(process, floor);
             }
             FOCUSED_FLOOR.store(if self.boosting { floor } else { 0 }, Ordering::Relaxed);
         } else {
-            self.clear_descendant_floors();
+            self.clear_interaction_tree_floors();
         }
     }
 
@@ -876,6 +870,17 @@ impl Worker {
                     self.apply_floors(self.idle_floor());
                 }
             }
+        }
+        if self.boosting
+            && self.config.cpu
+            && let Some(process) = self.focused
+            && self.interaction_tree_scan.is_some_and(|(cached, scanned, _)| {
+                cached != process || now.duration_since(scanned) >= FRAME_THREAD_REFRESH
+            })
+        {
+            let topology = self.topology();
+            let floor = self.boost_for(&topology);
+            self.apply_interaction_tree_floor(process, floor);
         }
         if self.pending.iter().any(|(_, due)| *due <= now) {
             let topology = self.topology();
@@ -994,79 +999,94 @@ impl Worker {
         tracing::debug!(pid = process.pid, floor, "applied frame-thread CPU floor");
     }
 
-    fn clear_descendant_floors(&mut self) {
-        self.descendant_frame_threads = None;
-        for tid in std::mem::take(&mut self.boosted_descendants) {
+    fn clear_interaction_tree_floors(&mut self) {
+        self.interaction_tree_scan = None;
+        for tid in std::mem::take(&mut self.boosted_interaction_threads) {
             if matches!(policy(tid), Some(libc::SCHED_OTHER)) {
                 let result = set_clamp(tid, Some(0), None, true);
-                self.report(result, tid, "descendant frame thread");
+                self.report(result, tid, "interaction tree thread");
             }
         }
     }
 
-    /// Raises the floor of active browser content/GPU descendant threads during
-    /// touch/scroll interaction so multi-process browsers (Zen, Firefox,
-    /// Chromium) keep 120 Hz pacing on big cores, then drops them all back to 0
-    /// as soon as interaction ends.
-    fn apply_descendant_floor(&mut self, process: Process, floor: u32) {
+    /// Collects all thread IDs in the focused application's same-user process
+    /// tree (the focused process itself plus all descendants, BFS order so the
+    /// root process's threads are always first), bounded by
+    /// [`MAX_INTERACTION_THREADS`].
+    fn collect_interaction_tree_tids(&self, root: libc::pid_t) -> Vec<libc::pid_t> {
+        let children = process_children();
+        let mut found = Vec::new();
+        for pid in self.subtree(&children, root) {
+            for (tid, _) in threads(pid) {
+                if found.len() >= MAX_INTERACTION_THREADS {
+                    return found;
+                }
+                found.push(tid);
+            }
+        }
+        found
+    }
+
+    /// Raises the CPU utilization floor on every ordinary (`SCHED_OTHER`)
+    /// thread in the focused application's process tree while the user is
+    /// actively interacting, regardless of toolkit, multi-process layout, or
+    /// thread naming.
+    ///
+    /// A `uclamp_min` floor acts only while a thread is runnable, so sleeping
+    /// workers in the tree cost nothing; `SCHED_FLAG_RESET_ON_FORK` prevents
+    /// newly created threads from inheriting the floor; and every boosted TID
+    /// is tracked so interaction end, focus change, or game mode drops all of
+    /// them cleanly back to 0.
+    fn apply_interaction_tree_floor(&mut self, process: Process, floor: u32) {
         if floor == 0
             || self
                 .game
                 .as_ref()
                 .is_some_and(|game| game.owns(process.pid))
         {
-            self.clear_descendant_floors();
+            self.clear_interaction_tree_floors();
             return;
         }
+        if !process.alive() {
+            self.clear_interaction_tree_floors();
+            return;
+        }
+        let mut floor_changed = true;
+        if let Some((cached, _, prev_floor)) = self.interaction_tree_scan {
+            if cached != process {
+                self.clear_interaction_tree_floors();
+            } else {
+                floor_changed = prev_floor != floor;
+            }
+        }
         let now = Instant::now();
-        let tids = match &self.descendant_frame_threads {
-            Some((cached, scanned, tids))
-                if *cached == process && now.duration_since(*scanned) < FRAME_THREAD_REFRESH =>
-            {
-                tids.clone()
-            }
-            _ => {
-                let children = process_children();
-                let mut found = Vec::new();
-                for pid in self.subtree(&children, process.pid) {
-                    if pid == process.pid {
-                        continue;
-                    }
-                    for (tid, name) in threads(pid) {
-                        if frame_thread_name(&name, &self.config.extra_names)
-                            || (tid == pid && browser_content_process(&name))
-                        {
-                            found.push(tid);
-                        }
-                    }
-                }
-                self.descendant_frame_threads = Some((process, now, found.clone()));
-                found
-            }
-        };
-        let mut exited = false;
-        self.boosted_descendants.clear();
+        let tids = self.collect_interaction_tree_tids(process.pid);
+        if !self.boosted_interaction_threads.is_empty() {
+            let current: HashSet<libc::pid_t> = tids.iter().copied().collect();
+            self.boosted_interaction_threads
+                .retain(|&tid| current.contains(&tid) || policy(tid).is_some());
+        }
         for &tid in &tids {
+            if !floor_changed && self.boosted_interaction_threads.contains(&tid) {
+                continue;
+            }
             match policy(tid) {
                 Some(libc::SCHED_OTHER) => {}
-                Some(_) => continue,
-                None => {
-                    exited = true;
-                    continue;
-                }
+                Some(_) | None => continue,
             }
             let result = set_clamp(tid, Some(floor), None, true);
             if result.is_ok() {
-                self.boosted_descendants.push(tid);
+                self.boosted_interaction_threads.insert(tid);
             }
-            exited |= result
-                .as_ref()
-                .is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH));
-            self.report(result, tid, "descendant frame thread");
+            self.report(result, tid, "interaction tree thread");
         }
-        if exited {
-            self.descendant_frame_threads = None;
-        }
+        self.interaction_tree_scan = Some((process, now, floor));
+        tracing::debug!(
+            pid = process.pid,
+            floor,
+            threads = self.boosted_interaction_threads.len(),
+            "applied focused-tree interaction CPU floor"
+        );
     }
 
     fn demote(&mut self, process: Process, topology: &Topology) {
@@ -1381,22 +1401,13 @@ mod tests {
             "io.flutter.1.ra",
             "firefox:gdrv0",
             "deniald:gdrv0",
+            "app:ir3q0",
             "Renderer",
             "QSGRenderThread",
-            "Compositor",
-            "WRRende~ckend#0",
-            "WRScene~ilder#1",
-            "zen:ir3q0",
-            "CrGpuMain",
-            "CrRendererMain",
             "MyRender",
         ] {
             assert!(frame_thread_name(name, &extra), "{name}");
         }
-        for name in ["Isolated Web Co", "Web Content", "Privileged Cont", "GPU Process"] {
-            assert!(browser_content_process(name), "{name}");
-        }
-        assert!(!browser_content_process("forkserver"));
         for name in [
             "io.flutter.io",
             "io.flutter.plat",
@@ -1818,5 +1829,87 @@ mod tests {
 
         worker.game_start(1, Some(app.root.pid));
         assert_eq!(get_attr(app.root.pid).unwrap().sched_util_min, 0);
+    }
+
+    #[test]
+    fn interaction_collects_entire_focused_subtree_regardless_of_app_names() {
+        let mut worker = Worker::new(Config::from_lookup(|key| {
+            (key == "DENIAL_CPU_HINTS_PIN").then(|| "0".to_owned())
+        }));
+        let app = App::start();
+        let tids = worker.collect_interaction_tree_tids(app.root.pid);
+        assert!(
+            tids.contains(&app.root.pid),
+            "focused root thread must be included"
+        );
+        assert!(
+            tids.contains(&app.job.pid),
+            "arbitrary descendant worker process must be included without name allowlists"
+        );
+
+        // During active interaction, a periodic refresh deadline is scheduled;
+        // once focus leaves or interaction expires, scan state and deadlines
+        // clear completely (zero idle wakeups).
+        worker.focus(Some(app.root.pid));
+        worker.interaction_started();
+        assert!(worker.interaction_tree_scan.is_some());
+        assert!(worker.next_deadline().is_some());
+
+        // Dropping interaction via focus(None) clears tracked threads and scan.
+        worker.focus(None);
+        assert!(worker.interaction_tree_scan.is_none());
+        assert!(worker.boosted_interaction_threads.is_empty());
+        assert_eq!(
+            get_attr(app.job.pid).map(|a| a.sched_util_min),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn interaction_tree_boost_clears_when_interaction_expires() {
+        let domain = sched_getaffinity(Pid::from_raw(std::process::id() as i32)).unwrap();
+        let mut little = CpuSet::new();
+        little.set(
+            (0..CpuSet::MAX_CPU)
+                .find(|&cpu| domain.is_set(cpu))
+                .unwrap(),
+        );
+        let mut worker = Worker::new(Config::from_lookup(|key| {
+            match key {
+                "DENIAL_CPU_HINTS_PIN" => Some("0".to_owned()),
+                "DENIAL_CPU_HINTS_HOLD_MS" => Some("1".to_owned()),
+                _ => None,
+            }
+        }));
+        worker.topology = Some(Topology {
+            domain,
+            little: Some((little, 222)),
+        });
+        let app = App::start();
+        worker.focus(Some(app.root.pid));
+        LAST_INPUT_MS.store(0, Ordering::SeqCst);
+        INTERACTING.store(true, Ordering::SeqCst);
+        worker.interaction_started();
+        assert!(worker.interaction_tree_scan.is_some());
+
+        // If kernel supports uclamp, verify both root and arbitrary child got
+        // the interaction boost floor.
+        let child_attr = get_attr(app.job.pid).unwrap();
+        let has_uclamp =
+            child_attr.sched_util_min == 223 && child_attr.sched_policy == libc::SCHED_OTHER as u32;
+
+        std::thread::sleep(Duration::from_millis(5));
+        worker.expire();
+        assert!(!worker.boosting);
+        assert!(worker.interaction_tree_scan.is_none());
+        assert!(worker.boosted_interaction_threads.is_empty());
+        assert_eq!(worker.next_deadline(), None);
+        if has_uclamp {
+            assert_eq!(get_attr(app.job.pid).unwrap().sched_util_min, 0);
+            assert_eq!(
+                get_attr(app.root.pid).unwrap().sched_util_min,
+                DEFAULT_FOCUS_MINIMUM
+            );
+        }
     }
 }
