@@ -5,6 +5,7 @@ use std::io::Write;
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
+use super::super::wayland_frontend::TextInputEnterAction;
 use super::super::wayland_frontend::input_method::InputMethodTransaction;
 
 pub const CHANNEL: &CStr = c"flutter/textinput";
@@ -121,6 +122,7 @@ pub(crate) struct TextInputSnapshot {
     pub anchor: u32,
     pub content_hint: u32,
     pub content_purpose: u32,
+    pub enter_action: TextInputEnterAction,
     pub cursor_rectangle: Option<TextInputRectangle>,
 }
 
@@ -183,6 +185,7 @@ impl TextInputPlugin {
                 anchor: 0,
                 content_hint: 0,
                 content_purpose: 0,
+                enter_action: TextInputEnterAction::Default,
                 cursor_rectangle: None,
             });
         };
@@ -204,6 +207,7 @@ impl TextInputPlugin {
             anchor,
             content_hint: client.content_hint(),
             content_purpose: client.content_purpose(),
+            enter_action: client.enter_action(),
             cursor_rectangle: client.transformed_cursor_rectangle(),
         })
     }
@@ -232,7 +236,11 @@ impl TextInputPlugin {
 
         let result = match method {
             SHOW => {
-                if self.client.is_some() && !self.input_panel_visible {
+                // Reported even while visible: the user may have closed the
+                // keyboard, which this flag does not see, and a tap on the
+                // focused field asks for it again with this call. The
+                // keyboard reopens only for a report that follows a touch.
+                if self.client.is_some() {
                     self.input_panel_visible = true;
                     self.note_state_change();
                 }
@@ -611,6 +619,20 @@ impl TextInputClient {
             "TextInputType.visiblePassword" => 8,
             "TextInputType.datetime" => 12,
             _ => 0,
+        }
+    }
+
+    fn enter_action(&self) -> TextInputEnterAction {
+        match self.input_action.as_str() {
+            "TextInputAction.newline" => TextInputEnterAction::Newline,
+            "TextInputAction.go" => TextInputEnterAction::Go,
+            "TextInputAction.search" => TextInputEnterAction::Search,
+            "TextInputAction.send" => TextInputEnterAction::Send,
+            "TextInputAction.next" => TextInputEnterAction::Next,
+            "TextInputAction.done" => TextInputEnterAction::Done,
+            "TextInputAction.previous" => TextInputEnterAction::Previous,
+            _ if self.input_type == MULTILINE => TextInputEnterAction::Newline,
+            _ => TextInputEnterAction::Default,
         }
     }
 
@@ -1181,6 +1203,20 @@ mod tests {
                 "secret".encode_utf16().collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn show_reports_again_while_visible() {
+        let mut plugin = configured_plugin("TextInputType.visiblePassword", "TextInputAction.done");
+        let show = format!(r#"{{"method":"{SHOW}"}}"#);
+        plugin.handle_platform_message(show.as_bytes());
+        let first = plugin.take_state_change().unwrap();
+        assert!(first.input_panel_visible);
+        assert!(plugin.take_state_change().is_none());
+        plugin.handle_platform_message(show.as_bytes());
+        let second = plugin.take_state_change().unwrap();
+        assert!(second.input_panel_visible);
+        assert_ne!(first.revision, second.revision);
     }
 
     #[test]

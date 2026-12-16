@@ -147,6 +147,7 @@ pub(super) struct RuntimeState {
     pub(super) wifi_power_save: wifi_power_save::WifiPowerSave,
     pub(super) charge_hold: charge_hold::ChargeHold,
     pub(super) weather: weather::Weather,
+    pub(super) fcitx_keyboard: fcitx_keyboard::FcitxKeyboard,
     pub(super) lights: lights::Lights,
     pub(super) pending: HashSet<crtc::Handle>,
     pub(super) completed_page_flips: VecDeque<PageFlipCompletion>,
@@ -582,6 +583,30 @@ impl RuntimeState {
         }
         self.last_user_activity = Some(now);
         crate::cpu_scheduling::note_interaction();
+        if let Some(frontend) = self.wayland.as_mut() {
+            frontend.note_idle_activity();
+        }
+    }
+
+    /// What every app holding an inhibitor through the portal asks for
+    /// together, `INHIBIT_*` bits.
+    pub(super) fn set_portal_inhibits(&mut self, inhibits: u32) {
+        use denial_core::portal_protocol::{INHIBIT_IDLE, INHIBIT_SUSPEND};
+
+        let idle = inhibits & INHIBIT_IDLE != 0;
+        let suspend = inhibits & INHIBIT_SUSPEND != 0;
+        self.idle_policy.set_suspend_inhibited(suspend);
+        if let Some(frontend) = self.wayland.as_mut() {
+            frontend.set_portal_idle_inhibit(idle);
+        }
+        info!(idle, suspend, "apps changed what they hold off");
+    }
+
+    /// An app said the user is active (`SimulateUserActivity`): the idle
+    /// timers start again and idle-dark screens wake, as with input.
+    pub(super) fn note_portal_user_activity(&mut self) {
+        let requests = self.idle_policy.note_activity(Instant::now());
+        self.queue_idle_power_requests(requests);
         if let Some(frontend) = self.wayland.as_mut() {
             frontend.note_idle_activity();
         }

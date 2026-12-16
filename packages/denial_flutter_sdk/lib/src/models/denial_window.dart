@@ -251,6 +251,7 @@ class DenialWindow {
     this.splitViewRatio = 0.0,
     this.onPhone = false,
     this.translucentRects = const <Rect>[],
+    this.ambientFrame,
   });
 
   final int objectId;
@@ -351,6 +352,15 @@ class DenialWindow {
 
   /// The window shares the phone's screen in Split View.
   bool get inSplitView => splitViewPartnerObjectId != null;
+
+  /// The frame (denial-ambient-v1) this layer surface's picture answers, if
+  /// it is the always-on picture; zero before its first answer, a new one
+  /// for each new picture. Null for anything else. The shell shows it only
+  /// on the always-on display, never as a layer.
+  final int? ambientFrame;
+
+  /// Whether this layer surface is the always-on picture; see [ambientFrame].
+  bool get isAmbient => ambientFrame != null;
 
   /// The window holding this layer surface, if it is a pet one holds. A held
   /// pet is drawn and hit with that window instead of in its layer's plane.
@@ -621,6 +631,7 @@ class DenialWindow {
         other.contentKind == contentKind &&
         other.opacityClass == opacityClass &&
         other.pet == pet &&
+        other.ambientFrame == ambientFrame &&
         other.keyboardInset == keyboardInset &&
         other.layoutScreen == layoutScreen &&
         other.layoutScreenRect == layoutScreenRect &&
@@ -686,6 +697,7 @@ class DenialWindow {
     contentHeight,
     contentKind,
     pet,
+    ambientFrame,
     keyboardInset,
     layoutScreen,
     layoutScreenRect,

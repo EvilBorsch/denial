@@ -1995,6 +1995,22 @@
   "@quickSettingsKeyboard": {
     "description": "English UI text for quickSettingsKeyboard."
   },
+  "quickSettingsMoreSettings": "Другие настройки",
+  "@quickSettingsMoreSettings": {
+    "description": "Button opening the full Settings page from a quick tile."
+  },
+  "quickSettingsSavedDevices": "Сохранённые устройства Bluetooth",
+  "@quickSettingsSavedDevices": {
+    "description": "Section heading in a quick tile connection dialog."
+  },
+  "quickSettingsNearbyDevices": "Устройства поблизости",
+  "@quickSettingsNearbyDevices": {
+    "description": "Section heading in a quick tile connection dialog."
+  },
+  "quickSettingsSavedNetworks": "Сохранённые сети",
+  "@quickSettingsSavedNetworks": {
+    "description": "Section heading in a quick tile connection dialog."
+  },
   "quickSettingsNormal": "Обычный",
   "@quickSettingsNormal": {
     "description": "English UI text for quickSettingsNormal."
@@ -6912,6 +6928,10 @@
   "inputDeckRightClick": "Правая кнопка",
   "@inputDeckRightClick": {
     "description": "Touch display keyboard and touchpad mode."
+  },
+  "lockPinAfterRestart": "После перезапуска нужен PIN",
+  "@lockPinAfterRestart": {
+    "description": "Hint under the lock screen PIN entry: fingerprint unlock waits for the first PIN or password after Denial starts."
   },
   "lockEnterPin": "Введите PIN-код",
   "@lockEnterPin": {

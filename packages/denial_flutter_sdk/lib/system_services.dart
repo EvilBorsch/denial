@@ -57,9 +57,11 @@ export 'src/services/desktop_power_modes_service.dart'
         DesktopPowerModesService,
         DesktopPowerModesSnapshot,
         desktopPowerModesServiceProvider;
+export 'src/services/flashlight_service.dart'
+    show FlashlightService, flashlightServiceProvider;
 export 'src/services/gpu_usage_service.dart' show gpuUsageServiceProvider;
 export 'src/services/haptics_service.dart'
-    show HapticsService, hapticsServiceProvider;
+    show HapticKind, HapticsService, hapticsServiceProvider;
 export 'src/services/lact_client.dart'
     show
         LactAmdPerformanceSnapshot,
@@ -93,7 +95,7 @@ export 'src/services/network_backend.dart'
         WifiSecurity;
 export 'src/services/network_service.dart' show networkServiceProvider;
 export 'src/services/power_profile_service.dart'
-    show PowerProfileService, powerProfileServiceProvider;
+    show PowerProfiles, PowerProfileService, powerProfileServiceProvider;
 export 'src/services/power_status_service.dart'
     show PowerStatusService, powerStatusServiceProvider;
 export 'src/services/status_notifier_service.dart' show StatusNotifierService;

@@ -8,13 +8,17 @@
 //! behalf of an app the user allowed, and deniald answers with one end of a
 //! new socket pair, attached as `SCM_RIGHTS`, or a refusal. The portal closes
 //! it when the session ends; deniald closes them all when the portal goes.
+//!
+//! Version 4 adds inhibitors: the portal serves `org.freedesktop.ScreenSaver`
+//! and the Inhibit portal, and sends deniald what everyone holding one asks
+//! for together, each time that changes. They end when the portal goes.
 
 use std::fmt;
 
 pub const PORTAL_SOCKET_FILE: &str = "portal.sock";
-/// 3: снимок несёт состояние оболочки для приложений (`org.denialwm.shell`) и
-/// масштаб текста, а также запросы эмуляции ввода EIS от портала.
-pub const PROTOCOL_VERSION: u16 = 3;
+/// 4: снимок несёт состояние оболочки для приложений (`org.denialwm.shell`),
+/// масштаб текста, запросы эмуляции ввода EIS и ингибиторы бездействия/сна от портала.
+pub const PROTOCOL_VERSION: u16 = 4;
 const MAGIC: [u8; 8] = *b"DENIALP\0";
 const HEADER_BYTES: usize = 16;
 const SNAPSHOT_PAYLOAD_BYTES: usize = 24;
@@ -30,9 +34,12 @@ const KIND_THEME_SNAPSHOT: u16 = 2;
 const KIND_CONNECT_EIS: u16 = 3;
 const KIND_EIS_CONTEXT: u16 = 4;
 const KIND_CLOSE_EIS: u16 = 5;
+const KIND_INHIBIT: u16 = 6;
+const KIND_USER_ACTIVITY: u16 = 7;
 const CONNECT_EIS_PAYLOAD_BYTES: usize = 8;
 const CLOSE_EIS_PAYLOAD_BYTES: usize = 4;
 const EIS_CONTEXT_PAYLOAD_BYTES: usize = 5;
+const INHIBIT_PAYLOAD_BYTES: usize = 4;
 
 /// Input devices an emulated-input connection may create, as the
 /// RemoteDesktop portal numbers them.
@@ -40,6 +47,12 @@ pub const EIS_DEVICE_KEYBOARD: u32 = 1;
 pub const EIS_DEVICE_POINTER: u32 = 2;
 pub const EIS_DEVICE_TOUCHSCREEN: u32 = 4;
 const EIS_DEVICES: u32 = EIS_DEVICE_KEYBOARD | EIS_DEVICE_POINTER | EIS_DEVICE_TOUCHSCREEN;
+
+/// Something holds idling off: no screen-off, lock or sleep on inactivity.
+pub const INHIBIT_IDLE: u32 = 1;
+/// Something holds automatic sleep off; the screen still turns off and locks.
+pub const INHIBIT_SUSPEND: u32 = 2;
+const INHIBITS: u32 = INHIBIT_IDLE | INHIBIT_SUSPEND;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -274,6 +287,13 @@ pub enum ClientMessage {
     CloseEis {
         request: u32,
     },
+    /// What every inhibitor asks for together, `INHIBIT_*` bits; zero when
+    /// none is left.
+    Inhibit {
+        inhibits: u32,
+    },
+    /// An app said the user is active (`SimulateUserActivity`).
+    UserActivity,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -301,6 +321,12 @@ pub fn encode_client_message(message: ClientMessage) -> Vec<u8> {
             bytes.extend_from_slice(&request.to_le_bytes());
             bytes
         }
+        ClientMessage::Inhibit { inhibits } => {
+            let mut bytes = encode_header(KIND_INHIBIT, INHIBIT_PAYLOAD_BYTES).to_vec();
+            bytes.extend_from_slice(&inhibits.to_le_bytes());
+            bytes
+        }
+        ClientMessage::UserActivity => encode_header(KIND_USER_ACTIVITY, 0).to_vec(),
     }
 }
 
@@ -319,9 +345,18 @@ pub fn decode_client_message(bytes: &[u8]) -> Result<ClientMessage, ProtocolErro
         (KIND_CLOSE_EIS, CLOSE_EIS_PAYLOAD_BYTES) => Ok(ClientMessage::CloseEis {
             request: u32::from_le_bytes(payload.try_into().expect("request width")),
         }),
-        (KIND_HELLO | KIND_CONNECT_EIS | KIND_CLOSE_EIS, length) => {
-            Err(ProtocolError::InvalidPayloadLength(length))
+        (KIND_INHIBIT, INHIBIT_PAYLOAD_BYTES) => {
+            let inhibits = u32::from_le_bytes(payload.try_into().expect("inhibit width"));
+            if inhibits & !INHIBITS != 0 {
+                return Err(ProtocolError::InvalidInhibits(inhibits));
+            }
+            Ok(ClientMessage::Inhibit { inhibits })
         }
+        (KIND_USER_ACTIVITY, 0) => Ok(ClientMessage::UserActivity),
+        (
+            KIND_HELLO | KIND_CONNECT_EIS | KIND_CLOSE_EIS | KIND_INHIBIT | KIND_USER_ACTIVITY,
+            length,
+        ) => Err(ProtocolError::InvalidPayloadLength(length)),
         (kind, _) => Err(ProtocolError::UnexpectedKind(kind)),
     }
 }
@@ -494,6 +529,7 @@ pub enum ProtocolError {
     InconsistentSnapshot,
     InvalidDevices(u32),
     InvalidGrant(u8),
+    InvalidInhibits(u32),
 }
 
 impl fmt::Display for ProtocolError {
@@ -533,6 +569,9 @@ impl fmt::Display for ProtocolError {
                 write!(formatter, "invalid EIS device set {devices:#x}")
             }
             Self::InvalidGrant(value) => write!(formatter, "invalid EIS grant {value}"),
+            Self::InvalidInhibits(inhibits) => {
+                write!(formatter, "invalid inhibitor set {inhibits:#x}")
+            }
         }
     }
 }
@@ -628,6 +667,11 @@ mod tests {
                 devices: EIS_DEVICE_KEYBOARD | EIS_DEVICE_POINTER,
             },
             ClientMessage::CloseEis { request: 7 },
+            ClientMessage::Inhibit { inhibits: 0 },
+            ClientMessage::Inhibit {
+                inhibits: INHIBIT_IDLE | INHIBIT_SUSPEND,
+            },
+            ClientMessage::UserActivity,
         ] {
             assert_eq!(
                 decode_client_message(&encode_client_message(message)),
@@ -670,20 +714,29 @@ mod tests {
     #[test]
     fn a_peer_of_the_previous_protocol_is_refused() {
         let mut bytes = encode_server_message(ServerMessage::ThemeSnapshot(snapshot()));
-        bytes[8..10].copy_from_slice(&2u16.to_le_bytes());
+        bytes[8..10].copy_from_slice(&3u16.to_le_bytes());
         assert_eq!(
             decode_server_message(&bytes),
-            Err(ProtocolError::UnsupportedVersion(2))
+            Err(ProtocolError::UnsupportedVersion(3))
+        );
+    }
+
+    #[test]
+    fn an_inhibit_names_known_bits() {
+        let bytes = encode_client_message(ClientMessage::Inhibit { inhibits: 4 });
+        assert_eq!(
+            decode_client_message(&bytes),
+            Err(ProtocolError::InvalidInhibits(4))
         );
     }
 
     #[test]
     fn an_older_peer_is_refused() {
         let mut bytes = encode_client_message(ClientMessage::Hello);
-        bytes[8..10].copy_from_slice(&2u16.to_le_bytes());
+        bytes[8..10].copy_from_slice(&3u16.to_le_bytes());
         assert_eq!(
             decode_client_message(&bytes),
-            Err(ProtocolError::UnsupportedVersion(2))
+            Err(ProtocolError::UnsupportedVersion(3))
         );
     }
 }

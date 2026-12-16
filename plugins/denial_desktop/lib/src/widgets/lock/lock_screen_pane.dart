@@ -513,6 +513,11 @@ class _LockScreenPaneState extends ConsumerState<_LockScreenPane>
     final lockSettings = ref.watch(
       shellSettingsProvider.select((settings) => settings.lockScreen),
     );
+    final swipePillHidden = ref.watch(
+      shellSettingsProvider.select(
+        (settings) => settings.appearance.hideGesturePills,
+      ),
+    );
     if (widget.authenticationEnabled &&
         authentication.prompt?.sequence != _focusedPromptSequence) {
       _focusedPromptSequence = authentication.prompt?.sequence;
@@ -659,7 +664,8 @@ class _LockScreenPaneState extends ConsumerState<_LockScreenPane>
               // The shell draws the fingerprint mark (FingerprintMark).
               if (!widget.desktop &&
                   widget.authenticationEnabled &&
-                  !docked) ...[
+                  !docked &&
+                  !swipePillHidden) ...[
                 _AmbientHidden(
                   opacity: _ambientHidden,
                   child: _LockSwipePill(
@@ -797,13 +803,15 @@ class _LockScreenPaneState extends ConsumerState<_LockScreenPane>
           bindings: <ShortcutActivator, VoidCallback>{
             const SingleActivator(LogicalKeyboardKey.escape):
                 _cancelAuthentication,
-            const SingleActivator(LogicalKeyboardKey.enter):
-                _showAuthentication,
           },
           child: Focus(
             focusNode: _paneFocus,
             autofocus: true,
-            onKeyEvent: _handlePaneKey,
+            onKeyEvent: (node, event) {
+              final typed = _handlePaneKey(node, event);
+              if (typed != KeyEventResult.ignored) return typed;
+              return _openOnEnter(node, event);
+            },
             child: Semantics(
               container: true,
               explicitChildNodes: true,
@@ -887,6 +895,19 @@ class _LockScreenPaneState extends ConsumerState<_LockScreenPane>
     _animateFaceTo(0.0, curve: Motion.standard);
   }
 
+  /// Enter opens the prompt. In the response field it is left unhandled:
+  /// deniald submits only a key the shell did not take, so taking it here
+  /// would swallow the field's Enter, the keyboard's included.
+  KeyEventResult _openOnEnter(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.enter ||
+        _responseFocus.hasFocus) {
+      return KeyEventResult.ignored;
+    }
+    _showAuthentication();
+    return KeyEventResult.handled;
+  }
+
   void _showAuthentication() {
     if (!widget.authenticationEnabled ||
         widget.unlockProgress.value > 0.0 ||
@@ -902,6 +923,13 @@ class _LockScreenPaneState extends ConsumerState<_LockScreenPane>
       _paneFocus.requestFocus();
     }
     final authentication = ref.read(authenticationProvider);
+    // A tap outside the field unfocuses it; the next tap or Enter on the lock
+    // screen gives the open prompt the keyboard back.
+    if (!opening &&
+        (authentication.prompt?.requiresResponse ?? false) &&
+        (widget.desktop || !_pinMode(authentication))) {
+      _responseFocus.requestFocus();
+    }
     if (authentication.busy) {
       // On mobile a cancelled attempt may still be closing; open a new one
       // after it.

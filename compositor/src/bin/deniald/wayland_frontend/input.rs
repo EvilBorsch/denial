@@ -79,6 +79,8 @@ mod client_gestures;
 pub(super) mod edge_swipe;
 #[path = "input/eis.rs"]
 pub(super) mod eis;
+#[path = "input/fcitx.rs"]
+mod fcitx;
 #[path = "input/flutter_route.rs"]
 pub(super) mod flutter_route;
 #[path = "input/tablet.rs"]
@@ -335,22 +337,49 @@ impl ShellLayoutKeys {
             }
         }
         let mut strokes = HashMap::with_capacity(128);
+        // Remember which keys hold plain ASCII letters on level 0. XKB layouts
+        // like Italian inherit `latin`'s generic AltGr+Q = `@` alongside their
+        // own AltGr+ò = `@`; preferring non-letter keys on level 3 picks the
+        // layout's real key while keeping German's AltGr+Q where it is unique.
+        let mut ascii_letter_keys = [false; 256];
+        state.update_mask(0, 0, 0, 0, 0, layout);
+        for keys in SHELL_TEXT_KEY_GROUPS {
+            for &evdev in keys {
+                let keycode = Keycode::new(evdev + XKB_KEYCODE_OFFSET);
+                if let Some(character) = char::from_u32(state.key_get_utf32(keycode))
+                    && character.is_ascii_alphabetic()
+                {
+                    ascii_letter_keys[evdev as usize] = true;
+                }
+            }
+        }
         // Plain and Shift before AltGr, and within each the main keys first.
-        for level_group in [&levels[..2], &levels[2..level_count]] {
+        for (group_index, level_group) in [&levels[..2], &levels[2..level_count]].into_iter().enumerate() {
+            let prefer_non_letter = group_index == 1;
             for keys in SHELL_TEXT_KEY_GROUPS {
                 for &(mask, shift, level3) in level_group {
                     state.update_mask(mask, 0, 0, 0, 0, layout);
-                    for &evdev in keys {
-                        let keycode = Keycode::new(evdev + XKB_KEYCODE_OFFSET);
-                        let codepoint = state.key_get_utf32(keycode);
-                        if codepoint != 0
-                            && let Some(character) = char::from_u32(codepoint)
-                        {
-                            strokes.entry(character).or_insert(ShellKeyStroke {
-                                evdev_keycode: evdev,
-                                shift,
-                                level3,
-                            });
+                    let passes: &[bool] = if prefer_non_letter {
+                        &[false, true]
+                    } else {
+                        &[false]
+                    };
+                    for &want_ascii_letter in passes {
+                        for &evdev in keys {
+                            if prefer_non_letter && ascii_letter_keys[evdev as usize] != want_ascii_letter {
+                                continue;
+                            }
+                            let keycode = Keycode::new(evdev + XKB_KEYCODE_OFFSET);
+                            let codepoint = state.key_get_utf32(keycode);
+                            if codepoint != 0
+                                && let Some(character) = char::from_u32(codepoint)
+                            {
+                                strokes.entry(character).or_insert(ShellKeyStroke {
+                                    evdev_keycode: evdev,
+                                    shift,
+                                    level3,
+                                });
+                            }
                         }
                     }
                 }
@@ -414,14 +443,31 @@ fn shell_named_key_stroke(
     let fixed = match key {
         "Escape" => Some(1),
         "Alt" => Some(56),
+        "Super" => Some(125),
         "BackSpace" | "Backspace" => Some(14),
         "Tab" => Some(15),
         "Return" | "Enter" => Some(28),
         "space" | "Space" => Some(57),
+        "F1" => Some(59),
+        "F2" => Some(60),
+        "F3" => Some(61),
+        "F4" => Some(62),
+        "F5" => Some(63),
+        "F6" => Some(64),
+        "F7" => Some(65),
+        "F8" => Some(66),
+        "F9" => Some(67),
+        "F10" => Some(68),
+        "F11" => Some(87),
+        "F12" => Some(88),
+        "Home" => Some(102),
         "Up" => Some(103),
+        "PageUp" => Some(104),
         "Left" => Some(105),
         "Right" => Some(106),
+        "End" => Some(107),
         "Down" => Some(108),
+        "PageDown" => Some(109),
         "Delete" => Some(111),
         _ => None,
     };
@@ -432,7 +478,15 @@ fn shell_named_key_stroke(
             level3: None,
         });
     }
-    let character = match key {
+    let character = shell_key_character(key)?;
+    shell_text_key_strokes(state, keyboard, character.encode_utf8(&mut [0; 4]))
+        .pop()
+        .flatten()
+}
+
+/// The character a shell keyboard key name types, for keys a layout places.
+fn shell_key_character(key: &str) -> Option<char> {
+    Some(match key {
         "comma" => ',',
         "period" => '.',
         "slash" => '/',
@@ -451,10 +505,7 @@ fn shell_named_key_stroke(
                 _ => return None,
             }
         }
-    };
-    shell_text_key_strokes(state, keyboard, character.encode_utf8(&mut [0; 4]))
-        .pop()
-        .flatten()
+    })
 }
 
 /// A key of the seat keymap that types one character of shell-keyboard
@@ -621,12 +672,13 @@ fn type_or_commit_shell_text(
     keyboard: &KeyboardHandle<RuntimeState>,
     text: &str,
     time: InputTime,
+    super_held: bool,
 ) -> bool {
     let planned = plan_shell_text(state, keyboard, text);
     let active = keyboard.with_xkb_state(state, |context| {
         context.xkb().lock().unwrap().active_layout().0
     });
-    if !types_on_us_keys(active, &planned) {
+    if !super_held && !types_on_us_keys(active, &planned) {
         let frontend = state.frontend_mut();
         if let Some(delivered) = frontend.commit_shell_keyboard_text(None, text) {
             return delivered;
@@ -764,6 +816,40 @@ pub(super) fn navigate_back(state: &mut RuntimeState, window: &smithay::desktop:
     )
 }
 
+/// Back for a layer surface: it takes the keyboard, as when tapped, and
+/// gets the Back key.
+pub(super) fn navigate_back_layer(state: &mut RuntimeState, surface: WlSurface) -> bool {
+    let keyboard = state
+        .frontend()
+        .seat
+        .get_keyboard()
+        .expect("seat has no keyboard");
+    let target = super::focus::KeyboardFocusTarget::Wayland(surface);
+    if keyboard.current_focus().as_ref() != Some(&target) {
+        super::focus::request_keyboard_focus(
+            state,
+            &keyboard,
+            Some(target.clone()),
+            SERIAL_COUNTER.next_serial(),
+        );
+    }
+    if keyboard.current_focus().as_ref() != Some(&target) {
+        warn!("ignored Back for a layer surface that cannot take keyboard focus");
+        return false;
+    }
+    inject_shell_key_stroke(
+        state,
+        &keyboard,
+        ShellKeyStroke {
+            evdev_keycode: EVDEV_KEY_BACK,
+            shift: false,
+            level3: None,
+        },
+        false,
+        InputTime::now(),
+    )
+}
+
 /// Turn one shell-keyboard intent into complete virtual key lifecycles.
 ///
 /// These transitions enter the same focus, XKB, shortcut, Flutter and Wayland
@@ -797,6 +883,9 @@ pub(crate) fn dispatch_shell_keyboard(
         } => {
             let frontend = state.frontend_mut();
             frontend.set_keyboard_height(*height, *duration_ms);
+            let shown =
+                frontend.software_keyboard_visible() && frontend.serves_external_input_method();
+            state.fcitx_keyboard.set_shown(shown);
             true
         }
         super::super::wire::KeyboardCommand::NextLayout => {
@@ -804,7 +893,11 @@ pub(crate) fn dispatch_shell_keyboard(
             true
         }
         super::super::wire::KeyboardCommand::Text(text) => {
-            type_or_commit_shell_text(state, &keyboard, text, time)
+            let super_held = state.native_escape_shortcut.super_held();
+            if !super_held && fcitx::takes_keys(state) {
+                return fcitx::type_text(state, &keyboard, text, time);
+            }
+            type_or_commit_shell_text(state, &keyboard, text, time, super_held)
         }
         super::super::wire::KeyboardCommand::SelectLayout { layout } => {
             select_keyboard_layout(state, *layout)
@@ -823,8 +916,8 @@ pub(crate) fn dispatch_shell_keyboard(
                 None => {
                     // No text-input, or a Wayland client without surrounding
                     // text support: erase the word with BackSpace keys and
-                    // retype it, using commit_string only if the active layout
-                    // lacks a character.
+                    // retype it, using commit_string when the active layout
+                    // lacks a character or needs AltGr.
                     let Some(backspace) = shell_named_key_stroke(state, &keyboard, "BackSpace")
                     else {
                         return false;
@@ -835,18 +928,26 @@ pub(crate) fn dispatch_shell_keyboard(
                     if text.is_empty() {
                         true
                     } else {
-                        type_or_commit_shell_text(state, &keyboard, text, time)
+                        type_or_commit_shell_text(state, &keyboard, text, time, false)
                     }
                 }
             }
         }
         super::super::wire::KeyboardCommand::Key { key, ctrl, phase } => {
-            if matches!(key.as_str(), "Return" | "Enter")
+            let bypass_editor = key == "Super" || state.native_escape_shortcut.super_held();
+            if !bypass_editor
+                && matches!(key.as_str(), "Return" | "Enter")
                 && !*ctrl
                 && matches!(phase, super::super::wire::KeyboardKeyPhase::Tap)
                 && !keyboard.modifier_state().alt
-                && state.frontend().shell_keyboard_editor_multiline()
-                && let Some(delivered) = state.frontend_mut().commit_shell_keyboard_text(None, "\n")
+                && let Some(delivered) = state.frontend_mut().perform_shell_keyboard_enter()
+            {
+                return delivered;
+            }
+            if !bypass_editor
+                && fcitx::takes_keys(state)
+                && let Some(delivered) =
+                    fcitx::press_key(state, &keyboard, key, *ctrl, phase, time)
             {
                 return delivered;
             }
@@ -1125,7 +1226,14 @@ mod layout_key_tests {
         let italian = keys("it");
         assert_eq!(italian.stroke('-'), stroke(53, false, None));
         assert_eq!(italian.stroke('è'), stroke(26, false, None));
-        assert_eq!(italian.stroke('@'), stroke(16, false, Some(100)));
+        // Real Italian `@` is AltGr + ò (evdev 39), not inherited AltGr + Q (16).
+        assert_eq!(italian.stroke('@'), stroke(39, false, Some(100)));
+
+        let german = keys("de");
+        assert_eq!(german.stroke('@'), stroke(16, false, Some(100)));
+
+        let spanish = keys("es");
+        assert_eq!(spanish.stroke('@'), stroke(3, false, Some(100)));
     }
 }
 
@@ -4315,6 +4423,9 @@ fn execute_shortcut_disposition_at(
                 }
             }
         }
+        ShortcutDisposition::RequestFocusMonitor { forward } => {
+            focus_adjacent_monitor(state, forward)
+        }
         ShortcutDisposition::RequestSwap(direction) => {
             super::window_management::swap_toplevel_in_direction(state, direction);
             true
@@ -4656,6 +4767,64 @@ fn publish_active_keyboard_layout(state: &mut RuntimeState, active: usize) {
         layout_name = name,
         "switched keyboard layout"
     );
+}
+
+/// Moves the pointer to the middle of the next (or previous) monitor and the
+/// keyboard focus with it: to the window the pointer lands on, else to the
+/// topmost window of that monitor. A client holding the pointer, such as a
+/// game with it locked or confined, lets go first, as with `releasePointer`:
+/// its lock comes back with the next click on it.
+fn focus_adjacent_monitor(state: &mut RuntimeState, forward: bool) -> bool {
+    let Some((output, landing)) = state
+        .wayland
+        .as_ref()
+        .and_then(|frontend| frontend.adjacent_pointer_output(forward))
+    else {
+        return false;
+    };
+    if client_holds_pointer(state) {
+        release_pointer_to_shell(state);
+    }
+    flutter_route::route_absolute_pointer_motion(state, landing, InputTime::now());
+    let (shell_owns_scene, landed_on) = {
+        let frontend = state.frontend_mut();
+        let shell_owns_scene = frontend
+            .input_layout
+            .as_ref()
+            .is_some_and(InputLayoutSnapshot::exclusive_shell);
+        let landed_on = frontend
+            .input_route(landing)
+            .and_then(|route| route.window.clone());
+        (shell_owns_scene, landed_on)
+    };
+    // An open overview or launcher keeps the keyboard; the pointer has moved.
+    if !shell_owns_scene {
+        super::window_management::focus_output(state, output, landed_on);
+    }
+    info!(output = output.0, forward, "moved focus to another monitor");
+    true
+}
+
+/// Whether a client holds the pointer: an active lock or confinement, a grab,
+/// or buttons still pressed on it.
+fn client_holds_pointer(state: &RuntimeState) -> bool {
+    let Some(frontend) = state.wayland.as_ref() else {
+        return false;
+    };
+    let Some(pointer) = frontend.seat.get_pointer() else {
+        return false;
+    };
+    if pointer.is_grabbed()
+        || frontend.client_pointer_capture.is_some()
+        || !frontend.wayland_pointer_buttons.is_empty()
+    {
+        return true;
+    }
+    pointer.current_focus().is_some_and(|surface| {
+        with_pointer_constraint(&surface, &pointer, |constraint| {
+            constraint.is_some_and(|constraint| constraint.is_active())
+        })
+    })
 }
 
 fn release_pointer_to_shell(state: &mut RuntimeState) {

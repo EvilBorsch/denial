@@ -4,6 +4,8 @@
 library;
 
 export 'src/platform/bridge/input_deck_client.dart' show InputDeckSnapshot;
+export 'src/platform/bridge/input_method_panel_client.dart'
+    show DenialInputMethod, DenialInputMethodPanel;
 
 export 'src/platform/authentication_protocol.dart'
     show AuthenticationPromptStyle;
@@ -24,6 +26,7 @@ export 'src/platform/denial_bridge_models.dart'
         DenialAudioState,
         DenialAudioStream,
         DenialBrightnessState,
+        DenialFlashlightState,
         DenialSettingsDocument,
         DenialShellAction,
         DenialShellActionEvent,
@@ -31,5 +34,6 @@ export 'src/platform/denial_bridge_models.dart'
         DenialShellGestureKind,
         DenialShellGesturePhase,
         DenialSoftwareDimmingState,
+        DenialTextInputEnterAction,
         DenialTextInputState,
         DenialTextPrediction;

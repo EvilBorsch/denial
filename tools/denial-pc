@@ -898,6 +898,15 @@ build_bundle() (
     (
         cd "$ROOT/dart_shell"
         "$FLUTTER" pub get
+        # Flutter's incremental asset stamp omits app.dill, so adding a new
+        # Icons.* glyph without touching asset files leaves a stale subsetted
+        # MaterialIcons font behind. Clear the asset stamp so icon subsetting
+        # always runs against the current app.dill while kernel/AOT stay cached.
+        if [[ -d .dart_tool/flutter_build ]]; then
+            find .dart_tool/flutter_build -maxdepth 2 -type f \
+                -name "release_bundle_${DENIAL_FLUTTER_PLATFORM}_assets.stamp" \
+                -delete
+        fi
         "$FLUTTER" assemble \
             --local-engine-src-path="$LOCAL_ENGINE_SRC_PATH" \
             --local-engine="$LOCAL_ENGINE_TARGET" \
@@ -1229,12 +1238,13 @@ test_compositor() {
         || die "dbus-run-session is required for isolated notification service tests"
     (
         cd -- "$COMPOSITOR_ROOT"
+        # deniald and its crates; the portal and the engine bindings run
+        # below, the vendored polling and the text predictor have their own,
+        # and the vendored drm has no tests of its own.
         DENIAL_NOTIFICATION_TEST_BUS=1 \
         DENIAL_FPRINT_TEST_BUS=1 \
         DENIAL_SESSION_LOCK_TEST_BUS=1 \
         CARGO_TARGET_DIR="$RUST_TARGET" \
-        # deniald and its crates; the portal and the engine bindings run
-        # below, the vendored polling and the text predictor have their own.
         dbus-run-session -- cargo test \
             --locked \
             --jobs "$BUILD_JOBS" \
@@ -1242,6 +1252,7 @@ test_compositor() {
             --exclude denial-portal \
             --exclude denial-flutter-engine \
             --exclude polling \
+            --exclude drm \
             --exclude denial-text-prediction \
             --lib \
             --bins \
@@ -1320,7 +1331,7 @@ PYSDK
             "$dart" analyze --fatal-infos
             if [[ "$package" == packages/denial_flutter_sdk ]]; then
                 # Core SDK persistence and lifecycle tests need no development engine.
-                "$dart" test test/glass_configuration_test.dart test/surface_events_test.dart test/settings_document_test.dart test/bridge_transport_test.dart test/system_bar_outputs_test.dart test/input_deck_settings_test.dart test/mpris_playback_protocol_test.dart
+                "$dart" test test/glass_configuration_test.dart test/surface_events_test.dart test/settings_document_test.dart test/bridge_transport_test.dart test/system_bar_outputs_test.dart test/input_deck_settings_test.dart test/mpris_playback_protocol_test.dart test/power_profile_test.dart
             fi
             if [[ "$package" == plugins/denial_pets ]]; then
                 # The perching rule is plain Dart.
@@ -1684,6 +1695,7 @@ show_session_state() {
         && grep -Fqx "org.freedesktop.impl.portal.Settings=denial;gtk" "$PORTAL_FILE" \
         && grep -Fqx "org.freedesktop.impl.portal.Access=denial;gtk" "$PORTAL_FILE" \
         && grep -Fqx "org.freedesktop.impl.portal.RemoteDesktop=denial" "$PORTAL_FILE" \
+        && grep -Fqx "org.freedesktop.impl.portal.Inhibit=denial" "$PORTAL_FILE" \
         && grep -Fqx "org.freedesktop.impl.portal.ScreenCast=wlr" "$PORTAL_FILE" \
         && grep -Fqx "org.freedesktop.impl.portal.Screenshot=wlr" "$PORTAL_FILE"; then
         printf 'ok       %-18s %s\n' "portal routing" "$PORTAL_FILE"

@@ -784,7 +784,9 @@ enum ShortcutActionKind {
   ResizeShrinkHeight(57),
   ResetWindowHeight(58),
   ResetWindowWidth(59),
-  CyclePresetWindowWidth(60);
+  CyclePresetWindowWidth(60),
+  FocusNextMonitor(61),
+  FocusPreviousMonitor(62);
 
   final int value;
   const ShortcutActionKind(this.value);
@@ -852,6 +854,8 @@ enum ShortcutActionKind {
       case 58: return ShortcutActionKind.ResetWindowHeight;
       case 59: return ShortcutActionKind.ResetWindowWidth;
       case 60: return ShortcutActionKind.CyclePresetWindowWidth;
+      case 61: return ShortcutActionKind.FocusNextMonitor;
+      case 62: return ShortcutActionKind.FocusPreviousMonitor;
       default: throw StateError('Invalid value $value for bit flag enum');
     }
   }
@@ -860,7 +864,7 @@ enum ShortcutActionKind {
       value == null ? null : ShortcutActionKind.fromValue(value);
 
   static const int minValue = 0;
-  static const int maxValue = 60;
+  static const int maxValue = 62;
   static const fb.Reader<ShortcutActionKind> reader = _ShortcutActionKindReader();
 }
 
@@ -1285,6 +1289,52 @@ class _InputEdgeReader extends fb.Reader<InputEdge> {
   @override
   InputEdge read(fb.BufferContext bc, int offset) =>
       InputEdge.fromValue(const fb.Uint8Reader().read(bc, offset));
+}
+
+enum TextInputEnterAction {
+  Default(0),
+  Newline(1),
+  Go(2),
+  Search(3),
+  Send(4),
+  Next(5),
+  Done(6),
+  Previous(7);
+
+  final int value;
+  const TextInputEnterAction(this.value);
+
+  factory TextInputEnterAction.fromValue(int value) {
+    switch (value) {
+      case 0: return TextInputEnterAction.Default;
+      case 1: return TextInputEnterAction.Newline;
+      case 2: return TextInputEnterAction.Go;
+      case 3: return TextInputEnterAction.Search;
+      case 4: return TextInputEnterAction.Send;
+      case 5: return TextInputEnterAction.Next;
+      case 6: return TextInputEnterAction.Done;
+      case 7: return TextInputEnterAction.Previous;
+      default: throw StateError('Invalid value $value for bit flag enum');
+    }
+  }
+
+  static TextInputEnterAction? _createOrNull(int? value) =>
+      value == null ? null : TextInputEnterAction.fromValue(value);
+
+  static const int minValue = 0;
+  static const int maxValue = 7;
+  static const fb.Reader<TextInputEnterAction> reader = _TextInputEnterActionReader();
+}
+
+class _TextInputEnterActionReader extends fb.Reader<TextInputEnterAction> {
+  const _TextInputEnterActionReader();
+
+  @override
+  int get size => 1;
+
+  @override
+  TextInputEnterAction read(fb.BufferContext bc, int offset) =>
+      TextInputEnterAction.fromValue(const fb.Uint8Reader().read(bc, offset));
 }
 
 enum ShortcutTargetTypeId {
@@ -2514,10 +2564,12 @@ class Window {
   double get splitViewRatio => const fb.Float64Reader().vTableGet(_bc, _bcOffset, 122, 0.0);
   bool get onPhone => const fb.BoolReader().vTableGet(_bc, _bcOffset, 124, false);
   List<WireRect>? get translucentRects => const fb.ListReader<WireRect>(WireRect.reader).vTableGetNullable(_bc, _bcOffset, 126);
+  bool get ambient => const fb.BoolReader().vTableGet(_bc, _bcOffset, 128, false);
+  int get ambientFrame => const fb.Uint32Reader().vTableGet(_bc, _bcOffset, 130, 0);
 
   @override
   String toString() {
-    return 'Window{objectId: ${objectId}, objectKind: ${objectKind}, surfaceId: ${surfaceId}, windowId: ${windowId}, textureId: ${textureId}, title: ${title}, appId: ${appId}, width: ${width}, height: ${height}, surfaceX: ${surfaceX}, surfaceY: ${surfaceY}, surfaceWidth: ${surfaceWidth}, surfaceHeight: ${surfaceHeight}, textureSourceX: ${textureSourceX}, textureSourceY: ${textureSourceY}, textureSourceWidth: ${textureSourceWidth}, textureSourceHeight: ${textureSourceHeight}, geometryX: ${geometryX}, geometryY: ${geometryY}, geometryWidth: ${geometryWidth}, geometryHeight: ${geometryHeight}, monitorId: ${monitorId}, transform: ${transform}, scale120: ${scale120}, statusColorArgb: ${statusColorArgb}, hasStatusColor: ${hasStatusColor}, contentX: ${contentX}, contentY: ${contentY}, contentWidth: ${contentWidth}, contentHeight: ${contentHeight}, surfaces: ${surfaces}, pinned: ${pinned}, suppressAnimations: ${suppressAnimations}, serverSideDecorated: ${serverSideDecorated}, opacity: ${opacity}, contentKind: ${contentKind}, opacityClass: ${opacityClass}, workspaceId: ${workspaceId}, minimized: ${minimized}, fullscreen: ${fullscreen}, maximized: ${maximized}, transientParentId: ${transientParentId}, heldByWindowId: ${heldByWindowId}, heldHold: ${heldHold}, heldShare: ${heldShare}, petAnchorX: ${petAnchorX}, petAnchorY: ${petAnchorY}, petBelow: ${petBelow}, pet: ${pet}, petHolds: ${petHolds}, petDragged: ${petDragged}, clientTexture: ${clientTexture}, keyboardInset: ${keyboardInset}, clientTitleBar: ${clientTitleBar}, wantsAttention: ${wantsAttention}, layoutScreen: ${layoutScreen}, layoutScreenRect: ${layoutScreenRect}, layoutScreenFloating: ${layoutScreenFloating}, splitViewPartnerId: ${splitViewPartnerId}, splitViewRatio: ${splitViewRatio}, onPhone: ${onPhone}, translucentRects: ${translucentRects}}';
+    return 'Window{objectId: ${objectId}, objectKind: ${objectKind}, surfaceId: ${surfaceId}, windowId: ${windowId}, textureId: ${textureId}, title: ${title}, appId: ${appId}, width: ${width}, height: ${height}, surfaceX: ${surfaceX}, surfaceY: ${surfaceY}, surfaceWidth: ${surfaceWidth}, surfaceHeight: ${surfaceHeight}, textureSourceX: ${textureSourceX}, textureSourceY: ${textureSourceY}, textureSourceWidth: ${textureSourceWidth}, textureSourceHeight: ${textureSourceHeight}, geometryX: ${geometryX}, geometryY: ${geometryY}, geometryWidth: ${geometryWidth}, geometryHeight: ${geometryHeight}, monitorId: ${monitorId}, transform: ${transform}, scale120: ${scale120}, statusColorArgb: ${statusColorArgb}, hasStatusColor: ${hasStatusColor}, contentX: ${contentX}, contentY: ${contentY}, contentWidth: ${contentWidth}, contentHeight: ${contentHeight}, surfaces: ${surfaces}, pinned: ${pinned}, suppressAnimations: ${suppressAnimations}, serverSideDecorated: ${serverSideDecorated}, opacity: ${opacity}, contentKind: ${contentKind}, opacityClass: ${opacityClass}, workspaceId: ${workspaceId}, minimized: ${minimized}, fullscreen: ${fullscreen}, maximized: ${maximized}, transientParentId: ${transientParentId}, heldByWindowId: ${heldByWindowId}, heldHold: ${heldHold}, heldShare: ${heldShare}, petAnchorX: ${petAnchorX}, petAnchorY: ${petAnchorY}, petBelow: ${petBelow}, pet: ${pet}, petHolds: ${petHolds}, petDragged: ${petDragged}, clientTexture: ${clientTexture}, keyboardInset: ${keyboardInset}, clientTitleBar: ${clientTitleBar}, wantsAttention: ${wantsAttention}, layoutScreen: ${layoutScreen}, layoutScreenRect: ${layoutScreenRect}, layoutScreenFloating: ${layoutScreenFloating}, splitViewPartnerId: ${splitViewPartnerId}, splitViewRatio: ${splitViewRatio}, onPhone: ${onPhone}, translucentRects: ${translucentRects}, ambient: ${ambient}, ambientFrame: ${ambientFrame}}';
   }
 }
 
@@ -2535,7 +2587,7 @@ class WindowBuilder {
   final fb.Builder fbBuilder;
 
   void begin() {
-    fbBuilder.startTable(62);
+    fbBuilder.startTable(64);
   }
 
   int addObjectId(int? objectId) {
@@ -2786,6 +2838,14 @@ class WindowBuilder {
     fbBuilder.addOffset(61, offset);
     return fbBuilder.offset;
   }
+  int addAmbient(bool? ambient) {
+    fbBuilder.addBool(62, ambient);
+    return fbBuilder.offset;
+  }
+  int addAmbientFrame(int? ambientFrame) {
+    fbBuilder.addUint32(63, ambientFrame);
+    return fbBuilder.offset;
+  }
 
   int finish() {
     return fbBuilder.endTable();
@@ -2855,6 +2915,8 @@ class WindowObjectBuilder extends fb.ObjectBuilder {
   final double? _splitViewRatio;
   final bool? _onPhone;
   final List<WireRectObjectBuilder>? _translucentRects;
+  final bool? _ambient;
+  final int? _ambientFrame;
 
   WindowObjectBuilder({
     int? objectId,
@@ -2919,6 +2981,8 @@ class WindowObjectBuilder extends fb.ObjectBuilder {
     double? splitViewRatio,
     bool? onPhone,
     List<WireRectObjectBuilder>? translucentRects,
+    bool? ambient,
+    int? ambientFrame,
   })
       : _objectId = objectId,
         _objectKind = objectKind,
@@ -2981,7 +3045,9 @@ class WindowObjectBuilder extends fb.ObjectBuilder {
         _splitViewPartnerId = splitViewPartnerId,
         _splitViewRatio = splitViewRatio,
         _onPhone = onPhone,
-        _translucentRects = translucentRects;
+        _translucentRects = translucentRects,
+        _ambient = ambient,
+        _ambientFrame = ambientFrame;
 
   /// Finish building, and store into the [fbBuilder].
   @override
@@ -2995,7 +3061,7 @@ class WindowObjectBuilder extends fb.ObjectBuilder {
     final int? clientTextureOffset = _clientTexture?.getOrCreateOffset(fbBuilder);
     final int? translucentRectsOffset = _translucentRects == null ? null
         : fbBuilder.writeListOfStructs(_translucentRects!);
-    fbBuilder.startTable(62);
+    fbBuilder.startTable(64);
     fbBuilder.addUint64(0, _objectId);
     fbBuilder.addUint8(1, _objectKind?.value);
     fbBuilder.addUint64(2, _surfaceId);
@@ -3060,6 +3126,8 @@ class WindowObjectBuilder extends fb.ObjectBuilder {
     fbBuilder.addFloat64(59, _splitViewRatio);
     fbBuilder.addBool(60, _onPhone);
     fbBuilder.addOffset(61, translucentRectsOffset);
+    fbBuilder.addBool(62, _ambient);
+    fbBuilder.addUint32(63, _ambientFrame);
     return fbBuilder.endTable();
   }
 
@@ -4594,10 +4662,11 @@ class TextInputState {
   bool get inputMethod => const fb.BoolReader().vTableGet(_bc, _bcOffset, 16, false);
   String? get textBeforeCursor => const fb.StringReader().vTableGetNullable(_bc, _bcOffset, 18);
   bool get textBeforeCursorAtStart => const fb.BoolReader().vTableGet(_bc, _bcOffset, 20, false);
+  TextInputEnterAction get enterAction => TextInputEnterAction.fromValue(const fb.Uint8Reader().vTableGet(_bc, _bcOffset, 22, 0));
 
   @override
   String toString() {
-    return 'TextInputState{active: ${active}, inputPanelVisible: ${inputPanelVisible}, legacy: ${legacy}, contentHint: ${contentHint}, contentPurpose: ${contentPurpose}, activationSerial: ${activationSerial}, inputMethod: ${inputMethod}, textBeforeCursor: ${textBeforeCursor}, textBeforeCursorAtStart: ${textBeforeCursorAtStart}}';
+    return 'TextInputState{active: ${active}, inputPanelVisible: ${inputPanelVisible}, legacy: ${legacy}, contentHint: ${contentHint}, contentPurpose: ${contentPurpose}, activationSerial: ${activationSerial}, inputMethod: ${inputMethod}, textBeforeCursor: ${textBeforeCursor}, textBeforeCursorAtStart: ${textBeforeCursorAtStart}, enterAction: ${enterAction}}';
   }
 }
 
@@ -4615,7 +4684,7 @@ class TextInputStateBuilder {
   final fb.Builder fbBuilder;
 
   void begin() {
-    fbBuilder.startTable(9);
+    fbBuilder.startTable(10);
   }
 
   int addActive(bool? active) {
@@ -4654,6 +4723,10 @@ class TextInputStateBuilder {
     fbBuilder.addBool(8, textBeforeCursorAtStart);
     return fbBuilder.offset;
   }
+  int addEnterAction(TextInputEnterAction? enterAction) {
+    fbBuilder.addUint8(9, enterAction?.value);
+    return fbBuilder.offset;
+  }
 
   int finish() {
     return fbBuilder.endTable();
@@ -4670,6 +4743,7 @@ class TextInputStateObjectBuilder extends fb.ObjectBuilder {
   final bool? _inputMethod;
   final String? _textBeforeCursor;
   final bool? _textBeforeCursorAtStart;
+  final TextInputEnterAction? _enterAction;
 
   TextInputStateObjectBuilder({
     bool? active,
@@ -4681,6 +4755,7 @@ class TextInputStateObjectBuilder extends fb.ObjectBuilder {
     bool? inputMethod,
     String? textBeforeCursor,
     bool? textBeforeCursorAtStart,
+    TextInputEnterAction? enterAction,
   })
       : _active = active,
         _inputPanelVisible = inputPanelVisible,
@@ -4690,14 +4765,15 @@ class TextInputStateObjectBuilder extends fb.ObjectBuilder {
         _activationSerial = activationSerial,
         _inputMethod = inputMethod,
         _textBeforeCursor = textBeforeCursor,
-        _textBeforeCursorAtStart = textBeforeCursorAtStart;
+        _textBeforeCursorAtStart = textBeforeCursorAtStart,
+        _enterAction = enterAction;
 
   /// Finish building, and store into the [fbBuilder].
   @override
   int finish(fb.Builder fbBuilder) {
     final int? textBeforeCursorOffset = _textBeforeCursor == null ? null
         : fbBuilder.writeString(_textBeforeCursor!);
-    fbBuilder.startTable(9);
+    fbBuilder.startTable(10);
     fbBuilder.addBool(0, _active);
     fbBuilder.addBool(1, _inputPanelVisible);
     fbBuilder.addBool(2, _legacy);
@@ -4707,6 +4783,7 @@ class TextInputStateObjectBuilder extends fb.ObjectBuilder {
     fbBuilder.addBool(6, _inputMethod);
     fbBuilder.addOffset(7, textBeforeCursorOffset);
     fbBuilder.addBool(8, _textBeforeCursorAtStart);
+    fbBuilder.addUint8(9, _enterAction?.value);
     return fbBuilder.endTable();
   }
 

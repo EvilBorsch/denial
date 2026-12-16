@@ -2019,7 +2019,9 @@ impl WaylandFrontend {
                 content_kind: client_surface_content_kind(protocol_facts.override_redirect),
                 opacity_class,
                 pet: None,
-                keyboard_inset: self.keyboard_inset_surface(&surface),
+                ambient: None,
+                keyboard_inset: self.keyboard_inset_surface(&surface)
+                    || self.resizes_above_keyboard(&surface),
                 client_title_bar: presentation.client_title_bar,
                 wants_attention: self.wants_attention(window),
                 layout_screen: window_screen.map_or(0, |screen| screen.index),
@@ -2146,6 +2148,7 @@ impl WaylandFrontend {
                 content_kind: WindowContentKind::LocalFlutter,
                 opacity_class: WindowOpacityClass::FullyOpaque,
                 pet: None,
+                ambient: None,
                 keyboard_inset: false,
                 client_title_bar: false,
                 wants_attention: false,
@@ -2182,6 +2185,12 @@ impl WaylandFrontend {
                 let Some(stable_id) = self.surface_id(surface) else {
                     continue;
                 };
+                // An always-on picture shows only on the always-on display,
+                // and only the newest one.
+                let ambient = self.ambient_presentation(surface);
+                if ambient.is_none() && WaylandFrontend::is_ambient(surface) {
+                    continue;
+                }
                 let (mut title, mut app_id, mut layers) = windows
                     .get_mut(window_count)
                     .map(|previous| {
@@ -2337,6 +2346,7 @@ impl WaylandFrontend {
                     content_kind: layer_shell_content_kind(layer.layer()),
                     opacity_class: WindowOpacityClass::ContentTranslucent,
                     pet,
+                    ambient,
                     keyboard_inset: false,
                     client_title_bar: false,
                     wants_attention: false,
@@ -2502,6 +2512,7 @@ impl WaylandFrontend {
                     content_kind: WindowContentKind::PopupSurface,
                     opacity_class: WindowOpacityClass::ContentTranslucent,
                     pet: None,
+                    ambient: None,
                     keyboard_inset: false,
                     client_title_bar: false,
                     wants_attention: false,

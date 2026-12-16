@@ -1407,6 +1407,18 @@ class AppLocalizationsRu extends AppLocalizations {
   String get quickSettingsKeyboard => 'Клавиатура';
 
   @override
+  String get quickSettingsMoreSettings => 'Другие настройки';
+
+  @override
+  String get quickSettingsSavedDevices => 'Сохранённые устройства Bluetooth';
+
+  @override
+  String get quickSettingsNearbyDevices => 'Устройства поблизости';
+
+  @override
+  String get quickSettingsSavedNetworks => 'Сохранённые сети';
+
+  @override
   String get quickSettingsNormal => 'Обычный';
 
   @override
@@ -5202,6 +5214,9 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get inputDeckRightClick => 'Правая кнопка';
+
+  @override
+  String get lockPinAfterRestart => 'После перезапуска нужен PIN';
 
   @override
   String get lockEnterPin => 'Введите PIN-код';

@@ -214,43 +214,46 @@ class _LockAuthenticationPanel extends StatelessWidget {
                                 horizontal: 14,
                                 vertical: 4,
                               ),
-                              child: EditableText(
-                                controller: controller,
+                              child: KeyboardOnTap(
                                 focusNode: focusNode,
-                                style: context.shellTheme.text.base.copyWith(
-                                  fontSize: 16,
-                                  letterSpacing: pin
-                                      ? 6
-                                      : prompt.obscure
-                                      ? 2.5
-                                      : 0,
-                                ),
-                                cursorColor: accent.primary,
-                                backgroundCursorColor:
-                                    context.shellColors.textTertiary,
-                                selectionColor: accent.selection,
-                                obscureText: prompt.obscure,
-                                obscuringCharacter: '•',
-                                autocorrect: false,
-                                enableSuggestions: false,
-                                enableInteractiveSelection: false,
-                                keyboardType: pin
-                                    ? TextInputType.number
-                                    : TextInputType.visiblePassword,
-                                textInputAction: TextInputAction.done,
-                                inputFormatters: _responseFormatters(
-                                  pin: pin,
-                                  pinLength: state.pinLength,
-                                ),
-                                // The last PIN digit submits, as on mobile.
-                                onChanged: pin
-                                    ? (text) {
-                                        if (text.length == state.pinLength) {
-                                          onSubmit();
+                                child: EditableText(
+                                  controller: controller,
+                                  focusNode: focusNode,
+                                  style: context.shellTheme.text.base.copyWith(
+                                    fontSize: 16,
+                                    letterSpacing: pin
+                                        ? 6
+                                        : prompt.obscure
+                                        ? 2.5
+                                        : 0,
+                                  ),
+                                  cursorColor: accent.primary,
+                                  backgroundCursorColor:
+                                      context.shellColors.textTertiary,
+                                  selectionColor: accent.selection,
+                                  obscureText: prompt.obscure,
+                                  obscuringCharacter: '•',
+                                  autocorrect: false,
+                                  enableSuggestions: false,
+                                  enableInteractiveSelection: false,
+                                  keyboardType: pin
+                                      ? TextInputType.number
+                                      : TextInputType.visiblePassword,
+                                  textInputAction: TextInputAction.done,
+                                  inputFormatters: _responseFormatters(
+                                    pin: pin,
+                                    pinLength: state.pinLength,
+                                  ),
+                                  // The last PIN digit submits, as on mobile.
+                                  onChanged: pin
+                                      ? (text) {
+                                          if (text.length == state.pinLength) {
+                                            onSubmit();
+                                          }
                                         }
-                                      }
-                                    : null,
-                                onSubmitted: (_) => onSubmit(),
+                                      : null,
+                                  onSubmitted: (_) => onSubmit(),
+                                ),
                               ),
                             ),
                           ),

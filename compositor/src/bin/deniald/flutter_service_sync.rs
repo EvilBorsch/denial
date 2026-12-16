@@ -114,6 +114,7 @@ pub(super) fn synchronize_system_control_events(
     let Some(controls) = events.system_controls.as_ref() else {
         runtime.drain_audio_requests().for_each(drop);
         runtime.drain_brightness_requests().for_each(drop);
+        runtime.drain_flashlight_requests().for_each(drop);
         while let Some(request) = events.control.system.pop_front() {
             let (_, reply) = request.into_parts();
             let _ = reply.send(Err(OutputControlFailure::new(
@@ -136,6 +137,11 @@ pub(super) fn synchronize_system_control_events(
                 controls.handle_brightness_request(request);
             }
         }
+        for request in runtime.drain_flashlight_requests() {
+            if matches!(request, system_controls::FlashlightRequest::Read) {
+                controls.handle_flashlight_request(request);
+            }
+        }
         while let Some(request) = events.control.system.pop_front() {
             let (_, reply) = request.into_parts();
             let _ = reply.send(Err(OutputControlFailure::new(
@@ -149,6 +155,9 @@ pub(super) fn synchronize_system_control_events(
         }
         for request in runtime.drain_brightness_requests() {
             controls.handle_brightness_request(request);
+        }
+        for request in runtime.drain_flashlight_requests() {
+            controls.handle_flashlight_request(request);
         }
         while let Some(request) = events.control.system.pop_front() {
             let (command, reply) = request.into_parts();
@@ -181,6 +190,16 @@ pub(super) fn synchronize_system_control_events(
                         system_controls::BrightnessRequest::Set { .. } => None,
                     };
                     (controls.handle_brightness_request(request), wait)
+                }
+                SystemControlCommand::Flashlight(request) => {
+                    let wait = match &request {
+                        system_controls::FlashlightRequest::Read => {
+                            Some(SystemControlWaitKind::Flashlight)
+                        }
+                        system_controls::FlashlightRequest::Set { .. }
+                        | system_controls::FlashlightRequest::Toggle => None,
+                    };
+                    (controls.handle_flashlight_request(request), wait)
                 }
             };
             if !accepted {
@@ -296,6 +315,18 @@ fn resolve_system_control_waits(
             SystemControlWaitKind::Brightness(*monitor_id),
             json!({
                 "monitor_id": monitor_id,
+                "level": level.clamp(0.0, 1.0),
+            }),
+        ),
+        system_controls::SystemControlEvent::FlashlightState {
+            available,
+            on,
+            level,
+        } => (
+            SystemControlWaitKind::Flashlight,
+            json!({
+                "available": available,
+                "on": on,
                 "level": level.clamp(0.0, 1.0),
             }),
         ),

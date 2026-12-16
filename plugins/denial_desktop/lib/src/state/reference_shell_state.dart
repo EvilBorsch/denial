@@ -29,7 +29,7 @@ enum GestureDragPhase {
 
 /// The target of the mobile system Back action. See
 /// [ReferenceShellState.backTarget].
-enum MobileBackTarget { none, keyboard, shade, overview, app }
+enum MobileBackTarget { none, keyboard, systemOverlay, shade, overview, app }
 
 /// Reference UI state over the shared SDK snapshot. Gesture updates reuse its
 /// native indexes; presentation focus may differ while home or recents is shown.
@@ -47,6 +47,7 @@ class ReferenceShellState {
     required this.edgePanelDragActive,
     required this.edgePanelScrollActive,
     required this.oskShortcuts,
+    required this.gesturePillsRevealed,
     required this.lockLayerVisible,
     required this.foregroundObjectId,
     required this.launchingObjectId,
@@ -71,6 +72,7 @@ class ReferenceShellState {
       edgePanelDragActive: false,
       edgePanelScrollActive: false,
       oskShortcuts: false,
+      gesturePillsRevealed: false,
       lockLayerVisible: platform.locked,
       foregroundObjectId: platform.foregroundObjectId,
       launchingObjectId: null,
@@ -151,6 +153,10 @@ class ReferenceShellState {
   /// A portrait keyboard shows its shortcut keys in a row above the others;
   /// a landscape one always has them at its sides.
   final bool oskShortcuts;
+
+  /// A swipe from the bottom edge brought the gesture pills back over a
+  /// full-screen app, for a while: see [gesturePillsTucked].
+  final bool gesturePillsRevealed;
   final bool lockLayerVisible;
   final int? foregroundObjectId;
   final int? launchingObjectId;
@@ -184,6 +190,7 @@ class ReferenceShellState {
     bool? edgePanelDragActive,
     bool? edgePanelScrollActive,
     bool? oskShortcuts,
+    bool? gesturePillsRevealed,
     bool? lockLayerVisible,
     int? foregroundObjectId,
     bool clearForegroundObjectId = false,
@@ -224,6 +231,7 @@ class ReferenceShellState {
       edgePanelScrollActive:
           edgePanelScrollActive ?? this.edgePanelScrollActive,
       oskShortcuts: oskShortcuts ?? this.oskShortcuts,
+      gesturePillsRevealed: gesturePillsRevealed ?? this.gesturePillsRevealed,
       lockLayerVisible: lockLayerVisible ?? this.lockLayerVisible,
       foregroundObjectId: nextForegroundObjectId,
       launchingObjectId: clearLaunchingObjectId
@@ -282,7 +290,8 @@ class ReferenceShellState {
   }
 
   /// The foreground app lays itself out around the on-screen keyboard
-  /// (denial-insets-v1 keyboard inset), so the shell does not lift it.
+  /// (denial-insets-v1 keyboard inset), or deniald resizes it above the
+  /// keyboard (`osk.resizeApps`), so the shell does not lift it.
   bool get primaryWindowHandlesKeyboard =>
       primaryWindow?.keyboardInset ?? false;
 
@@ -298,14 +307,26 @@ class ReferenceShellState {
   /// and its strip only pulls the shade down from the top edge.
   bool get statusBarHidden => inputWindow?.fullscreen ?? false;
 
+  /// Over a full-screen app the gesture pills step aside with the status
+  /// bar, as Android's immersive mode: touches at the bottom go to the app,
+  /// a tap included, and a swipe up from the edge only brings the pills back
+  /// ([gesturePillsRevealed]). A swipe on them then acts. With the keyboard
+  /// open they stay.
+  bool get gesturePillsTucked =>
+      statusBarHidden && !gesturePillsRevealed && !edgePanelEngaged;
+
   /// What the system Back action acts on, in Android's order: the keyboard
-  /// first, then the shade, then recents, then the foreground app.
+  /// first, then Denial's own dialog, then the shade, then recents, then the
+  /// foreground app.
   MobileBackTarget get backTarget {
     if (locked || lockLayerVisible || launchTransitionActive) {
       return MobileBackTarget.none;
     }
     if (edgePanelVisible) {
       return MobileBackTarget.keyboard;
+    }
+    if (systemOverlay != null) {
+      return MobileBackTarget.systemOverlay;
     }
     if (quickSettingsEngaged) {
       return MobileBackTarget.shade;
@@ -385,8 +406,7 @@ class ReferenceShellState {
     if (lockLayerVisible ||
         launchTransitionActive ||
         overviewVisible ||
-        quickSettingsEngaged ||
-        edgePanelEngaged) {
+        quickSettingsEngaged) {
       return false;
     }
     return deckApps.length > (foregroundWindow == null ? 0 : 1);

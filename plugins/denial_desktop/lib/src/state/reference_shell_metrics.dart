@@ -7,6 +7,11 @@ class ReferenceShellMetrics {
 
   static const double gestureHitWidth = 200.0;
   static const double gestureHitHeight = 60.0;
+
+  /// Hit height of the home pill while the software keyboard is open, stopping
+  /// at the bottom edge of the bottom row of keys so touches on the space bar
+  /// reach the keyboard.
+  static const double gestureKeyboardHitHeight = 30.0;
   static const double gestureBottomInset = -8.0;
 
   /// Upward drag over which the home pill rises to its full lift.
@@ -61,6 +66,13 @@ class ReferenceShellMetrics {
     return Rect.fromLTWH(left, top, width, gestureHitHeight);
   }
 
+  static Rect gestureKeyboardRect(Size viewSize) {
+    final width = gestureHitWidth.clamp(0.0, viewSize.width);
+    final left = (viewSize.width - width) / 2.0;
+    final top = viewSize.height - gestureKeyboardHitHeight - gestureBottomInset;
+    return Rect.fromLTWH(left, top, width, gestureKeyboardHitHeight);
+  }
+
   /// Where the keyboard's swipe starts: along the right of the bottom edge,
   /// never over the home swipe's area. On a narrow view (a phone at a large
   /// scale) the two would overlap, and a swipe meant for the app switcher
@@ -74,6 +86,21 @@ class ReferenceShellMetrics {
       top,
       viewSize.width,
       top + edgePanelGestureHeight,
+    );
+  }
+
+  /// Where a swipe up brings back the gesture pills that stepped aside for a
+  /// full-screen app: the pills' line along the bottom edge, from the home
+  /// pill's area to the right edge, as thin as the keyboard's swipe area so
+  /// the app keeps more of its bottom.
+  static Rect tuckedPillsRect(Size viewSize) {
+    final home = gestureRect(viewSize);
+    final keyboard = edgePanelGestureRect(viewSize);
+    return Rect.fromLTRB(
+      home.left,
+      keyboard.top,
+      math.max(home.right, keyboard.right),
+      keyboard.bottom,
     );
   }
 

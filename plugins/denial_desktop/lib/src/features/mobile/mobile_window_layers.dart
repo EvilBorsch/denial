@@ -66,6 +66,9 @@ class MobilePrimaryWindowLayer extends ConsumerWidget {
     );
     final deck = ref.read(referenceShellProvider.notifier).deck;
     final topInset = ref.watch(mobilePresentationTopInsetProvider);
+    final resizeApps = ref.watch(
+      shellSettingsProvider.select((settings) => settings.osk.resizeApps),
+    );
     // The shade's frosted glass hides the app completely once established.
     // Leaving the app in the scene would composite it, and everything above
     // it, for every frame the shade moves or the app draws behind it.
@@ -99,6 +102,7 @@ class MobilePrimaryWindowLayer extends ConsumerWidget {
                     currentWindow: window,
                     behind: visual.behind,
                     opacity: hidden ? 0.0 : 1.0,
+                    resizeApps: resizeApps,
                   ),
           ),
         );
