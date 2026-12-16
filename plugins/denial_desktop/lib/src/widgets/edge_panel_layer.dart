@@ -5,18 +5,15 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:denial_flutter_sdk/platform.dart';
-import 'package:denial_flutter_sdk/models.dart'
-    show DenialKeyboardConfiguration;
-import 'package:denial_flutter_sdk/settings.dart';
-import 'package:denial_flutter_sdk/system_services.dart';
+import 'package:denial_flutter_sdk/settings.dart' show shellSettingsProvider;
 import 'package:denial_flutter_sdk/state.dart';
+import 'package:denial_flutter_sdk/system_services.dart';
 import 'package:denial_flutter_sdk/motion.dart';
 import 'package:denial_flutter_sdk/shell_theme.dart';
 
+import 'gesture_pill_tuck.dart';
 import 'liquid_pill.dart';
-import 'osk/osk_layouts.dart';
-import 'osk/shell_osk_panel.dart';
+import 'osk/shell_osk_host.dart';
 import '../state/input_deck.dart';
 
 import 'package:denial_flutter_sdk/rendering.dart';
@@ -483,20 +480,41 @@ class _EdgePanelLayerState extends ConsumerState<EdgePanelLayer>
   }
 }
 
-class _EdgePanelGestureTarget extends ConsumerWidget {
+class _EdgePanelGestureTarget extends ConsumerStatefulWidget {
   const _EdgePanelGestureTarget({required this.pill});
 
   /// A pill like the home pill, on the same line, marks where the swipe
   /// starts: between the home pill's area and the right edge.
   final bool pill;
 
+  @override
+  ConsumerState<_EdgePanelGestureTarget> createState() =>
+      _EdgePanelGestureTargetState();
+}
+
+class _EdgePanelGestureTargetState
+    extends ConsumerState<_EdgePanelGestureTarget> {
   static const double _pillWidth = 48;
 
+  /// The swipe started while the pills were tucked away for a full-screen
+  /// app: it only brings them back.
+  bool _revealing = false;
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final (edgePanelVisible, locked) = ref.watch(
+  Widget build(BuildContext context) {
+    final pill = widget.pill;
+    final (edgePanelVisible, locked, tucked) = ref.watch(
       referenceShellProvider.select(
-        (state) => (state.edgePanelVisible, state.lockLayerVisible),
+        (state) => (
+          state.edgePanelVisible,
+          state.lockLayerVisible,
+          state.gesturePillsTucked,
+        ),
+      ),
+    );
+    final pillHidden = ref.watch(
+      shellSettingsProvider.select(
+        (settings) => settings.appearance.hideGesturePills,
       ),
     );
     final controller = ref.read(referenceShellProvider.notifier);
@@ -510,39 +528,67 @@ class _EdgePanelGestureTarget extends ConsumerWidget {
       child: TextFieldTapRegion(
         child: IgnorePointer(
           ignoring: edgePanelVisible,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onVerticalDragStart: (_) => controller.startEdgePanelDrag(),
-            onVerticalDragUpdate: (details) {
-              controller.updateEdgePanelDrag(Offset(0.0, details.delta.dy));
-            },
-            onVerticalDragEnd: (details) {
-              controller.endEdgePanelDrag(details.primaryVelocity ?? 0.0);
-            },
-            onVerticalDragCancel: () => controller.endEdgePanelDrag(0.0),
-            child: !pill || edgePanelVisible || locked
-                ? const SizedBox.expand()
-                : Stack(
-                    children: [
-                      Positioned(
-                        left: target.width / 2 - _pillWidth / 2,
-                        bottom:
-                            ReferenceShellMetrics.gesturePillCentre -
-                            ReferenceShellMetrics.gestureBottomInset -
-                            PillLiquid.restThickness / 2,
-                        width: _pillWidth,
-                        height: PillLiquid.restThickness,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: context.shellColors.gesturePill,
-                            borderRadius: BorderRadius.circular(
+          child: Listener(
+            onPointerDown: (_) => controller.holdGesturePills(true),
+            onPointerUp: (_) => controller.holdGesturePills(false),
+            onPointerCancel: (_) => controller.holdGesturePills(false),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onVerticalDragStart: (_) {
+                _revealing = ref
+                    .read(referenceShellProvider)
+                    .gesturePillsTucked;
+                if (_revealing) {
+                  controller.revealGesturePills();
+                  return;
+                }
+                controller.startEdgePanelDrag();
+              },
+              onVerticalDragUpdate: (details) {
+                if (_revealing) return;
+                controller.updateEdgePanelDrag(Offset(0.0, details.delta.dy));
+              },
+              onVerticalDragEnd: (details) {
+                if (_revealing) {
+                  _revealing = false;
+                  return;
+                }
+                controller.endEdgePanelDrag(details.primaryVelocity ?? 0.0);
+              },
+              onVerticalDragCancel: () {
+                if (_revealing) {
+                  _revealing = false;
+                  return;
+                }
+                controller.endEdgePanelDrag(0.0);
+              },
+              child: !pill || pillHidden || edgePanelVisible || locked
+                  ? const SizedBox.expand()
+                  : Stack(
+                      children: [
+                        Positioned(
+                          left: target.width / 2 - _pillWidth / 2,
+                          bottom:
+                              ReferenceShellMetrics.gesturePillCentre -
+                              ReferenceShellMetrics.gestureBottomInset -
                               PillLiquid.restThickness / 2,
+                          width: _pillWidth,
+                          height: PillLiquid.restThickness,
+                          child: GesturePillTuck(
+                            tucked: tucked,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: context.shellColors.gesturePill,
+                                borderRadius: BorderRadius.circular(
+                                  PillLiquid.restThickness / 2,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
+            ),
           ),
         ),
       ),
@@ -755,6 +801,11 @@ class _EdgePanelHandle extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.read(referenceShellProvider.notifier);
+    final pillHidden = ref.watch(
+      shellSettingsProvider.select(
+        (settings) => settings.appearance.hideGesturePills,
+      ),
+    );
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onVerticalDragStart: (_) => controller.startEdgePanelDrag(),
@@ -768,14 +819,20 @@ class _EdgePanelHandle extends ConsumerWidget {
       child: SizedBox(
         height: ReferenceShellMetrics.oskHandleHeight,
         child: Center(
-          child: Container(
-            width: _pillWidth,
-            height: PillLiquid.restThickness,
-            decoration: BoxDecoration(
-              color: context.shellColors.gesturePill.withValues(alpha: 0.6),
-              borderRadius: BorderRadius.circular(PillLiquid.restThickness / 2),
-            ),
-          ),
+          child: pillHidden
+              ? null
+              : Container(
+                  width: _pillWidth,
+                  height: PillLiquid.restThickness,
+                  decoration: BoxDecoration(
+                    color: context.shellColors.gesturePill.withValues(
+                      alpha: 0.6,
+                    ),
+                    borderRadius: BorderRadius.circular(
+                      PillLiquid.restThickness / 2,
+                    ),
+                  ),
+                ),
         ),
       ),
     );
@@ -787,25 +844,10 @@ class _EdgePanelContent extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final bridge = ref.read(denialBridgeProvider);
-    final haptics = ref.read(hapticsServiceProvider);
-    final (vibrate, osk) = ref.watch(
-      shellSettingsProvider.select(
-        (settings) => (settings.sound.keyboardVibration, settings.osk),
-      ),
-    );
     final shortcuts = ref.watch(
       referenceShellProvider.select((state) => state.oskShortcuts),
     );
     final controller = ref.read(referenceShellProvider.notifier);
-    final keyboard =
-        ref.watch(
-          keyboardConfigurationProvider.select((state) => state.configuration),
-        ) ??
-        const DenialKeyboardConfiguration.defaults();
-    final layout = keyboard.active;
-    final switchesLayouts = keyboard.layouts.length > 1;
-    final settingsController = ref.read(shellSettingsProvider.notifier);
     final theme = ShellTheme.of(context);
     // The keys sit beside the clipped glass, not in it: key popups rise
     // above the panel's top edge.
@@ -837,20 +879,7 @@ class _EdgePanelContent extends ConsumerWidget {
               const _EdgePanelHandle(),
               Expanded(
                 child: RepaintBoundary(
-                  child: ShellOskPanel(
-                    layout: oskLetterLayout(layout.layout, layout.variant),
-                    layoutName: switchesLayouts
-                        ? layout.label
-                        : osk.predictionLanguageLabel,
-                    onNextLayout: switchesLayouts
-                        ? bridge.nextKeyboardLayout
-                        : (osk.canCyclePredictionLanguage
-                              ? settingsController.cycleOskPredictionLanguage
-                              : null),
-                    onKeyDown: vibrate ? haptics.pulse : null,
-                    autocorrect: osk.autocorrect,
-                    showKeyPopup: osk.keyPopup,
-                    onKey: (intent) => _sendOskIntent(bridge, intent),
+                  child: ShellOskHost(
                     shortcuts: shortcuts,
                     onShortcutsChanged: controller.setOskShortcuts,
                     onStripDragStart: controller.startEdgePanelDrag,
@@ -858,21 +887,6 @@ class _EdgePanelContent extends ConsumerWidget {
                         controller.updateEdgePanelDrag(Offset(0.0, dy)),
                     onStripDragEnd: controller.endEdgePanelDrag,
                     onStripDragCancel: () => controller.endEdgePanelDrag(0.0),
-                    textInputStates: bridge.textInputStates,
-                    predictions: bridge.textPredictions,
-                    onPredict: (word) => bridge.requestTextPrediction(
-                      serial: word.serial,
-                      word: word.word,
-                      touchX: word.touchX,
-                      touchY: word.touchY,
-                      manualCapital: word.manualCapital,
-                    ),
-                    onSwipe: (swipe) => bridge.requestSwipePrediction(
-                      serial: swipe.serial,
-                      x: swipe.x,
-                      y: swipe.y,
-                      milliseconds: swipe.milliseconds,
-                    ),
                   ),
                 ),
               ),
@@ -881,29 +895,5 @@ class _EdgePanelContent extends ConsumerWidget {
         ),
       ],
     );
-  }
-
-  void _sendOskIntent(DenialBridge bridge, ShellOskKeyIntent intent) {
-    // Alt is held around the key; Ctrl travels with it.
-    if (intent.alt) bridge.pressKeyboardKey('Alt');
-    switch (intent.action) {
-      case ShellOskKeyAction.text:
-        bridge.sendKeyboardText(intent.text ?? '');
-      case ShellOskKeyAction.key:
-        bridge.sendKeyboardKey(intent.key ?? '', ctrl: intent.ctrl);
-      case ShellOskKeyAction.space:
-        if (intent.ctrl || intent.alt) {
-          bridge.sendKeyboardKey(intent.key ?? 'space', ctrl: intent.ctrl);
-        } else {
-          bridge.sendKeyboardText(' ');
-        }
-      case ShellOskKeyAction.backspace:
-        bridge.sendKeyboardKey(intent.key ?? 'BackSpace', ctrl: intent.ctrl);
-      case ShellOskKeyAction.enter:
-        bridge.sendKeyboardKey(intent.key ?? 'Return', ctrl: intent.ctrl);
-      case ShellOskKeyAction.replace:
-        bridge.sendKeyboardReplace(intent.replaced ?? '', intent.text ?? '');
-    }
-    if (intent.alt) bridge.releaseKeyboardKey('Alt');
   }
 }

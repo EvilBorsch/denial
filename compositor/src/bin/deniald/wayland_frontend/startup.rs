@@ -64,6 +64,7 @@ impl WaylandFrontend {
         insets::init(&display_handle);
         exact_placement::init(&display_handle);
         pet::init(&display_handle);
+        ambient::init(&display_handle);
         crate::fingerprint_presentation::init(&display_handle);
         crate::fingerprint_verify::init(&display_handle);
         crate::user_verify::init(&display_handle);
@@ -410,6 +411,7 @@ impl WaylandFrontend {
             presentation,
             frame_timeline,
             pets: Default::default(),
+            ambient: Default::default(),
             mobile_shell: denial_core::environment::var("DENIAL_SHELL_PROFILE").as_deref()
                 == Ok("mobile"),
             split_views: Default::default(),
@@ -419,6 +421,7 @@ impl WaylandFrontend {
             charge_hold_dirty: true,
             idle_inhibition_cached: false,
             session_idle_inhibited: false,
+            portal_idle_inhibit: false,
             idle_notifier,
             output_power,
             shortcuts_inhibit,
@@ -428,6 +431,7 @@ impl WaylandFrontend {
             screencopy,
             text_input,
             keyboard_insets: Default::default(),
+            system_insets: Default::default(),
             input_method,
             outputs,
             scrolling_layout_axes,

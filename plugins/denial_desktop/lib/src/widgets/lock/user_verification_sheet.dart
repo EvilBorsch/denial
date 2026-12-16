@@ -1,5 +1,20 @@
 part of 'lock_screen_layer.dart';
 
+/// Whether a client's user-verification sheet is showing over the shell.
+final userVerificationVisibleProvider =
+    NotifierProvider<UserVerificationVisible, bool>(
+      UserVerificationVisible.new,
+    );
+
+class UserVerificationVisible extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void setVisible(bool visible) {
+    if (state != visible) state = visible;
+  }
+}
+
 /// The sheet a client opens to ask for the screen lock, such as an Android
 /// app through Droidloom: the PIN keypad of the lock screen, or the account
 /// password, over everything but the keyboard.
@@ -102,6 +117,7 @@ class _UserVerificationSheetState extends ConsumerState<UserVerificationSheet>
           _filled = 0;
           _retryAt = null;
         });
+        ref.read(userVerificationVisibleProvider.notifier).setVisible(true);
         _reveal.forward();
       case DenialUserVerificationRejected(:final id, :final retry)
           when id == _request?.id && _open:
@@ -131,7 +147,7 @@ class _UserVerificationSheetState extends ConsumerState<UserVerificationSheet>
       });
     }
     if (_usePassword) {
-      ref.read(hapticsServiceProvider).pulse();
+      ref.read(hapticsServiceProvider).heavyClick();
       return;
     }
     _rejectPin(
@@ -153,7 +169,10 @@ class _UserVerificationSheetState extends ConsumerState<UserVerificationSheet>
       _busy = false;
     });
     _reveal.reverse().whenCompleteOrCancel(() {
-      if (mounted && !_open) setState(() => _request = null);
+      if (mounted && !_open) {
+        setState(() => _request = null);
+        ref.read(userVerificationVisibleProvider.notifier).setVisible(false);
+      }
     });
   }
 
@@ -175,7 +194,7 @@ class _UserVerificationSheetState extends ConsumerState<UserVerificationSheet>
         _digits.length >= request.pinLength) {
       return;
     }
-    ref.read(hapticsServiceProvider).pulse();
+    ref.read(hapticsServiceProvider).tick();
     setState(() {
       _digits.add(0x30 + digit);
       _filled = _digits.length;
@@ -189,7 +208,7 @@ class _UserVerificationSheetState extends ConsumerState<UserVerificationSheet>
 
   void _delete() {
     if (!_acceptsInput || _digits.isEmpty) return;
-    ref.read(hapticsServiceProvider).pulse();
+    ref.read(hapticsServiceProvider).tick();
     setState(() {
       _digits.last = 0;
       _digits.removeLast();
@@ -199,7 +218,7 @@ class _UserVerificationSheetState extends ConsumerState<UserVerificationSheet>
 
   void _clear() {
     if (!_acceptsInput || _digits.isEmpty) return;
-    ref.read(hapticsServiceProvider).pulse();
+    ref.read(hapticsServiceProvider).tick();
     setState(() {
       _scrub();
       _filled = 0;
@@ -509,7 +528,10 @@ class _UserVerificationPasswordPanel extends StatelessWidget {
     final l10n = context.l10n;
     final accent = ShellTheme.of(context).accentPalette;
     return Positioned.fill(
-      child: MobileKeyboardViewport(
+      // The card sits at the bottom, where the keyboard slides in: it rides
+      // above the keys while they are up.
+      child: KeyboardRide(
+        clearance: math.max(MediaQuery.paddingOf(context).bottom, 22),
         child: SafeArea(
           minimum: const EdgeInsets.fromLTRB(18, 12, 18, 22),
           child: Align(
@@ -598,34 +620,39 @@ class _UserVerificationPasswordPanel extends StatelessWidget {
                                   child: Row(
                                     children: [
                                       Expanded(
-                                        child: EditableText(
-                                          controller: controller,
+                                        child: KeyboardOnTap(
                                           focusNode: focusNode,
-                                          autofocus: true,
-                                          readOnly: !enabled,
-                                          style: context.shellTheme.text.base
-                                              .copyWith(
-                                                fontSize: 17,
-                                                letterSpacing: 2.2,
+                                          child: EditableText(
+                                            controller: controller,
+                                            focusNode: focusNode,
+                                            autofocus: true,
+                                            readOnly: !enabled,
+                                            style: context.shellTheme.text.base
+                                                .copyWith(
+                                                  fontSize: 17,
+                                                  letterSpacing: 2.2,
+                                                ),
+                                            cursorColor: accent.primary,
+                                            backgroundCursorColor: context
+                                                .shellColors
+                                                .textTertiary,
+                                            selectionColor: accent.selection,
+                                            obscureText: true,
+                                            obscuringCharacter: '•',
+                                            autocorrect: false,
+                                            enableSuggestions: false,
+                                            enableInteractiveSelection: false,
+                                            keyboardType:
+                                                TextInputType.visiblePassword,
+                                            textInputAction:
+                                                TextInputAction.done,
+                                            inputFormatters: [
+                                              LengthLimitingTextInputFormatter(
+                                                1024,
                                               ),
-                                          cursorColor: accent.primary,
-                                          backgroundCursorColor:
-                                              context.shellColors.textTertiary,
-                                          selectionColor: accent.selection,
-                                          obscureText: true,
-                                          obscuringCharacter: '•',
-                                          autocorrect: false,
-                                          enableSuggestions: false,
-                                          enableInteractiveSelection: false,
-                                          keyboardType:
-                                              TextInputType.visiblePassword,
-                                          textInputAction: TextInputAction.done,
-                                          inputFormatters: [
-                                            LengthLimitingTextInputFormatter(
-                                              1024,
-                                            ),
-                                          ],
-                                          onSubmitted: (_) => onSubmit(),
+                                            ],
+                                            onSubmitted: (_) => onSubmit(),
+                                          ),
                                         ),
                                       ),
                                       const SizedBox(width: 8),

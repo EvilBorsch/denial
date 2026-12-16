@@ -9,6 +9,9 @@
 //! hands one end to the main loop, which serves EIS on it, and returns the
 //! other to the portal, which passes it to the app. The portal ends each
 //! connection with its session; when the portal goes, every one ends.
+//!
+//! The portal also serves the inhibitor interfaces apps call to keep the
+//! screen on, and sends what they ask for together; it ends with the portal.
 
 use std::error::Error;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
@@ -104,6 +107,18 @@ pub(super) enum EisCommand {
     CloseAll,
 }
 
+/// What the portal asks of the main loop.
+pub(super) enum PortalCommand {
+    Eis(EisCommand),
+    /// What every app holding an inhibitor asks for together,
+    /// `INHIBIT_*` bits; zero once none is left or the portal went.
+    Inhibit {
+        inhibits: u32,
+    },
+    /// An app said the user is active.
+    UserActivity,
+}
+
 pub(super) struct PortalIpcServer {
     socket_path: PathBuf,
     socket_device: u64,
@@ -115,7 +130,7 @@ pub(super) struct PortalIpcServer {
 impl PortalIpcServer {
     pub(super) fn start(
         initial: DesktopThemeSnapshot,
-        eis: Sender<EisCommand>,
+        eis: Sender<PortalCommand>,
     ) -> Result<Self, Box<dyn Error>> {
         let socket_path = default_socket_path()?;
         let accent_state_path = default_accent_state_path();
@@ -134,7 +149,7 @@ impl PortalIpcServer {
         socket_path: PathBuf,
         initial: DesktopThemeSnapshot,
         accent_state_path: Option<PathBuf>,
-        eis: Sender<EisCommand>,
+        eis: Sender<PortalCommand>,
     ) -> Result<Self, Box<dyn Error>> {
         prepare_socket_path(&socket_path)?;
         let listener = bind_seqpacket_listener(&socket_path)?;
@@ -203,7 +218,7 @@ fn serve(
     listener: OwnedFd,
     state: Arc<PublisherState>,
     accent_state_path: Option<PathBuf>,
-    eis: Sender<EisCommand>,
+    eis: Sender<PortalCommand>,
 ) {
     let mut client: Option<Client> = None;
     // Generation zero is the persisted baseline established at startup. Do
@@ -309,7 +324,13 @@ fn serve(
                     }
                 }
                 Ok(ClientMessage::CloseEis { request }) if active.ready => {
-                    let _ = eis.send(EisCommand::Close { request });
+                    let _ = eis.send(PortalCommand::Eis(EisCommand::Close { request }));
+                }
+                Ok(ClientMessage::Inhibit { inhibits }) if active.ready => {
+                    let _ = eis.send(PortalCommand::Inhibit { inhibits });
+                }
+                Ok(ClientMessage::UserActivity) if active.ready => {
+                    let _ = eis.send(PortalCommand::UserActivity);
                 }
                 Ok(_) => client = None,
                 Err(error) => {
@@ -370,8 +391,9 @@ struct Client {
     fd: OwnedFd,
     ready: bool,
     pending: bool,
-    /// Set once the peer said hello: its EIS connections end with it.
-    eis: Option<Sender<EisCommand>>,
+    /// Set once the peer said hello: its EIS connections and inhibitors end
+    /// with it.
+    eis: Option<Sender<PortalCommand>>,
 }
 
 impl Client {
@@ -388,7 +410,8 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         if let Some(eis) = self.eis.take() {
-            let _ = eis.send(EisCommand::CloseAll);
+            let _ = eis.send(PortalCommand::Eis(EisCommand::CloseAll));
+            let _ = eis.send(PortalCommand::Inhibit { inhibits: 0 });
         }
     }
 }
@@ -421,13 +444,13 @@ fn receive_client_message(fd: RawFd) -> io::Result<ClientMessage> {
 /// Answer an EIS request: a new socket pair, deniald's end to the main loop,
 /// the app's end to the portal. A refusal, when the pair or the main loop
 /// fails, still answers so the portal does not wait.
-fn grant_eis(fd: RawFd, eis: &Sender<EisCommand>, request: u32, devices: u32) -> io::Result<()> {
+fn grant_eis(fd: RawFd, eis: &Sender<PortalCommand>, request: u32, devices: u32) -> io::Result<()> {
     let client_end = match socket_pair() {
-        Ok((ours, theirs)) => match eis.send(EisCommand::Open {
+        Ok((ours, theirs)) => match eis.send(PortalCommand::Eis(EisCommand::Open {
             request,
             socket: ours,
             devices,
-        }) {
+        })) {
             Ok(()) => Some(theirs),
             Err(_) => {
                 warn!("the main loop no longer takes EIS connections");
@@ -837,7 +860,7 @@ fn prepare_socket_path(path: &Path) -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
     use denial_core::portal_protocol::{
-        DesktopColorSchemePreference, EIS_DEVICE_KEYBOARD, decode_server_message,
+        DesktopColorSchemePreference, EIS_DEVICE_KEYBOARD, INHIBIT_IDLE, decode_server_message,
         encode_client_message,
     };
     use smithay::reexports::calloop::EventLoop;
@@ -904,7 +927,7 @@ mod tests {
         (decoded, descriptor)
     }
 
-    fn commands(event_loop: &mut EventLoop<'_, Vec<EisCommand>>) -> Vec<EisCommand> {
+    fn commands(event_loop: &mut EventLoop<'_, Vec<PortalCommand>>) -> Vec<PortalCommand> {
         let mut received = Vec::new();
         event_loop
             .dispatch(Some(Duration::from_secs(2)), &mut received)
@@ -919,7 +942,7 @@ mod tests {
         fs::create_dir_all(&directory).expect("test directory");
         let path = directory.join(PORTAL_SOCKET_FILE);
         let (sender, source) = channel();
-        let mut event_loop = EventLoop::<Vec<EisCommand>>::try_new().expect("event loop");
+        let mut event_loop = EventLoop::<Vec<PortalCommand>>::try_new().expect("event loop");
         event_loop
             .handle()
             .insert_source(source, |event, _, received| {
@@ -958,11 +981,11 @@ mod tests {
             }
         );
         let mut app_end = std::os::unix::net::UnixStream::from(app_end.expect("app end"));
-        let Some(EisCommand::Open {
+        let Some(PortalCommand::Eis(EisCommand::Open {
             request: 9,
             socket,
             devices: EIS_DEVICE_KEYBOARD,
-        }) = commands(&mut event_loop).pop()
+        })) = commands(&mut event_loop).pop()
         else {
             panic!("the main loop got no connection");
         };
@@ -975,12 +998,32 @@ mod tests {
         send(&portal, ClientMessage::CloseEis { request: 9 });
         assert!(matches!(
             commands(&mut event_loop).as_slice(),
-            [EisCommand::Close { request: 9 }]
+            [PortalCommand::Eis(EisCommand::Close { request: 9 })]
+        ));
+        send(
+            &portal,
+            ClientMessage::Inhibit {
+                inhibits: INHIBIT_IDLE,
+            },
+        );
+        assert!(matches!(
+            commands(&mut event_loop).as_slice(),
+            [PortalCommand::Inhibit {
+                inhibits: INHIBIT_IDLE
+            }]
+        ));
+        send(&portal, ClientMessage::UserActivity);
+        assert!(matches!(
+            commands(&mut event_loop).as_slice(),
+            [PortalCommand::UserActivity]
         ));
         drop(portal);
         assert!(matches!(
             commands(&mut event_loop).as_slice(),
-            [EisCommand::CloseAll]
+            [
+                PortalCommand::Eis(EisCommand::CloseAll),
+                PortalCommand::Inhibit { inhibits: 0 }
+            ]
         ));
         drop(server);
         let _ = fs::remove_dir_all(&directory);

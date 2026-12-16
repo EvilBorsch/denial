@@ -35,6 +35,7 @@ class ReferenceInputLayoutCoordinator {
     double edgePanelViewportScroll = 0.0,
     double topInset = 0.0,
     bool appsMoving = false,
+    bool resizeApps = false,
     DenialWindow? overLockWindow,
     Offset sceneOrigin = Offset.zero,
     PhoneDeskInputComposer? composer,
@@ -73,6 +74,7 @@ class ReferenceInputLayoutCoordinator {
         windows: _inputRegionsForWindow(
           window: overLockWindow,
           viewSize: viewSize,
+          fitWidth: resizeApps && overLockWindow.keyboardInset,
           contentOffset: 0.0,
           inputBottom: viewSize.height,
           topInset: 0.0,
@@ -162,14 +164,19 @@ class ReferenceInputLayoutCoordinator {
     final scrollStripVisible =
         state.edgePanelVisible && (shellOwnsCanvas || appLifted);
     // Over a full-screen app the status strip lets touches through and
-    // claims only a pull down from the top edge.
+    // claims only a pull down from the top edge; the tucked gesture pills'
+    // strip only a swipe up from the bottom edge, which brings them back.
     final statusEdge = state.statusBarHidden;
+    final pillsEdge = state.gesturePillsTucked;
     final shellRegions = <Rect>[
       if (shellOwnsCanvas)
         canvas
       else if (edgePanelActive) ...[
         if (!statusEdge) ReferenceShellMetrics.statusRect(viewSize),
         if (edgePanelRect.height > 0.0) edgePanelRect,
+        if (edgePanelRect.top >
+            ReferenceShellMetrics.gestureKeyboardRect(viewSize).top)
+          ReferenceShellMetrics.gestureKeyboardRect(viewSize),
         if (scrollStripVisible)
           ReferenceShellMetrics.edgePanelScrollStripRect(
             viewSize,
@@ -177,8 +184,10 @@ class ReferenceInputLayoutCoordinator {
           ),
       ] else ...[
         if (!statusEdge) ReferenceShellMetrics.statusRect(viewSize),
-        ReferenceShellMetrics.gestureRect(viewSize),
-        ReferenceShellMetrics.edgePanelGestureRect(viewSize),
+        if (!pillsEdge) ...[
+          ReferenceShellMetrics.gestureRect(viewSize),
+          ReferenceShellMetrics.edgePanelGestureRect(viewSize),
+        ],
       ],
       // Child regions are in scene coordinates.
       for (final region in interactions.childRegions)
@@ -198,6 +207,11 @@ class ReferenceInputLayoutCoordinator {
                 rect: ReferenceShellMetrics.statusRect(viewSize),
                 edge: InputEdge.top,
               ),
+            if (pillsEdge && !edgePanelActive)
+              InputEdgeSwipeRegion(
+                rect: ReferenceShellMetrics.tuckedPillsRect(viewSize),
+                edge: InputEdge.bottom,
+              ),
           ];
 
     final split = inputWindow == null ? null : state.primarySplit;
@@ -208,6 +222,7 @@ class ReferenceInputLayoutCoordinator {
             state: state,
             pair: split,
             viewSize: viewSize,
+            resizeApps: resizeApps,
             contentOffset: contentOffset,
             inputBottom: inputBottom,
             topInset: topInset,
@@ -215,6 +230,7 @@ class ReferenceInputLayoutCoordinator {
         : _inputRegionsForWindow(
             window: inputWindow,
             viewSize: viewSize,
+            fitWidth: resizeApps && inputWindow.keyboardInset,
             contentOffset: contentOffset,
             inputBottom: inputBottom,
             topInset: topInset,
@@ -255,6 +271,7 @@ class ReferenceInputLayoutCoordinator {
     required ReferenceShellState state,
     required SplitPair pair,
     required Size viewSize,
+    required bool resizeApps,
     required double contentOffset,
     required double inputBottom,
     required double topInset,
@@ -268,6 +285,7 @@ class ReferenceInputLayoutCoordinator {
         ..._inputRegionsForWindow(
           window: window,
           viewSize: viewSize,
+          fitWidth: resizeApps && window.keyboardInset,
           contentOffset: contentOffset,
           inputBottom: inputBottom,
           topInset: topInset,
@@ -289,6 +307,7 @@ class ReferenceInputLayoutCoordinator {
   List<InputWindowRegion> _inputRegionsForWindow({
     required DenialWindow window,
     required Size viewSize,
+    required bool fitWidth,
     required double contentOffset,
     required double inputBottom,
     required double topInset,
@@ -303,11 +322,14 @@ class ReferenceInputLayoutCoordinator {
     // The window covers [box], the whole view unless it shares it.
     final area = box ?? Offset.zero & viewSize;
     // Match the texture's top-centred BoxFit.cover, including the interval
-    // between an output configure and the client's replacement buffer.
+    // between an output configure and the client's replacement buffer, or
+    // its width fit for an app resized above the keyboard.
     final widthScale = area.width / frame.width;
     final heightScale =
         (viewSize.height - topInset).clamp(0.0, viewSize.height) / frame.height;
-    final scale = widthScale > heightScale ? widthScale : heightScale;
+    final scale = fitWidth || widthScale > heightScale
+        ? widthScale
+        : heightScale;
     final frameLeft = area.left + (area.width - frame.width * scale) / 2.0;
     final frameTop = topInset - contentOffset;
     final fullContentRect = Rect.fromLTWH(

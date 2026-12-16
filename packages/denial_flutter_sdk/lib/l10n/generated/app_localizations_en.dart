@@ -1394,6 +1394,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get quickSettingsKeyboard => 'Keyboard';
 
   @override
+  String get quickSettingsMoreSettings => 'More settings';
+
+  @override
+  String get quickSettingsSavedDevices => 'Saved Bluetooth devices';
+
+  @override
+  String get quickSettingsNearbyDevices => 'Nearby devices';
+
+  @override
+  String get quickSettingsSavedNetworks => 'Saved networks';
+
+  @override
   String get quickSettingsNormal => 'Normal';
 
   @override
@@ -5150,6 +5162,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get inputDeckRightClick => 'Right click';
+
+  @override
+  String get lockPinAfterRestart => 'PIN required after restart';
 
   @override
   String get lockEnterPin => 'Enter PIN';

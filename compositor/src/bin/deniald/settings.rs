@@ -808,6 +808,8 @@ struct TypedSettings {
     allow_client_cursor_surfaces: bool,
     /// `layout.focusFollowsCursor`, read on every pointer motion.
     focus_follows_cursor: bool,
+    /// `osk.resizeApps`, read for every phone window description.
+    resize_apps_above_keyboard: bool,
     window_layout_kind: WindowLayoutKind,
     scrolling_layout_default_column_width: f64,
     workspace_settings: WorkspaceSettings,
@@ -1194,6 +1196,12 @@ impl SettingsManager {
     /// The window the cursor enters takes the keyboard focus.
     pub(super) fn focus_follows_cursor(&self) -> bool {
         self.typed.focus_follows_cursor
+    }
+
+    /// A phone app the on-screen keyboard types into is resized to the space
+    /// above it, instead of the keyboard covering it.
+    pub(super) fn resize_apps_above_keyboard(&self) -> bool {
+        self.typed.resize_apps_above_keyboard
     }
 
     pub(super) fn cursor_size(&self) -> u32 {
@@ -1663,6 +1671,7 @@ impl SettingsManager {
         parse_screens_middle_button_gestures(&incoming)?;
         let workspace_settings = parse_workspace_settings(&incoming)?;
         let focus_follows_cursor = parse_focus_follows_cursor(&incoming)?;
+        let resize_apps_above_keyboard = parse_resize_apps_above_keyboard(&incoming)?;
         let (prediction_languages, active_prediction_language) =
             parse_prediction_languages(&incoming)?;
         self.prepare(
@@ -1671,6 +1680,7 @@ impl SettingsManager {
                 color_scheme_preference,
                 allow_client_cursor_surfaces,
                 focus_follows_cursor,
+                resize_apps_above_keyboard,
                 window_layout_kind,
                 scrolling_layout_default_column_width,
                 workspace_settings,
@@ -2272,6 +2282,7 @@ fn parse_document(bytes: &[u8]) -> Result<ParsedSettingsDocument, SettingsError>
     };
     set_workspace_settings(&mut document, workspace_settings)?;
     let focus_follows_cursor = parse_focus_follows_cursor(&document)?;
+    let resize_apps_above_keyboard = parse_resize_apps_above_keyboard(&document)?;
     migrate_idle_timeouts(&mut document);
     let suspend_migrated = migrate_suspend_after_screen_off(&mut document);
     let migrated = suspend_migrated
@@ -2321,6 +2332,7 @@ fn parse_document(bytes: &[u8]) -> Result<ParsedSettingsDocument, SettingsError>
             color_scheme_preference,
             allow_client_cursor_surfaces,
             focus_follows_cursor,
+            resize_apps_above_keyboard,
             window_layout_kind: window_layout,
             scrolling_layout_default_column_width,
             workspace_settings,
@@ -2473,6 +2485,17 @@ fn default_document(mobile: bool) -> (Map<String, Value>, u64, TypedSettings) {
         .and_then(Value::as_object_mut)
         .expect("default layout is an object")
         .insert("systemBarSide".to_owned(), Value::String("top".to_owned()));
+    // Seed glass explicitly so GPUI apps reading settings.json directly match
+    // the shell's default transparencyMode before the first shell write.
+    document
+        .get_mut("appearance")
+        .and_then(Value::as_object_mut)
+        .expect("default appearance is an object")
+        .insert(
+            "transparencyMode".to_owned(),
+            Value::String("glass".to_owned()),
+        );
+    seed_mobile_quick_tiles(&mut document);
     if mobile {
         seed_mobile_appearance(&mut document);
         seed_mobile_power(&mut document);
@@ -2485,6 +2508,7 @@ fn default_document(mobile: bool) -> (Map<String, Value>, u64, TypedSettings) {
         color_scheme_preference,
         allow_client_cursor_surfaces,
         focus_follows_cursor: false,
+        resize_apps_above_keyboard: false,
         window_layout_kind: WindowLayoutKind::Stacking,
         scrolling_layout_default_column_width: DEFAULT_SCROLLING_COLUMN_FRACTION,
         workspace_settings: WorkspaceSettings::default(),
@@ -2524,6 +2548,42 @@ fn seed_mobile_power(document: &mut Map<String, Value>) {
     );
 }
 
+/// Default mobile quick-settings tile order and visibility, for new documents
+/// only: existing users keep either their saved layout or the shell's legacy
+/// fallback order.
+fn seed_mobile_quick_tiles(document: &mut Map<String, Value>) {
+    let layout = serde_json::json!({
+        "visible": [
+            "builtin:wifi",
+            "builtin:bluetooth",
+            "builtin:mobile_data",
+            "builtin:desktop_mode",
+            "builtin:media",
+            "builtin:brightness",
+            "builtin:volume",
+            "builtin:dnd",
+            "builtin:auto_rotate",
+            "builtin:screen_recording",
+            "builtin:airplane_mode",
+            "builtin:power_profile",
+            "builtin:flashlight",
+            "builtin:trigger_points",
+        ],
+        "hidden": [
+            "builtin:saturation",
+        ],
+    })
+    .to_string();
+    document
+        .entry("plugins".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .expect("default plugins is an object")
+        .insert(
+            "denial_desktop.mobile_quick_tiles".to_owned(),
+            Value::String(layout),
+        );
+}
 fn parse_color_scheme_preference(
     document: &Map<String, Value>,
 ) -> Result<DesktopColorSchemePreference, SettingsError> {
@@ -2928,6 +2988,20 @@ fn parse_focus_follows_cursor(document: &Map<String, Value>) -> Result<bool, Set
         Some(value) => value.as_bool().ok_or_else(|| {
             SettingsError::Document("layout.focusFollowsCursor must be a boolean".to_owned())
         }),
+    }
+}
+
+/// `osk.resizeApps`: off when absent.
+fn parse_resize_apps_above_keyboard(document: &Map<String, Value>) -> Result<bool, SettingsError> {
+    match document
+        .get("osk")
+        .and_then(Value::as_object)
+        .and_then(|osk| osk.get("resizeApps"))
+    {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| SettingsError::Document("osk.resizeApps must be a boolean".to_owned())),
     }
 }
 

@@ -1245,6 +1245,43 @@ fn the_middle_button_switch_is_stored_so_an_older_deniald_still_loads_the_file()
 }
 
 #[test]
+fn resize_apps_above_keyboard_is_off_until_set_and_persists() {
+    let temporary = TemporaryDirectory::new("settings-resize-apps-above-keyboard");
+    let path = temporary.settings_path();
+    let mut manager = SettingsManager::load_path(path.clone()).unwrap();
+    assert!(!manager.resize_apps_above_keyboard());
+    for enabled in [true, false] {
+        let update = manager
+            .prepare_shell_update(
+                manager.revision(),
+                &shell_document(serde_json::json!({
+                    "appearance": {"colorSchemePreference": "preferDark"},
+                    "osk": {"resizeApps": enabled}
+                })),
+            )
+            .unwrap();
+        manager.commit(update).unwrap();
+        assert_eq!(manager.resize_apps_above_keyboard(), enabled);
+        assert_eq!(
+            SettingsManager::load_path(path.clone())
+                .unwrap()
+                .resize_apps_above_keyboard(),
+            enabled
+        );
+    }
+    for invalid in [Value::Null, Value::from(1), Value::from("true")] {
+        let document = shell_document(serde_json::json!({
+            "appearance": {"colorSchemePreference": "preferDark"},
+            "osk": {"resizeApps": invalid}
+        }));
+        assert!(matches!(
+            manager.prepare_shell_update(manager.revision(), &document),
+            Err(SettingsError::Document(_))
+        ));
+    }
+}
+
+#[test]
 fn keyboard_resize_step_defaults_and_validates_on_load_and_update() {
     use super::super::keyboard_resize::ResizeStep;
     let temporary = TemporaryDirectory::new("keyboard-resize-step");
@@ -1489,6 +1526,7 @@ fn rotation_lock_external_enable_captures_current_not_editor_orientation() {
 fn mobile_default_document_seeds_the_mobile_appearance() {
     let (desktop, _, _) = default_document(false);
     assert!(desktop["appearance"].get("glass").is_none());
+    assert_eq!(desktop["appearance"]["transparencyMode"], "glass");
 
     let (mobile, _, _) = default_document(true);
     let appearance = &mobile["appearance"];
@@ -1501,6 +1539,7 @@ fn mobile_default_document_seeds_the_mobile_appearance() {
     assert_eq!(appearance["glass"]["appPanelOpacity"], 0.4);
     assert_eq!(appearance["glass"]["blurSigma"], 15.9);
     assert_eq!(appearance["colorSchemePreference"], "preferDark");
+    assert_eq!(appearance["transparencyMode"], "glass");
     assert_eq!(mobile["power"]["idleDpmsTimeoutSeconds"], 30);
     assert!(desktop.get("power").is_none());
     assert!(mobile.get("apps").is_none());
@@ -1988,6 +2027,72 @@ fn an_unknown_shortcut_preset_reads_as_the_standard_keys() {
         assert_eq!(manager.revision(), 3);
         assert_eq!(manager.shortcut_preset(), ShortcutPreset::Standard);
     }
+}
+
+#[test]
+fn new_documents_seed_mobile_quick_tiles_without_changing_existing_users() {
+    for mobile in [false, true] {
+        let (document, _, _) = default_document(mobile);
+        let raw = document["plugins"]["denial_desktop.mobile_quick_tiles"]
+            .as_str()
+            .expect("seeded mobile quick tiles JSON string");
+        let parsed: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "visible": [
+                    "builtin:wifi",
+                    "builtin:bluetooth",
+                    "builtin:mobile_data",
+                    "builtin:desktop_mode",
+                    "builtin:media",
+                    "builtin:brightness",
+                    "builtin:volume",
+                    "builtin:dnd",
+                    "builtin:auto_rotate",
+                    "builtin:screen_recording",
+                    "builtin:airplane_mode",
+                    "builtin:power_profile",
+                    "builtin:flashlight",
+                    "builtin:trigger_points",
+                ],
+                "hidden": [
+                    "builtin:saturation",
+                ],
+            })
+        );
+        parse_document(serde_json::to_string(&document).unwrap().as_bytes()).unwrap();
+    }
+
+    // Existing documents without a saved quick-tile layout stay untouched so
+    // upgrading users keep the shell's previous implicit default.
+    let temporary = TemporaryDirectory::new("settings-existing-quick-tiles");
+    let path = temporary.settings_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, br#"{"version":30,"plugins":{}}"#).unwrap();
+    let manager = SettingsManager::load_path(path.clone()).unwrap();
+    let loaded: Value = serde_json::from_str(&manager.document_json().unwrap()).unwrap();
+    assert!(
+        loaded["plugins"]
+            .get("denial_desktop.mobile_quick_tiles")
+            .is_none()
+    );
+
+    // Existing users with a customized layout keep it verbatim.
+    let custom = r#"{"visible":["builtin:wifi"],"hidden":["builtin:bluetooth"]}"#;
+    let custom_doc = serde_json::json!({
+        "version": 30,
+        "plugins": {
+            "denial_desktop.mobile_quick_tiles": custom,
+        },
+    });
+    fs::write(&path, custom_doc.to_string()).unwrap();
+    let manager = SettingsManager::load_path(path).unwrap();
+    let loaded: Value = serde_json::from_str(&manager.document_json().unwrap()).unwrap();
+    assert_eq!(
+        loaded["plugins"]["denial_desktop.mobile_quick_tiles"],
+        custom
+    );
 }
 
 #[test]

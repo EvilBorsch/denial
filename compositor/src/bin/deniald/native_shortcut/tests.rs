@@ -1173,6 +1173,8 @@ const OLDER_RELEASE_ACTIONS: &[&str] = &[
     "moveToWorkspace7",
     "moveToWorkspace8",
     "moveToWorkspace9",
+    "focusNextMonitor",
+    "focusPreviousMonitor",
 ];
 
 fn older_deniald_accepts(bytes: &[u8]) -> bool {
@@ -1248,5 +1250,46 @@ fn the_actions_older_releases_know_are_these() {
     assert_eq!(names.len(), OLDER_RELEASE_ACTIONS.len());
     for name in OLDER_RELEASE_ACTIONS {
         assert!(names.contains(&serde_json::Value::from(*name)), "{name}");
+    }
+}
+
+#[test]
+fn monitor_focus_actions_are_unbound_and_survive_an_app_holding_shortcuts() {
+    for (name, action, forward) in [
+        ("focusNextMonitor", ShortcutAction::FocusNextMonitor, true),
+        (
+            "focusPreviousMonitor",
+            ShortcutAction::FocusPreviousMonitor,
+            false,
+        ),
+    ] {
+        let decoded: ShortcutAction = serde_json::from_str(&format!("\"{name}\"")).unwrap();
+        assert_eq!(decoded, action);
+        assert_eq!(
+            serde_json::to_string(&action).unwrap(),
+            format!("\"{name}\"")
+        );
+        assert!(ShortcutAction::ALL.contains(&action));
+        let target = ShortcutTarget::DenialAction { action };
+        let mut file = default_shortcut_file();
+        assert!(
+            !file
+                .shortcuts
+                .iter()
+                .any(|binding| binding.target == target)
+        );
+        file.shortcuts.push(ShortcutBinding {
+            shortcut: "Super+F12".into(),
+            target,
+        });
+        let mut engine = ShortcutEngine::from_file(&file).unwrap();
+        engine.observe(KEY_LEFT_META, true);
+        let disposition = engine.observe(KEY_F12, true);
+        assert_eq!(
+            disposition,
+            ShortcutDisposition::RequestFocusMonitor { forward }
+        );
+        assert!(disposition.survives_shortcuts_inhibit());
+        assert!(!disposition.repeats_with_timer());
     }
 }

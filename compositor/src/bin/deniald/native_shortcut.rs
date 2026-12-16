@@ -446,6 +446,8 @@ pub(super) enum ShortcutAction {
     FocusRight,
     FocusUp,
     FocusDown,
+    FocusNextMonitor,
+    FocusPreviousMonitor,
     SwapLeft,
     SwapRight,
     SwapUp,
@@ -475,7 +477,7 @@ pub(super) enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub(super) const ALL: [Self; 61] = [
+    pub(super) const ALL: [Self; 63] = [
         Self::OpenApplications,
         Self::OpenDashboard,
         Self::OpenSettings,
@@ -511,6 +513,8 @@ impl ShortcutAction {
         Self::FocusRight,
         Self::FocusUp,
         Self::FocusDown,
+        Self::FocusNextMonitor,
+        Self::FocusPreviousMonitor,
         Self::SwapLeft,
         Self::SwapRight,
         Self::SwapUp,
@@ -2171,6 +2175,9 @@ pub(super) enum ShortcutDisposition {
     RequestPreviousKeyboardLayout,
     RequestOpenSettings,
     RequestFocus(LayoutDirection),
+    RequestFocusMonitor {
+        forward: bool,
+    },
     RequestSwap(LayoutDirection),
     RequestPreviousWorkspace,
     RequestNextWorkspace,
@@ -2200,7 +2207,8 @@ impl ShortcutDisposition {
     }
 
     /// Shortcuts that stay Denial's while an app holds all the others: the
-    /// way out of that app, the emergency exit and the hardware controls.
+    /// ways out of that app (releasing the pointer, moving to another
+    /// monitor), the emergency exit and the hardware controls.
     /// VT switching is handled before any of them.
     pub(super) fn survives_shortcuts_inhibit(&self) -> bool {
         matches!(
@@ -2208,6 +2216,7 @@ impl ShortcutDisposition {
             Self::RequestVtSwitch(_)
                 | Self::RequestShutdown
                 | Self::RequestReleasePointer
+                | Self::RequestFocusMonitor { .. }
                 | Self::RequestMute
         ) || self.repeats_system_control()
     }
@@ -2339,6 +2348,10 @@ impl ShortcutEngine {
                 .contains(crate::plugin_actions::LEGACY_LAUNCHER_ACTION),
             _ => true,
         }
+    }
+
+    pub(super) fn super_held(&self) -> bool {
+        self.logo_keys != 0
     }
 
     fn active_modifiers(&self) -> u8 {
@@ -2905,6 +2918,8 @@ impl From<ShortcutAction> for ShortcutDisposition {
             ShortcutAction::FocusRight => Self::RequestFocus(LayoutDirection::Right),
             ShortcutAction::FocusUp => Self::RequestFocus(LayoutDirection::Up),
             ShortcutAction::FocusDown => Self::RequestFocus(LayoutDirection::Down),
+            ShortcutAction::FocusNextMonitor => Self::RequestFocusMonitor { forward: true },
+            ShortcutAction::FocusPreviousMonitor => Self::RequestFocusMonitor { forward: false },
             ShortcutAction::SwapLeft => Self::RequestSwap(LayoutDirection::Left),
             ShortcutAction::SwapRight => Self::RequestSwap(LayoutDirection::Right),
             ShortcutAction::SwapUp => Self::RequestSwap(LayoutDirection::Up),

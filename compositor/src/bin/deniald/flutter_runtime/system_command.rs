@@ -957,7 +957,7 @@ mod startup_launch_tests {
     }
 
     #[test]
-    fn launched_application_leads_its_own_session_without_a_terminal() {
+    fn launched_application_leads_a_session_without_a_terminal() {
         let cat = std::env::var("DENIAL_TEST_CAT").unwrap_or_else(|_| "cat".to_owned());
         let arguments = [cat, "/proc/self/stat".to_owned()];
         let session = SessionEnvironment {
@@ -978,26 +978,26 @@ mod startup_launch_tests {
             None,
             None,
         );
-        let output = match command.stdout(Stdio::piped()).output() {
-            Ok(output) => output,
+        let child = match command.stdout(Stdio::piped()).spawn() {
+            Ok(child) => child,
             // Nix's build sandbox blocks the scheduling reset in the hook.
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return,
             Err(error) => panic!("could not execute the session test child: {error}"),
         };
+        let pid = child.id().to_string();
+        let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
         let stat = String::from_utf8(output.stdout).unwrap();
-        // proc_pid_stat(5): pid (comm) state ppid pgrp session tty_nr ...;
-        // comm may contain spaces, so split after its closing parenthesis.
-        let (pid, fields) = stat.split_once(" (").unwrap();
-        let fields: Vec<&str> = fields.rsplit_once(") ").unwrap().1.split(' ').collect();
-        let (process_group, session_id, terminal) = (fields[2], fields[3], fields[4]);
-        // The child leads a new session and process group, so it has no
-        // controlling terminal: an interactive shell it starts (Electron apps
-        // run `bash -ilc` for the login environment) cannot find the
-        // compositor's VT in the foreground and stop the app with SIGTTIN.
-        assert_eq!(session_id, pid);
-        assert_eq!(process_group, pid);
-        assert_eq!(terminal, "0");
+        // After the command name: state, ppid, pgrp, session, tty_nr.
+        let fields = stat
+            .rsplit_once(") ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        assert_eq!(fields[2], pid, "process group");
+        assert_eq!(fields[3], pid, "session");
+        assert_eq!(fields[4], "0", "controlling terminal");
     }
 }
 
@@ -1042,15 +1042,6 @@ fn application_command(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // Applications get their own session and process group (setsid in the
-    // pre_exec hook below), not only their own group: the session that runs
-    // the compositor owns the VT as its controlling terminal, and an
-    // application left in it inherits that terminal. An interactive shell it
-    // starts then finds another group in the terminal's foreground and stops
-    // its whole group with SIGTTIN; Electron apps (ChatGPT, VS Code) run
-    // `bash -ilc` at startup for the login environment and never show a
-    // window. The login-session owner remains responsible for terminating
-    // them (their cgroup is unchanged).
     for variable in APPLICATION_ENVIRONMENT_REMOVALS {
         command.env_remove(variable);
     }
@@ -1073,6 +1064,18 @@ fn application_command(
     application_environment.apply(&mut command, desktop_file_id, discovered_xmodifiers);
     // Internal tool metadata must never replace an application's restored mask.
     command.env_remove(denial_core::cpu_affinity::APPLICATION_CPUS_ENV);
+    // Each application leads a session of its own, as setsid(1) would start
+    // it. In deniald's session it would keep the terminal Denial was started
+    // from (tty1) as its controlling terminal, in a background process group:
+    // an interactive shell it runs, such as `bash -ilc` reading the login
+    // PATH, sets terminal attributes and stops on SIGTTOU before any window
+    // opens. A new session has no controlling terminal. Its process group ID
+    // is the child's PID, so the application stays out of the compositor's
+    // signal group and terminate_application_group still reaches it all; the
+    // login-session owner remains responsible for terminating it. setsid
+    // replaces Command::process_group(0), which would run first and make the
+    // child a group leader, which setsid refuses.
+    //
     // calloop's signalfd blocks the signals it watches (SIGINT, SIGTERM,
     // SIGUSR1, SIGUSR2, SIGTTOU) and the launching thread may block more. A
     // fork inherits that mask and exec keeps it, so the child starts from an
@@ -1085,10 +1088,7 @@ fn application_command(
     // state, and returns before exec on every error.
     unsafe {
         command.pre_exec(|| {
-            // The forked child is never a group leader, so setsid succeeds;
-            // the new group's ID is the child PID, which
-            // terminate_application_group relies on.
-            if libc::setsid() == -1 {
+            if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
             let mut signals = MaybeUninit::<libc::sigset_t>::uninit();
@@ -1264,9 +1264,9 @@ fn terminate_application_group(child: &mut Child) -> io::Result<()> {
     if let Ok(process_group) = i32::try_from(child.id())
         && process_group > 0
     {
-        // SAFETY: application_command created a fresh session and process
-        // group whose ID is the child PID. A negative kill target addresses
-        // that group only.
+        // SAFETY: application_command started a new session whose process
+        // group ID is the child PID. A negative kill target addresses that
+        // group only.
         if unsafe { libc::kill(-process_group, libc::SIGKILL) } == 0 {
             return Ok(());
         }

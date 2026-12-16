@@ -382,9 +382,13 @@ impl Session<'_, '_> {
             bypass_tracker,
             ..
         } = self;
-        let (changed, power) = events
-            .fingerprint
-            .service(drm, renderer, scanouts, flutter)?;
+        let (changed, power) = events.fingerprint.service(
+            drm,
+            renderer,
+            scanouts,
+            &events.ambient_display,
+            flutter,
+        )?;
         for (output, powered) in power {
             events.output_power_requests.insert(output, powered);
         }
@@ -426,7 +430,7 @@ impl Session<'_, '_> {
         follow_refresh_switches(scheduler, scanouts, frame_scheduler, bypass_tracker, events);
         // After completions, so a color commit waits for as few flips as
         // possible.
-        synchronize_plane_color(drm, pools, events);
+        synchronize_plane_color(drm, pools, scanouts, events);
         for presented in scheduler
             .presented_outputs()
             .iter()
@@ -554,7 +558,6 @@ impl Session<'_, '_> {
             scanout_allocator,
             scanouts,
             event_loop,
-            topology,
             screenshot_manager,
             ready_output_apply,
             frame_limit,
@@ -573,16 +576,12 @@ impl Session<'_, '_> {
         let frame_now = Instant::now();
         if runtime.output_rotation_animation_active() && frame_scheduler.output_tick_due(frame_now)
         {
-            let advance = runtime.advance_output_rotation_animation(frame_now)?;
+            let advance = runtime.advance_output_rotation_animation(frame_now, || {
+                events.frontend().windows_on_screen_resizing()
+            })?;
             if advance.advanced {
                 frame_scheduler.mark_all_dirty();
                 bypass_tracker.mark_all_shell_dirty();
-            }
-            if advance.geometry_published {
-                let snapshot = topology.snapshot();
-                let atlas = AtlasPlan::for_snapshot(&snapshot)
-                    .ok_or("animated output resize produced no Flutter desktop geometry")?;
-                synchronize_resident_flutter_geometry_state(events, &atlas);
             }
         }
         collect_flutter_output_damage_tracked(runtime, frame_scheduler, bypass_tracker);
@@ -968,7 +967,9 @@ impl Session<'_, '_> {
         ambient_display::synchronize_wake(flutter, scanouts, events, now);
         release_sleep_delay_if_ready(scanouts, events);
         let lit = scanouts.iter().any(|scanout| {
-            scanout.powered && !events.ambient_display.refreshing(scanout.output.id)
+            scanout.powered
+                && !events.ambient_display.refreshing(scanout.output.id)
+                && !events.fingerprint.exclusive_for(scanout.output.id)
         });
         events.wifi_power_save.sync(lit);
         crate::charge_hold::synchronize(events);
@@ -998,12 +999,27 @@ impl Session<'_, '_> {
 fn synchronize_plane_color(
     drm: &DrmDevice,
     pools: &mut kms_state::OutputSwapchains,
+    scanouts: &[Scanout],
     events: &mut RuntimeState,
 ) {
     let look = output_color::desktop_look_present();
     let mut rebuild = false;
+    let mut crtc_graded = Vec::new();
     for pool in &mut pools.outputs {
-        rebuild |= pool.copies_for_look.is_some_and(|built| built != look);
+        let copies = look && output_color::look_would_copy(pool.output_id, pool.crtc);
+        // A rebuild restarts the shell and shows a black frame on every
+        // output. A look that needs the copy gets it at once; a copy the
+        // look no longer needs only costs power, so it goes once every
+        // output is off, unseen, instead of at each edit that crosses zero.
+        rebuild |= match pool.copies_for_look {
+            Some(false) => copies,
+            Some(true) => !copies && !scanouts.iter().any(|scanout| scanout.powered),
+            None => false,
+        };
+        // The CRTC shows the grade only once the pool stopped copying it.
+        if pool.crtc.any() && pool.copies_for_look == Some(false) && !copies {
+            crtc_graded.push((pool.output_id, pool.crtc));
+        }
         let Some(color) = &mut pool.plane_color else {
             continue;
         };
@@ -1022,12 +1038,13 @@ fn synchronize_plane_color(
             }
         }
     }
-    plane_color::set_look_ready(
-        !pools
-            .outputs
-            .iter()
-            .any(|pool| pool.copies_for_look == Some(false)),
-    );
+    if output_color::set_crtc_graded(crtc_graded) {
+        events.gamma_reapply_requested = true;
+    }
+    plane_color::set_look_ready(!pools.outputs.iter().any(|pool| {
+        pool.copies_for_look == Some(false)
+            && output_color::look_would_copy(pool.output_id, pool.crtc)
+    }));
     if rebuild && !events.kms_reconfigure_requested {
         info!("rebuilding output pools for a display color change");
         events.kms_reconfigure_requested = true;
@@ -1082,7 +1099,11 @@ fn request_refresh_rates(
             .iter()
             .find(|(id, _)| *id == output)
             .map(|(_, rate)| *rate);
-        let hold = held.filter(|_| crate::output_policy::is_internal_panel(&scanout.output.name));
+        // The always-on picture's rate wins while it shows: it is the
+        // panel's own.
+        let hold = events.ambient_display.refresh_hold(output).or_else(|| {
+            held.filter(|_| crate::output_policy::is_internal_panel(&scanout.output.name))
+        });
         if scheduler.request_refresh(output, vote, hold) {
             info!(
                 output = scanout.output.name,

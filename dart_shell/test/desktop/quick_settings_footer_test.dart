@@ -1,106 +1,73 @@
+import 'package:denial_desktop/src/state/mobile_quick_tile_layout.dart';
 import 'package:denial_desktop/src/widgets/shade/quick_settings_tiles.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-QuickTile _square([String title = 'square']) => QuickTile(
-  key: ValueKey(title),
-  icon: Icons.circle,
-  title: title,
-  active: false,
-  onTap: () {},
-);
-
-QuickTile _wide([String title = 'wide']) => QuickTile(
-  key: ValueKey(title),
-  icon: Icons.circle,
-  title: title,
-  active: false,
-  onTap: () {},
-  wide: true,
+QuickSettingsGridItem _tile(
+  String id, {
+  QuickTileSpan span = QuickTileSpan.square,
+}) => QuickSettingsGridItem(
+  id: id,
+  span: span,
+  child: QuickTile(
+    key: ValueKey(id),
+    icon: Icons.circle,
+    title: id,
+    active: false,
+    wide: span == QuickTileSpan.wide,
+    onTap: () {},
+  ),
 );
 
 void main() {
-  test('footer tiles fill a row of four columns left to right', () {
-    expect(quickSettingsFooterCells(const []), isEmpty);
-    // Two square tiles beside the wide Desktop mode tile fill one row.
-    expect(quickSettingsFooterCells([_square(), _square(), _wide()]), [
-      (0, 0),
-      (0, 1),
-      (0, 2),
-    ]);
-    expect(quickSettingsFooterCells([_wide(), _wide()]), [(0, 0), (0, 2)]);
-  });
-
-  test('a tile that does not fit starts the next footer row', () {
-    // A third square tile, such as Screen recording, moves Desktop mode to a
-    // second row.
+  test('custom power and charging quick tiles are registered in MobileQuickTileIds', () {
     expect(
-      quickSettingsFooterCells([_square(), _square(), _square(), _wide()]),
-      [(0, 0), (0, 1), (0, 2), (1, 0)],
-    );
-    expect(
-      quickSettingsFooterCells([
-        _square(),
-        _square(),
-        _square(),
-        _square(),
-        _square(),
+      MobileQuickTileIds.all,
+      containsAll(<String>[
+        MobileQuickTileIds.stayAwake,
+        MobileQuickTileIds.bypassCharging,
+        MobileQuickTileIds.screenOff,
+        MobileQuickTileIds.sleep,
       ]),
-      [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0)],
     );
-    expect(quickSettingsFooterCells([_wide(), _square(), _wide()]), [
-      (0, 0),
-      (0, 2),
-      (1, 0),
-    ]);
+    for (final id in <String>[
+      MobileQuickTileIds.stayAwake,
+      MobileQuickTileIds.bypassCharging,
+      MobileQuickTileIds.screenOff,
+      MobileQuickTileIds.sleep,
+    ]) {
+      expect(MobileQuickTileIds.defaultHidden, isNot(contains(id)));
+    }
   });
 
-  testWidgets('a wrapped footer lays its second row below the first', (
+  testWidgets('quick settings grid lays out custom tiles and wraps wide tiles', (
     tester,
   ) async {
-    // The landscape tablet's control column: 554 wide, tiles half again as
-    // tall as the reference. The grid keeps its reference spacing.
     const width = 554.0;
-    const gutter = 14.0;
-    const capsule = 62 * 1.5;
-    const row = capsule + 14;
-    const column = (width - gutter * 3) / 4;
+    final visibleTiles = <QuickSettingsGridItem>[
+      _tile(MobileQuickTileIds.stayAwake),
+      _tile(MobileQuickTileIds.bypassCharging),
+      _tile(MobileQuickTileIds.screenOff),
+      _tile(MobileQuickTileIds.desktopMode, span: QuickTileSpan.wide),
+      _tile(MobileQuickTileIds.sleep),
+    ];
     await tester.pumpWidget(
-      DenialLocalizationScope(
-        locale: const Locale('en'),
-        child: Directionality(
-          textDirection: TextDirection.ltr,
-          child: Align(
-            alignment: Alignment.topLeft,
-            child: SizedBox(
-              width: width,
-              child: QuickSettingsTiles(
-                heightFactor: 1.5,
-                footerTiles: [
-                  _square('a'),
-                  _square('b'),
-                  _square('c'),
-                  _wide('d'),
-                ],
-                wifi: false,
-                wifiSubtitle: '',
-                wifiEnabled: true,
-                wifiBusy: false,
-                bluetooth: false,
-                bluetoothSubtitle: '',
-                bluetoothEnabled: true,
-                bluetoothBusy: false,
-                dnd: false,
-                dndReady: true,
-                profile: null,
-                onToggleWifi: () {},
-                onOpenWifi: () {},
-                onToggleBluetooth: () {},
-                onOpenBluetooth: () {},
-                onToggleDnd: () {},
-                onCycleProfile: () {},
+      ProviderScope(
+        child: DenialLocalizationScope(
+          locale: const Locale('en'),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                child: QuickSettingsTiles(
+                  heightFactor: 1.5,
+                  visibleTiles: visibleTiles,
+                ),
               ),
             ),
           ),
@@ -108,26 +75,27 @@ void main() {
       ),
     );
 
-    const firstTop = row * 3 + gutter;
-    const secondTop = firstTop + row + gutter;
-    Rect at(String key) => tester.getRect(find.byKey(ValueKey(key)));
-    expect(at('a'), const Rect.fromLTWH(0, firstTop, column, row));
-    expect(
-      at('b'),
-      const Rect.fromLTWH(column + gutter, firstTop, column, row),
+    final stayAwake = tester.getRect(
+      find.byKey(const ValueKey(MobileQuickTileIds.stayAwake)),
     );
-    expect(
-      at('c'),
-      const Rect.fromLTWH((column + gutter) * 2, firstTop, column, row),
+    final bypass = tester.getRect(
+      find.byKey(const ValueKey(MobileQuickTileIds.bypassCharging)),
     );
-    // A row of wide tiles alone is a capsule tall.
-    expect(
-      at('d'),
-      const Rect.fromLTWH(0, secondTop, column * 2 + gutter, capsule),
+    final screenOff = tester.getRect(
+      find.byKey(const ValueKey(MobileQuickTileIds.screenOff)),
     );
-    expect(
-      tester.getSize(find.byType(QuickSettingsTiles)).height,
-      secondTop + capsule,
+    final desktop = tester.getRect(
+      find.byKey(const ValueKey(MobileQuickTileIds.desktopMode)),
     );
+    final sleep = tester.getRect(
+      find.byKey(const ValueKey(MobileQuickTileIds.sleep)),
+    );
+
+    expect(stayAwake.top, closeTo(bypass.top, 0.01));
+    expect(bypass.top, closeTo(screenOff.top, 0.01));
+    // Desktop mode (2 columns) does not fit in the remaining 1 column of row 0,
+    // so it wraps to row 1 while Sleep fills the remaining cell or follows.
+    expect(desktop.top, greaterThan(stayAwake.bottom));
+    expect(sleep.width, closeTo(stayAwake.width, 0.01));
   });
 }

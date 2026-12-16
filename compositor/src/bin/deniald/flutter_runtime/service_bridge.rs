@@ -217,6 +217,16 @@ impl FlutterRuntime {
         std::mem::take(&mut self.pending_ambient_display_ready)
     }
 
+    pub fn take_ambient_display_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.pending_ambient_display_redraw)
+    }
+
+    /// The shell said READY or REDRAW and the always-on display has not read
+    /// it yet.
+    pub fn ambient_display_message_pending(&self) -> bool {
+        self.pending_ambient_display_ready || self.pending_ambient_display_redraw
+    }
+
     pub fn send_ambient_display(&mut self, command: u8) -> Result<(), Box<dyn Error>> {
         self.host()
             .engine()
@@ -652,6 +662,20 @@ impl FlutterRuntime {
                     .engine()
                     .send_platform_message(BRIGHTNESS_STATE_CHANNEL, &packet)?;
             }
+            crate::system_controls::SystemControlEvent::FlashlightState {
+                available,
+                on,
+                level,
+            } => {
+                let packet = [
+                    u8::from(*available),
+                    u8::from(*on),
+                    (level.clamp(0.0, 1.0) * 100.0).round() as u8,
+                ];
+                self.host()
+                    .engine()
+                    .send_platform_message(FLASHLIGHT_STATE_CHANNEL, &packet)?;
+            }
         }
         Ok(())
     }
@@ -666,6 +690,12 @@ impl FlutterRuntime {
         &mut self,
     ) -> impl Iterator<Item = crate::system_controls::BrightnessRequest> + '_ {
         self.pending_brightness_requests.drain(..)
+    }
+
+    pub fn drain_flashlight_requests(
+        &mut self,
+    ) -> impl Iterator<Item = crate::system_controls::FlashlightRequest> + '_ {
+        self.pending_flashlight_requests.drain(..)
     }
 
     pub fn drain_software_dimming_requests(
@@ -754,6 +784,13 @@ impl FlutterRuntime {
             crate::input_deck::STATE_CHANNEL,
             &serde_json::to_vec(snapshot)?,
         )?;
+        Ok(())
+    }
+
+    pub(crate) fn send_input_method_panel(&mut self, payload: &[u8]) -> Result<(), Box<dyn Error>> {
+        self.host()
+            .engine()
+            .send_platform_message(crate::fcitx_keyboard::STATE_CHANNEL, payload)?;
         Ok(())
     }
 

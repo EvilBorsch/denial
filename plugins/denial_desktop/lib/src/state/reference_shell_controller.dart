@@ -10,6 +10,7 @@ import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/motion.dart' show ShellSprings;
 import 'package:denial_flutter_sdk/platform.dart';
 import 'package:denial_flutter_sdk/state.dart';
+import 'package:denial_flutter_sdk/settings.dart' show shellSettingsProvider;
 
 import '../launcher/home_icon_locator.dart'
     show homeIconLocatorProvider, launcherAppIdentity;
@@ -23,7 +24,6 @@ import 'over_lock_window.dart';
 import 'phone_desk.dart';
 import 'phone_desk_input.dart';
 import 'reference_shell_metrics.dart';
-import 'reference_shell_presentation.dart';
 import 'reference_shell_profile.dart';
 import 'reference_input_layout_coordinator.dart';
 import 'recents_closing.dart';
@@ -85,7 +85,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     final previous = stateOrNull;
     final previousForeground = previous?.foregroundObjectId;
     final mobile =
-        ref.read(referenceShellPresentationProvider) ==
+        ref.read(effectiveShellPresentationProvider) ==
         ReferenceShellProfile.mobile;
     if (mobile) {
       _noteRecent(value);
@@ -166,8 +166,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   /// as a desktop keeps its windows side by side, so nothing is minimized
   /// there.
   void _minimizeLeftApp(int? previous, ReferenceShellState next) {
-    if (ref.read(referenceShellPresentationProvider) !=
+    if (ref.read(effectiveShellPresentationProvider) !=
         ReferenceShellProfile.mobile) {
+      _heldBehind = const <int>{};
       return;
     }
     final windows = next.openAppWindowsByObjectId;
@@ -218,16 +219,16 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
         _synchronizePlatform(ref.read(shellControllerProvider));
       }
     });
-    ref.listen<ReferenceShellProfile>(referenceShellPresentationProvider, (
+    ref.listen<ReferenceShellProfile>(effectiveShellPresentationProvider, (
       _,
       next,
     ) {
-      if (!isBuildGenerationActive(generation)) {
-        return;
-      }
+      if (!isBuildGenerationActive(generation)) return;
       if (next == ReferenceShellProfile.mobile) {
         _noteRecent(state);
         _arrangeDeck();
+      } else {
+        _heldBehind = const <int>{};
       }
       if (!_automaticSoftwareKeyboard && !_lockScreenKeyboardOwned) {
         _automaticSoftwareKeyboardCloseTimer?.cancel();
@@ -262,6 +263,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       _pendingSplitTimer?.cancel();
       _pendingSplitTimer = null;
       _closingApps.clear();
+      _gesturePillsTuckTimer?.cancel();
+      _gesturePillsTuckTimer = null;
       unawaited(_textInputStateSubscription?.cancel());
       _textInputStateSubscription = null;
       unawaited(_shellActionSubscription?.cancel());
@@ -446,6 +449,11 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   StreamSubscription<DenialShellActionEvent>? _shellActionSubscription;
   StreamSubscription<DenialWindowEvent>? _windowEventSubscription;
 
+  /// How long gesture pills brought back over a full-screen app wait,
+  /// untouched, before they step aside again.
+  static const Duration _gesturePillsRevealTime = Duration(seconds: 3);
+  Timer? _gesturePillsTuckTimer;
+
   void _resetBuildFields() {
     _lastTextInput = null;
     unawaited(_shellActionSubscription?.cancel());
@@ -480,6 +488,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _launchRequestTimer = null;
     _appSwitchOrderTimer?.cancel();
     _appSwitchOrderTimer = null;
+    _gesturePillsTuckTimer?.cancel();
+    _gesturePillsTuckTimer = null;
     _legacyTextInputAppIds.clear();
     _backgroundLaunchAppIds.clear();
     _pendingSplit = null;
@@ -489,9 +499,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
 
   bool get _automaticSoftwareKeyboard =>
       ref.read(phoneDeskProvider) != null ||
-      (ref.read(singleScreenSessionProvider) != false &&
-          ref.read(referenceShellPresentationProvider) ==
-              ReferenceShellProfile.mobile);
+      ref.read(effectiveShellPresentationProvider) ==
+          ReferenceShellProfile.mobile;
 
   void _handleTextInputState(DenialTextInputState input) {
     final previous = _lastTextInput;
@@ -1056,11 +1065,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       case MobileBackTarget.keyboard:
         // A user dismissal, as when the keyboard is dragged closed: the
         // application learns its editor's panel was dismissed.
-        final input = _lastTextInput;
-        if (input != null && input.active) {
-          _bridge.dismissKeyboardPanel(input.activationSerial);
-        }
-        closeEdgePanel();
+        dismissEdgePanel();
+      case MobileBackTarget.systemOverlay:
+        return dismissSystemOverlay();
       case MobileBackTarget.shade:
         closeQuickSettings();
       case MobileBackTarget.overview:
@@ -1070,6 +1077,15 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
         if (window == null) return false;
         _platform.navigateBack(window);
     }
+    return true;
+  }
+
+  /// Sends Back to Denial's own dialog, which cancels it. Returns false when
+  /// none is up.
+  bool dismissSystemOverlay() {
+    final overlay = state.systemOverlay;
+    if (overlay == null || state.lockLayerVisible) return false;
+    _platform.navigateBack(overlay);
     return true;
   }
 
@@ -1272,7 +1288,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   /// оболочка свернула сама (приложение оставили ради другого, оно вышло из
   /// Split View), уже не впереди.
   void _followNativeMinimize(int windowId) {
-    if (ref.read(referenceShellPresentationProvider) !=
+    if (ref.read(effectiveShellPresentationProvider) !=
         ReferenceShellProfile.mobile) {
       return;
     }
@@ -1554,7 +1570,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   /// ([openOverview]); the home pill's quick switch keeps this order, so the
   /// app used before is always one swipe away.
   void _arrangeDeck() {
-    if (ref.read(referenceShellPresentationProvider) !=
+    if (ref.read(effectiveShellPresentationProvider) !=
             ReferenceShellProfile.mobile ||
         _deck.presenting.value) {
       return;
@@ -1984,6 +2000,36 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     );
   }
 
+  /// Dismisses the software keyboard as a user action, informing any active
+  /// editor that its panel was dismissed.
+  void dismissEdgePanel() {
+    if (!state.edgePanelVisible &&
+        !state.edgePanelDragged &&
+        !state.edgePanelDragActive &&
+        !state.edgePanelScrollActive) {
+      return;
+    }
+    final input = _lastTextInput;
+    if (input != null && input.active) {
+      _dismissKeyboard(input.activationSerial);
+    }
+    closeEdgePanel();
+  }
+
+  /// The user closed the keyboard over an editor. A shell field lets go of
+  /// focus, as a field with no keyboard cannot be typed into on a phone; a
+  /// tap focuses it and brings the keyboard back. An application's editor
+  /// decides for itself.
+  void _dismissKeyboard(int activationSerial) {
+    _bridge.dismissKeyboardPanel(activationSerial);
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus?.context?.findAncestorStateOfType<EditableTextState>() != null) {
+      // Back to what had focus before the field, such as the lock screen
+      // that takes Enter.
+      focus!.unfocus(disposition: UnfocusDisposition.previouslyFocusedChild);
+    }
+  }
+
   void closeEdgePanel() {
     if (!state.edgePanelVisible &&
         !state.edgePanelDragged &&
@@ -2027,6 +2073,33 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       return;
     }
     state = state.copyWith(edgePanelScrollActive: false);
+  }
+
+  /// A swipe from the bottom edge over a full-screen app brings the tucked
+  /// gesture pills back without acting; they step aside again unless a
+  /// finger takes them in time.
+  void revealGesturePills() {
+    if (!state.gesturePillsTucked) return;
+    state = state.copyWith(gesturePillsRevealed: true);
+    _scheduleGesturePillsTuck();
+  }
+
+  /// A finger on revealed pills keeps them; lifting it starts the wait again.
+  void holdGesturePills(bool held) {
+    if (!state.gesturePillsRevealed) return;
+    _gesturePillsTuckTimer?.cancel();
+    _gesturePillsTuckTimer = null;
+    if (!held) _scheduleGesturePillsTuck();
+  }
+
+  void _scheduleGesturePillsTuck() {
+    _gesturePillsTuckTimer?.cancel();
+    _gesturePillsTuckTimer = Timer(_gesturePillsRevealTime, () {
+      _gesturePillsTuckTimer = null;
+      if (state.gesturePillsRevealed) {
+        state = state.copyWith(gesturePillsRevealed: false);
+      }
+    });
   }
 
   void setOskShortcuts(bool shown) {
@@ -2113,7 +2186,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     if (!shouldOpen &&
         _edgePanelDragStartedOpen &&
         _edgePanelDismissalSerial != null) {
-      _bridge.dismissKeyboardPanel(_edgePanelDismissalSerial!);
+      _dismissKeyboard(_edgePanelDismissalSerial!);
     }
     _edgePanelDismissalSerial = null;
     _edgePanelDragStartedOpen = false;
@@ -2186,6 +2259,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       edgePanelViewportScroll: _edgePanelViewportScroll.value,
       topInset: topInset,
       appsMoving: _deck.presenting.value,
+      resizeApps: ref.read(shellSettingsProvider).osk.resizeApps,
       overLockWindow: ref.read(overLockWindowProvider),
       sceneOrigin: split?.phoneRect.topLeft ?? Offset.zero,
       composer: split == null ? null : ref.read(phoneDeskInputComposerProvider),

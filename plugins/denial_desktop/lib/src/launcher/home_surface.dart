@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart'
+    show DragStartBehavior, LongPressGestureRecognizer;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show Ticker, TickerCallback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -95,11 +97,9 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
   /// The press that dismissed a resize frame does nothing else.
   bool _swallowTap = false;
 
-  /// A press held still on the background opens the page editor; moving
-  /// farther than this cancels it.
-  static const double _holdSlop = 18;
-  Timer? _backgroundHold;
-  Offset _holdStart = Offset.zero;
+  /// Without a second page to scroll to, the vertical drag would win on
+  /// pointer down unless the background hold also joined the gesture arena.
+  LongPressGestureRecognizer? _backgroundHold;
 
   /// The page editor is open.
   bool _editing = false;
@@ -147,7 +147,7 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
   @override
   void dispose() {
     _locator.detach(_iconFor);
-    _backgroundHold?.cancel();
+    _backgroundHold?.dispose();
     _drawer.dispose();
     _search.dispose();
     drag.dispose();
@@ -161,7 +161,8 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
     _pointer = null;
     _heldWidget = null;
     _taps.reset();
-    _backgroundHold?.cancel();
+    _backgroundHold?.dispose();
+    _backgroundHold = null;
     _sheetDrag = null;
     // Still on screen, as under the recents gesture: the drawer and search
     // slide away.
@@ -350,17 +351,17 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
         folders.open.value == null &&
         !_onItem(event.position);
     _taps.down(event, onBackground: onBackground);
-    _backgroundHold?.cancel();
     if (onBackground) {
-      _holdStart = event.position;
-      _backgroundHold = Timer(HomeSlidingTile.holdDuration, _openEditor);
+      _backgroundHold ??= LongPressGestureRecognizer(
+        duration: HomeSlidingTile.holdDuration,
+      )..onLongPress = _openEditor;
+      _backgroundHold!.addPointer(event);
     }
   }
 
   void _openEditor() {
-    _backgroundHold = null;
     if (!mounted || grid == null || _geometry == null) return;
-    ref.read(hapticsServiceProvider).pulse();
+    ref.read(hapticsServiceProvider).heavyClick();
     _taps.reset();
     setState(() => _editing = true);
   }
@@ -368,9 +369,6 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
   void _pointerMove(PointerMoveEvent event) {
     if (event.pointer != _pointer) return;
     _taps.move(event);
-    if ((event.position - _holdStart).distance > _holdSlop) {
-      _backgroundHold?.cancel();
-    }
     final held = _heldWidget;
     if (held != null &&
         !drag.active &&
@@ -392,7 +390,6 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
     if (event.pointer != _pointer) return;
     _pointer = null;
     _heldWidget = null;
-    _backgroundHold?.cancel();
     if (drag.active) {
       drag.move(event.position);
       drag.end(cancelled: event is PointerCancelEvent);
@@ -408,9 +405,14 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
     final grid = this.grid;
     final geometry = _geometry;
     if (grid == null || geometry == null) return false;
-    final cell = geometry.cellAt(globalToGrid(global), grid.page);
-    return cell != null &&
-        HomeGridLayout.anchorForCell(cell, grid.slots) != null;
+    final point = globalToGrid(global);
+    final cell = geometry.cellAt(point, grid.page);
+    if (cell == null) return false;
+    // Drop targets include half the gap around each cell. A press between
+    // tiles belongs to the background, even on a full page.
+    final anchor = HomeGridLayout.anchorForCell(cell, grid.slots);
+    return anchor != null &&
+        geometry.itemRect(anchor, grid.slots[anchor]!).contains(point);
   }
 
   bool _onResizeFrame(Offset global) {
@@ -472,7 +474,10 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
     _sheetDrag = _sheetsAllowed
         ? HomeSheetDrag(drawerAllowed: _drawerAllowed)
         : null;
-    if (_sheetDrag != null) _backgroundHold?.cancel();
+    if (_sheetDrag != null) {
+      _backgroundHold?.dispose();
+      _backgroundHold = null;
+    }
   }
 
   void _sheetDragUpdate(DragUpdateDetails details) {
@@ -741,8 +746,10 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
       duration: const Duration(milliseconds: 200),
       child: IgnorePointer(ignoring: _editing, child: grid),
     );
+    // Include the movement that won the drag when deciding up or down.
     final content = GestureDetector(
       behavior: HitTestBehavior.translucent,
+      dragStartBehavior: DragStartBehavior.down,
       onVerticalDragStart: _sheetDragStart,
       onVerticalDragUpdate: _sheetDragUpdate,
       onVerticalDragEnd: _sheetDragEnd,

@@ -317,7 +317,9 @@ enum ShortcutActionKind : ubyte {
   ResizeShrinkHeight = 57,
   ResetWindowHeight = 58,
   ResetWindowWidth = 59,
-  CyclePresetWindowWidth = 60
+  CyclePresetWindowWidth = 60,
+  FocusNextMonitor = 61,
+  FocusPreviousMonitor = 62
 }
 
 enum ShortcutInputKind : ubyte {
@@ -642,6 +644,12 @@ table Window {
   // and below them). Absent when unknown or too many. The shell evaluates a
   // window's backdrop material only where it can show.
   translucent_rects:[WireRect];
+  // Appended for compatibility. The layer surface is the always-on picture
+  // (denial-ambient-v1): the shell shows it only on the always-on display,
+  // never as a layer. ambient_frame is the frame its picture answers, zero
+  // before its first; a new one is a new picture.
+  ambient:bool;
+  ambient_frame:uint;
 }
 
 table WindowSnapshot {
@@ -836,6 +844,17 @@ table CursorPosition {
   y:double;
 }
 
+enum TextInputEnterAction : ubyte {
+  Default = 0,
+  Newline = 1,
+  Go = 2,
+  Search = 3,
+  Send = 4,
+  Next = 5,
+  Done = 6,
+  Previous = 7,
+}
+
 // Native-authoritative editor and software-keyboard state. An active editor
 // is the protocol-level answer to whether the focused control accepts text;
 // input_panel_visible additionally respects explicit client show/hide hints.
@@ -859,6 +878,8 @@ table TextInputState {
   // True when text_before_cursor reaches the start of the editor's reported
   // surrounding text.
   text_before_cursor_at_start:bool;
+  // Visual and semantic role of the software keyboard's Enter key.
+  enter_action:TextInputEnterAction = Default;
 }
 
 // KeyboardCommand.flags: bit 0 means Ctrl is held; bit 1 is key press; bit 2

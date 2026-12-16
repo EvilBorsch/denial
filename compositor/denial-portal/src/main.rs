@@ -2,6 +2,8 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod access;
+mod app_chooser;
+mod inhibit;
 mod location;
 mod remote_desktop;
 
@@ -233,7 +235,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     {
         use tracing_subscriber::prelude::*;
 
-        let filter = denial_core::log_filter::LogFilter::from_default_env_or("info");
+        // zbus wraps every method call in an info span holding the whole
+        // message header, which would prefix each line an interface logs.
+        let filter = denial_core::log_filter::LogFilter::from_default_env_or("info,zbus=warn");
         tracing_subscriber::registry()
             .with(
                 tracing_subscriber::fmt::layer()
@@ -247,6 +251,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (socket, initial) = connect_to_compositor(CONNECT_TIMEOUT)?;
     let socket = Arc::new(socket);
     let broker = Arc::new(remote_desktop::EisBroker::new(Arc::clone(&socket)));
+    let inhibitors = Arc::new(inhibit::Inhibitors::new(Arc::clone(&socket)));
     let cache = Arc::new(RwLock::new(Cache { snapshot: initial }));
     let connection = ConnectionBuilder::session()?
         .method_timeout(FRONTEND_CALL_TIMEOUT)
@@ -265,9 +270,52 @@ fn main() -> Result<(), Box<dyn Error>> {
         )?
         .serve_at(
             OBJECT_PATH,
+            app_chooser::AppChooserInterface::new(dialog.clone()),
+        )?
+        .serve_at(
+            OBJECT_PATH,
             remote_desktop::RemoteDesktopInterface::new(dialog, Arc::clone(&broker)),
         )?
+        .serve_at(
+            OBJECT_PATH,
+            inhibit::InhibitInterface {
+                inhibitors: Arc::clone(&inhibitors),
+            },
+        )?
+        .serve_at(
+            inhibit::SCREEN_SAVER_PATHS[0],
+            inhibit::ScreenSaverInterface {
+                inhibitors: Arc::clone(&inhibitors),
+            },
+        )?
+        .serve_at(
+            inhibit::SCREEN_SAVER_PATHS[1],
+            inhibit::ScreenSaverInterface {
+                inhibitors: Arc::clone(&inhibitors),
+            },
+        )?
         .build()?;
+    inhibit::watch_owners(&connection, Arc::clone(&inhibitors))?;
+    // Another desktop's screensaver may hold the name; it keeps it.
+    match connection.request_name_with_flags(
+        inhibit::SCREEN_SAVER_NAME,
+        zbus::fdo::RequestNameFlags::DoNotQueue.into(),
+    ) {
+        Ok(
+            zbus::fdo::RequestNameReply::PrimaryOwner | zbus::fdo::RequestNameReply::AlreadyOwner,
+        ) => {
+            info!(
+                name = inhibit::SCREEN_SAVER_NAME,
+                "serving screensaver inhibitors"
+            );
+        }
+        Ok(reply) => warn!(
+            name = inhibit::SCREEN_SAVER_NAME,
+            ?reply,
+            "another program owns the name"
+        ),
+        Err(error) => warn!(%error, name = inhibit::SCREEN_SAVER_NAME, "could not own the name"),
+    }
     info!(
         service = SERVICE_NAME,
         revision = initial.revision,
@@ -284,7 +332,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 /// `--dialog PROGRAM`: the program Access requests start as
-/// `PROGRAM --access`.
+/// `PROGRAM --access`, and app choices as `PROGRAM --app-chooser`.
 fn dialog_argument() -> Result<PathBuf, Box<dyn Error>> {
     let mut dialog = PathBuf::from(DEFAULT_DIALOG_PROGRAM);
     let mut arguments = std::env::args_os().skip(1);
@@ -321,12 +369,20 @@ fn receive_updates(
     broker: &remote_desktop::EisBroker,
 ) -> Result<(), Box<dyn Error>> {
     loop {
-        let Some((message, descriptor)) = receive_message(socket.as_raw_fd())? else {
-            return Err(io::Error::new(
-                io::ErrorKind::ConnectionReset,
-                "Denial compositor disconnected from portal backend",
-            )
-            .into());
+        // The compositor going away ends the session: exit cleanly, so a
+        // service manager does not count it as a failure. D-Bus activation
+        // starts the backend again for the next session.
+        let (message, descriptor) = match receive_message(socket.as_raw_fd()) {
+            Ok(Some(received)) => received,
+            Ok(None) => {
+                info!("Denial compositor disconnected; portal backend stopping");
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
+                info!("Denial compositor disconnected; portal backend stopping");
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
         };
         let snapshot = match message {
             ServerMessage::ThemeSnapshot(snapshot) => snapshot,

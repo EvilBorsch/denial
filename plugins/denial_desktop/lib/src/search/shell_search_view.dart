@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:denial_flutter_sdk/applications.dart';
 import 'package:denial_flutter_sdk/effects.dart';
+import 'package:denial_flutter_sdk/input.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/motion.dart';
 import 'package:denial_flutter_sdk/rendering.dart';
@@ -510,22 +511,25 @@ class ShellSearchField extends StatelessWidget {
                     child!,
                   ],
                 ),
-                child: EditableText(
-                  controller: controller,
+                child: KeyboardOnTap(
                   focusNode: focusNode,
-                  mouseCursor: ShellMouseCursors.text,
-                  maxLines: 1,
-                  keyboardType: TextInputType.text,
-                  textInputAction: TextInputAction.search,
-                  // Keep the focus on submit: the surface stays open when
-                  // Enter finds nothing.
-                  onEditingComplete: () {},
-                  onSubmitted: (_) => onSubmitted(),
-                  style: textStyle.copyWith(color: colors.textPrimary),
-                  cursorColor: theme.accentPalette.primary,
-                  backgroundCursorColor: colors.textSecondary,
-                  selectionColor: theme.accentPalette.selection,
-                  inputFormatters: _inputFormatters,
+                  child: EditableText(
+                    controller: controller,
+                    focusNode: focusNode,
+                    mouseCursor: ShellMouseCursors.text,
+                    maxLines: 1,
+                    keyboardType: TextInputType.text,
+                    textInputAction: TextInputAction.search,
+                    // Keep the focus on submit: the surface stays open when
+                    // Enter finds nothing.
+                    onEditingComplete: () {},
+                    onSubmitted: (_) => onSubmitted(),
+                    style: textStyle.copyWith(color: colors.textPrimary),
+                    cursorColor: theme.accentPalette.primary,
+                    backgroundCursorColor: colors.textSecondary,
+                    selectionColor: theme.accentPalette.selection,
+                    inputFormatters: _inputFormatters,
+                  ),
                 ),
               ),
             ),

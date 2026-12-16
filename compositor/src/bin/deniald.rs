@@ -29,6 +29,8 @@ mod fingerprint_verify;
 mod user_verify;
 #[path = "deniald/flutter_event_loop.rs"]
 mod flutter_event_loop;
+#[path = "deniald/fcitx_keyboard.rs"]
+mod fcitx_keyboard;
 #[path = "deniald/flutter_launcher.rs"]
 mod flutter_launcher;
 #[path = "deniald/flutter_runtime.rs"]
@@ -196,7 +198,6 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::session::libseat::{LibSeatSession, LibSeatSessionNotifier};
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{UdevBackend, UdevEvent};
-use smithay::output::Mode as OutputMode;
 use smithay::reexports::calloop::channel::Sender;
 use smithay::reexports::calloop::{Dispatcher, EventLoop, RegistrationToken};
 use smithay::reexports::calloop::{Interest, Mode as PollMode, PostAction, generic::Generic};
@@ -234,9 +235,8 @@ use flutter_session::{
 use flutter_settings_sync::{
     ResidentGeometry, apply_automatic_orientation, apply_resident_output_geometry,
     send_flutter_window_event, synchronize_fingerprint_unlock, synchronize_flutter_window_commands,
-    synchronize_flutter_window_management, synchronize_resident_flutter_geometry_state,
-    synchronize_settings, synchronize_shortcut_preset, synchronize_stay_awake,
-    synchronize_system_bar_configuration, synchronize_window_corners,
+    synchronize_flutter_window_management, synchronize_settings, synchronize_shortcut_preset,
+    synchronize_stay_awake, synchronize_system_bar_configuration, synchronize_window_corners,
 };
 use hotplug_transaction::{
     HotplugProgress, ScanoutKey, ScanoutOrigin, plan_reconcile,
