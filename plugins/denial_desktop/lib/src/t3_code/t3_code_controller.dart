@@ -22,6 +22,7 @@ class T3CodeController extends Notifier<T3IslandState> {
   final T3CodeClient _client = T3CodeClient();
   Timer? _reconnectTimer;
   Timer? _noticeTimer;
+  Timer? _peekTimer;
   int _stoppedPollStreak = 0;
   T3InstallPaths? _paths;
   Future<bool>? _connectFuture;
@@ -49,6 +50,7 @@ class T3CodeController extends Notifier<T3IslandState> {
     ref.onDispose(() {
       _reconnectTimer?.cancel();
       _noticeTimer?.cancel();
+      _peekTimer?.cancel();
       unawaited(_client.dispose());
     });
 
@@ -305,8 +307,13 @@ class T3CodeController extends Notifier<T3IslandState> {
       debugPrint('T3CodeController startVoiceStream failed: $error');
       if (ref.mounted) {
         state = state.copyWith(voicePhase: T3VoicePhase.idle);
+        final detail = error is StateError
+            ? error.message
+            : error.toString().replaceFirst('Exception: ', '');
         _showTransientNotice(
-          'Ошибка запуска микрофона или GigaAM',
+          detail.isNotEmpty
+              ? detail
+              : 'Ошибка запуска микрофона или GigaAM',
           isError: true,
         );
       }
@@ -486,17 +493,38 @@ class T3CodeController extends Notifier<T3IslandState> {
   }
 
   void expand({String? threadId}) {
+    _peekTimer?.cancel();
     final target = threadId ?? state.primaryThread?.id;
     final unread = Set<String>.of(state.unreadCompletedThreadIds);
     if (target != null) unread.remove(target);
     state = state.copyWith(
       expanded: true,
       selectedThreadId: target,
+      clearPeekThreadId: true,
+      bubbleDismissed: false,
       unreadCompletedThreadIds: unread,
     );
     if (target != null) {
       _ensureThreadDetail(target);
     }
+  }
+
+  void dismissPeek() {
+    _peekTimer?.cancel();
+    if (state.peekThreadId != null) {
+      state = state.copyWith(clearPeekThreadId: true);
+    }
+  }
+
+  /// Hides the floating bubble for currently finished unread threads without
+  /// stopping any running agent.
+  void dismissBubble() {
+    _peekTimer?.cancel();
+    state = state.copyWith(
+      clearPeekThreadId: true,
+      unreadCompletedThreadIds: const <String>{},
+      bubbleDismissed: true,
+    );
   }
 
   void selectThread(String threadId) {
@@ -622,21 +650,34 @@ class T3CodeController extends Notifier<T3IslandState> {
 
   void _ensureThreadDetail(String threadId) {
     _client.subscribeThread(threadId, _handleThreadEvent);
-    final paths = _paths;
-    if (paths != null) {
-      unawaited(
-        _client.fetchThreadDetailHttp(paths, threadId).then((snapshot) {
-          if (!ref.mounted || snapshot == null) return;
-          final proj = snapshot['projection'];
-          if (proj is Map && state.selectedThreadId == threadId) {
-            final detail = _parseThreadProjection(
-              threadId,
-              Map<String, dynamic>.from(proj),
-            );
-            state = state.copyWith(selectedThreadDetail: detail);
-          }
-        }),
-      );
+    unawaited(
+      _client.fetchThreadProjection(threadId).then((snapshot) {
+        if (!ref.mounted || snapshot == null) return;
+        final proj = snapshot['projection'] is Map
+            ? Map<String, dynamic>.from(snapshot['projection'] as Map)
+            : snapshot;
+        if (state.selectedThreadId == threadId ||
+            state.primaryThread?.id == threadId ||
+            state.peekThreadId == threadId) {
+          final detail = _parseThreadProjection(threadId, proj);
+          state = state.copyWith(selectedThreadDetail: detail);
+        }
+      }),
+    );
+  }
+
+  void _syncActiveThreadSubscription() {
+    if (state.expanded && state.selectedThreadId != null) {
+      _client.subscribeThread(state.selectedThreadId, _handleThreadEvent);
+      return;
+    }
+    final running = _threadById.values
+        .where((t) => t.isRunning)
+        .toList(growable: false)
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    if (running.isNotEmpty) {
+      final leadId = running.first.id;
+      _client.subscribeThread(leadId, _handleThreadEvent);
     }
   }
 
@@ -672,6 +713,7 @@ class T3CodeController extends Notifier<T3IslandState> {
           }
         }
         _publishShellCollections();
+        _syncActiveThreadSubscription();
 
       case 'project.updated':
         final p = item['project'];
@@ -701,25 +743,25 @@ class T3CodeController extends Notifier<T3IslandState> {
           _publishShellCollections();
           return;
         }
-        final prevStatus = _previousStatuses[summary.id];
-        _previousStatuses[summary.id] = summary.status;
-        _threadById[summary.id] = summary;
+        _applyThreadUpdate(summary);
 
-        // Detect transition from active/running -> completed or waiting!
-        final justFinished =
-            prevStatus != null &&
-            prevStatus.isActive &&
-            (summary.status == T3ThreadStatus.completed ||
-                summary.status == T3ThreadStatus.failed ||
-                summary.status == T3ThreadStatus.interrupted);
-        final justNeedsInput =
-            summary.needsAttention && prevStatus != T3ThreadStatus.waiting;
-
-        _publishShellCollections(
-          autoExpandThreadId: (justFinished || justNeedsInput)
-              ? summary.id
-              : null,
+      case 'thread.patched':
+        final location = item['location']?.toString();
+        final tid = item['threadId']?.toString();
+        final patch = item['patch'];
+        if (tid == null || tid.isEmpty || patch is! Map) return;
+        if (location == 'archive') {
+          _threadById.remove(tid);
+          _publishShellCollections();
+          return;
+        }
+        final existing = _threadById[tid];
+        if (existing == null) return;
+        final patched = _applyThreadPatch(
+          existing,
+          Map<String, dynamic>.from(patch),
         );
+        _applyThreadUpdate(patched);
 
       case 'thread.removed':
         final tid = item['threadId']?.toString();
@@ -731,36 +773,176 @@ class T3CodeController extends Notifier<T3IslandState> {
     }
   }
 
-  void _publishShellCollections({String? autoExpandThreadId}) {
+  void _applyThreadUpdate(T3ThreadSummary summary) {
+    final prevStatus = _previousStatuses[summary.id];
+    _previousStatuses[summary.id] = summary.status;
+    _threadById[summary.id] = summary;
+
+    final justFinished =
+        prevStatus != null &&
+        prevStatus.isActive &&
+        (summary.status == T3ThreadStatus.completed ||
+            summary.status == T3ThreadStatus.failed ||
+            summary.status == T3ThreadStatus.interrupted);
+    final justNeedsInput =
+        summary.needsAttention && prevStatus != T3ThreadStatus.waiting;
+    final justStarted =
+        summary.isRunning && (prevStatus == null || !prevStatus.isActive);
+
+    _publishShellCollections(
+      peekThreadId: (justFinished || justNeedsInput) ? summary.id : null,
+      unhideBubble: justStarted || justFinished || justNeedsInput,
+    );
+    if (justStarted || summary.isRunning) {
+      _syncActiveThreadSubscription();
+    }
+  }
+
+  @visibleForTesting
+  static T3ThreadSummary applyThreadPatch(
+    T3ThreadSummary existing,
+    Map<String, dynamic> patch, {
+    Map<String, T3ProjectInfo> projects = const <String, T3ProjectInfo>{},
+  }) {
+    String? title;
+    if (patch.containsKey('title') && patch['title'] is String) {
+      final t = (patch['title'] as String).trim();
+      if (t.isNotEmpty) title = t;
+    }
+    T3ThreadStatus? status;
+    if (patch.containsKey('activityRunStatus') || patch.containsKey('status')) {
+      final rawStatus =
+          patch['activityRunStatus']?.toString() ??
+          patch['status']?.toString();
+      status = T3ThreadStatus.parse(rawStatus);
+    }
+    DateTime? updatedAt;
+    for (final key in const <String>[
+      'updatedAt',
+      'latestRunCompletedAt',
+      'latestRunStartedAt',
+    ]) {
+      final raw = patch[key]?.toString();
+      if (raw != null) {
+        final dt = DateTime.tryParse(raw);
+        if (dt != null) {
+          updatedAt = dt;
+          break;
+        }
+      }
+    }
+    final hasActiveRun = patch.containsKey('activeRunId');
+    final activeRunId = patch['activeRunId']?.toString();
+    final hasLastError = patch.containsKey('lastError');
+    final lastError = patch['lastError']?.toString();
+    final hasPending = patch.containsKey('pendingRuntimeRequest');
+    String? pendingQuestion;
+    if (hasPending) {
+      final req = patch['pendingRuntimeRequest'];
+      if (req is Map) {
+        pendingQuestion =
+            req['title']?.toString() ??
+            req['summary']?.toString() ??
+            'Требуется ответ';
+      }
+    }
+    final hasLatestMsg = patch.containsKey('latestVisibleMessage');
+    final latestMsg = _extractLatestMessageText(patch['latestVisibleMessage']);
+    String? model;
+    if (patch['modelSelection'] is Map) {
+      model = (patch['modelSelection'] as Map)['model']?.toString();
+    }
+    final projectId = patch['projectId']?.toString() ?? existing.projectId;
+    final project = projects[projectId];
+
+    return existing.copyWith(
+      title: title,
+      status: status,
+      updatedAt: updatedAt,
+      projectTitle: project?.title,
+      workspaceRoot: project?.workspaceRoot,
+      activeRunId: activeRunId,
+      clearActiveRunId:
+          hasActiveRun && (activeRunId == null || activeRunId.isEmpty),
+      providerInstanceId: patch['providerInstanceId']?.toString(),
+      model: model,
+      lastError: lastError,
+      clearLastError: hasLastError && (lastError == null || lastError.isEmpty),
+      pendingQuestion: pendingQuestion,
+      clearPendingQuestion: hasPending && pendingQuestion == null,
+      latestVisibleMessage: latestMsg,
+      clearLatestVisibleMessage: hasLatestMsg && latestMsg == null,
+    );
+  }
+
+  T3ThreadSummary _applyThreadPatch(
+    T3ThreadSummary existing,
+    Map<String, dynamic> patch,
+  ) => applyThreadPatch(existing, patch, projects: _projectById);
+
+  static String? _extractLatestMessageText(Object? raw) {
+    if (raw is String) {
+      final t = raw.trim();
+      return t.isEmpty ? null : t;
+    }
+    if (raw is Map) {
+      final t =
+          (raw['text'] ?? raw['preview'] ?? raw['summary'])?.toString().trim() ??
+          '';
+      return t.isEmpty ? null : t;
+    }
+    return null;
+  }
+
+  void _publishShellCollections({
+    String? peekThreadId,
+    bool unhideBubble = false,
+  }) {
     final projects = _projectById.values.toList(growable: false);
     final threads = _threadById.values.toList(growable: false);
     final unread = Set<String>.of(state.unreadCompletedThreadIds);
 
-    var shouldExpand = state.expanded;
+    var nextPeekId = state.peekThreadId;
     var selectedId = state.selectedThreadId;
 
-    if (autoExpandThreadId != null) {
-      // Auto-expand the Dynamic Island when a thread finishes answering!
-      if (!state.isVoiceActive) {
-        shouldExpand = true;
-        selectedId = autoExpandThreadId;
-        _ensureThreadDetail(autoExpandThreadId);
-      } else {
-        unread.add(autoExpandThreadId);
+    if (peekThreadId != null) {
+      unread.add(peekThreadId);
+      // Show a non-intrusive 6-second glass peek next to the bubble instead of
+      // forcing a focus-stealing modal over video/apps.
+      if (!state.expanded && !state.isVoiceActive) {
+        nextPeekId = peekThreadId;
+        selectedId = peekThreadId;
+        _ensureThreadDetail(peekThreadId);
+        _peekTimer?.cancel();
+        _peekTimer = Timer(const Duration(seconds: 6), () {
+          if (!ref.mounted) return;
+          if (state.peekThreadId == peekThreadId) {
+            state = state.copyWith(clearPeekThreadId: true);
+          }
+        });
+      } else if (state.expanded && state.selectedThreadId == peekThreadId) {
+        unread.remove(peekThreadId);
+        _ensureThreadDetail(peekThreadId);
       }
     }
 
     state = state.copyWith(
       projects: projects,
       threads: threads,
-      expanded: shouldExpand,
       selectedThreadId: selectedId,
+      peekThreadId: nextPeekId,
+      bubbleDismissed: unhideBubble ? false : state.bubbleDismissed,
       unreadCompletedThreadIds: unread,
     );
   }
 
   void _handleThreadEvent(String threadId, Map<String, dynamic> item) {
-    if (!ref.mounted || state.selectedThreadId != threadId) return;
+    if (!ref.mounted) return;
+    final tracked =
+        state.selectedThreadId == threadId ||
+        state.primaryThread?.id == threadId ||
+        state.peekThreadId == threadId;
+    if (!tracked) return;
     final kind = item['kind']?.toString();
     if (kind == 'snapshot') {
       final proj = item['projection'];
@@ -777,11 +959,7 @@ class T3CodeController extends Notifier<T3IslandState> {
       final event = item['event'];
       if (event is! Map) return;
       final type = event['type']?.toString() ?? '';
-      // Incrementally merge streaming turn-item updates or refresh projection.
-      if (type == 'turn-item.updated' ||
-          type == 'turn-item.created' ||
-          type == 'message.created' ||
-          type == 'message.updated') {
+      if (type == 'turn-item.updated' || type == 'turn-item.created') {
         final payload = event['payload'];
         if (payload is Map) {
           final rawItem = payload['turnItem'] ?? payload['item'] ?? payload;
@@ -794,24 +972,46 @@ class T3CodeController extends Notifier<T3IslandState> {
           }
         }
       }
-      if (type == 'run.updated' || type == 'run.created') {
-        final paths = _paths;
-        if (paths != null) {
-          unawaited(
-            _client.fetchThreadDetailHttp(paths, threadId).then((snap) {
-              if (!ref.mounted || snap == null) return;
-              final proj = snap['projection'];
-              if (proj is Map && state.selectedThreadId == threadId) {
-                state = state.copyWith(
-                  selectedThreadDetail: _parseThreadProjection(
-                    threadId,
-                    Map<String, dynamic>.from(proj),
-                  ),
-                );
-              }
-            }),
-          );
+      if (type == 'message.created' || type == 'message.updated') {
+        final payload = event['payload'];
+        if (payload is Map) {
+          final rawMsg = payload['message'] is Map
+              ? Map<String, dynamic>.from(payload['message'] as Map)
+              : Map<String, dynamic>.from(payload);
+          final text = rawMsg['text']?.toString() ?? '';
+          if (text.trim().isNotEmpty) {
+            final role = rawMsg['role']?.toString();
+            final msgId = rawMsg['id']?.toString() ?? 'msg-${text.hashCode}';
+            _upsertDetailItem(
+              threadId,
+              T3TurnActivity(
+                id: msgId,
+                kind: role == 'user'
+                    ? T3ActivityKind.user
+                    : T3ActivityKind.assistant,
+                text: text,
+                streaming: rawMsg['streaming'] == true,
+              ),
+            );
+            return;
+          }
         }
+      }
+      if (type == 'run.updated' || type == 'run.created') {
+        unawaited(
+          _client.fetchThreadProjection(threadId).then((snap) {
+            if (!ref.mounted || snap == null) return;
+            final proj = snap['projection'] is Map
+                ? Map<String, dynamic>.from(snap['projection'] as Map)
+                : snap;
+            if (state.selectedThreadId == threadId ||
+                state.primaryThread?.id == threadId) {
+              state = state.copyWith(
+                selectedThreadDetail: _parseThreadProjection(threadId, proj),
+              );
+            }
+          }),
+        );
       }
     }
   }
@@ -856,7 +1056,9 @@ class T3CodeController extends Notifier<T3IslandState> {
     if (id.isEmpty) return null;
     // Skip hidden subagent child threads; keep top-level threads only.
     final lineage = raw['lineage'];
-    if (lineage is Map && lineage['kind'] == 'subagent') {
+    if (lineage is Map &&
+        (lineage['relationshipToParent'] == 'subagent' ||
+            lineage['kind'] == 'subagent')) {
       return null;
     }
     final projectId = raw['projectId']?.toString() ?? '';
@@ -882,6 +1084,9 @@ class T3CodeController extends Notifier<T3IslandState> {
               pendingReq['summary']?.toString() ??
               'Требуется ответ')
         : null;
+    final latestVisibleMessage = _extractLatestMessageText(
+      raw['latestVisibleMessage'],
+    );
 
     return T3ThreadSummary(
       id: id,
@@ -896,6 +1101,7 @@ class T3CodeController extends Notifier<T3IslandState> {
       model: model,
       lastError: raw['lastError']?.toString(),
       pendingQuestion: pendingQuestion,
+      latestVisibleMessage: latestVisibleMessage,
       createdByDenial: _denialCreatedThreadIds.contains(id),
     );
   }

@@ -81,11 +81,13 @@ class T3CodeClient {
   Process? _recorderProcess;
   WebSocket? _voiceSocket;
   StreamSubscription<List<int>>? _recorderSub;
+  StreamSubscription<List<int>>? _recorderErrSub;
   StreamSubscription<dynamic>? _voiceSub;
   final BytesBuilder _pcmOverflow = BytesBuilder(copy: false);
   final BytesBuilder _pcmBackup = BytesBuilder(copy: false);
   Completer<String>? _voiceFinishCompleter;
   bool _voiceReady = false;
+  bool _voiceUseHttpOnly = false;
   bool _disposed = false;
 
   String get origin => _origin;
@@ -830,24 +832,149 @@ class T3CodeClient {
     return parsed;
   }
 
-  /// Fetches a thread's detailed projection over HTTP as a fallback or
-  /// immediate snapshot.
-  Future<Map<String, dynamic>?> fetchThreadDetailHttp(
-    T3InstallPaths paths,
-    String threadId,
-  ) async {
+  /// Fetches a thread's detailed projection via Effect RPC
+  /// (`orchestration.getThreadProjection`).
+  Future<Map<String, dynamic>?> fetchThreadProjection(String threadId) async {
+    if (!rpcConnected) return null;
     try {
-      return await _httpJson(
-        'GET',
-        '/api/orchestration/threads/${Uri.encodeComponent(threadId)}',
-        paths: paths,
-        extraHeaders: const <String, String>{
-          'x-t3-orchestration-protocol': _protocolVersion,
-        },
+      final result = await callRpc(
+        'orchestration.getThreadProjection',
+        <String, Object>{'threadId': threadId},
+        timeout: const Duration(seconds: 12),
       );
-    } catch (_) {
-      return null;
+      if (result is Map<String, dynamic>) return result;
+      if (result is Map) return Map<String, dynamic>.from(result);
+    } catch (_) {}
+    return null;
+  }
+
+  /// Ensures `hot-bundles/node_modules/{transcribe-cpp,koffi,@transcribe-cpp}`
+  /// exists so OTA hot-bundle speech workers can resolve `transcribe-cpp`
+  /// outside `app.asar`.
+  Future<void> _ensureHotBundleSpeechModules(T3InstallPaths paths) async {
+    final hotRoot = Directory('${paths.stateDir}/hot-bundles');
+    if (!hotRoot.existsSync()) return;
+    final marker = File('${hotRoot.path}/node_modules/transcribe-cpp/package.json');
+    if (marker.existsSync()) return;
+    final asarFile = File(_packagedAppAsar);
+    if (!asarFile.existsSync()) return;
+    try {
+      final script = r'''
+import json, os, sys
+asar_path, unpacked_nm, dest_nm = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(dest_nm, exist_ok=True)
+with open(asar_path, 'rb') as f:
+    prefix = f.read(16)
+    json_size = int.from_bytes(prefix[12:16], 'little')
+    header = json.loads(f.read(json_size))
+    data_offset = 16 + ((json_size + 3) & ~3)
+    def extract(node, rel, out_path):
+        if 'files' in node:
+            os.makedirs(out_path, exist_ok=True)
+            for k, v in node['files'].items():
+                extract(v, rel + [k], os.path.join(out_path, k))
+        elif node.get('unpacked'):
+            src = os.path.join(unpacked_nm, *rel)
+            if os.path.exists(src):
+                if os.path.lexists(out_path): os.unlink(out_path)
+                os.symlink(src, out_path)
+        elif 'offset' in node and 'size' in node:
+            f.seek(data_offset + int(node['offset']))
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            with open(out_path, 'wb') as wf:
+                wf.write(f.read(int(node['size'])))
+    nm = header.get('files', {}).get('node_modules', {}).get('files', {})
+    for pkg in ('transcribe-cpp', 'koffi', '@transcribe-cpp'):
+        if pkg in nm:
+            extract(nm[pkg], [pkg], os.path.join(dest_nm, pkg))
+''';
+      await Process.run('python3', <String>[
+        '-I',
+        '-c',
+        script,
+        _packagedAppAsar,
+        '$_packagedShellDir/resources/app.asar.unpacked/node_modules',
+        '${hotRoot.path}/node_modules',
+      ]).timeout(const Duration(seconds: 8));
+    } catch (_) {}
+  }
+
+  static Map<String, String> _audioEnvironment() {
+    final env = Map<String, String>.of(Platform.environment);
+    var runtimeDir = env['XDG_RUNTIME_DIR']?.trim() ?? '';
+    if (runtimeDir.isEmpty) {
+      runtimeDir = '/run/user/1000';
+      env['XDG_RUNTIME_DIR'] = runtimeDir;
     }
+    if ((env['DBUS_SESSION_BUS_ADDRESS']?.trim().isEmpty ?? true) &&
+        File('$runtimeDir/bus').existsSync()) {
+      env['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=$runtimeDir/bus';
+    }
+    return env;
+  }
+
+  Future<Process> _startAudioRecorder() async {
+    final env = _audioEnvironment();
+    final attempts = <({String bin, List<String> args})>[
+      (
+        bin: 'pw-record',
+        args: const <String>[
+          '--raw',
+          '--format=f32',
+          '--rate=$_speechSampleRate',
+          '--channels=1',
+          '-',
+        ],
+      ),
+      (
+        bin: 'arecord',
+        args: const <String>[
+          '-q',
+          '-f',
+          'FLOAT_LE',
+          '-r',
+          '$_speechSampleRate',
+          '-c',
+          '1',
+          '-t',
+          'raw',
+          '-',
+        ],
+      ),
+    ];
+
+    String lastError = 'Не найден pw-record или arecord';
+    for (final attempt in attempts) {
+      try {
+        final proc = await Process.start(
+          attempt.bin,
+          attempt.args,
+          environment: env,
+        );
+        final stderrBuf = StringBuffer();
+        _recorderErrSub?.cancel();
+        _recorderErrSub = proc.stderr.listen((chunk) {
+          if (stderrBuf.length < 512) {
+            stderrBuf.write(utf8.decode(chunk, allowMalformed: true));
+          }
+        });
+        // Verify the recorder doesn't die immediately (e.g. missing PipeWire
+        // socket or busy ALSA capture device).
+        final earlyExit = await proc.exitCode.timeout(
+          const Duration(milliseconds: 140),
+          onTimeout: () => -9999,
+        );
+        if (earlyExit == -9999) {
+          return proc;
+        }
+        final errText = stderrBuf.toString().trim();
+        lastError = '${attempt.bin} завершился ($earlyExit)'
+            '${errText.isNotEmpty ? ': $errText' : ''}';
+      } catch (err) {
+        lastError = '${attempt.bin}: $err';
+      }
+    }
+    throw StateError('Не удалось запустить микрофон ($lastError)');
   }
 
   /// Ensures a T3 Code project exists for [workspaceRoot] (defaults to `~`),
@@ -998,7 +1125,8 @@ class T3CodeClient {
   }
 
   /// Starts streaming microphone audio (`pw-record` f32le 16 kHz mono) to
-  /// T3 Code's `/ws/voice` WebSocket for real-time GigaAM transcription.
+  /// T3 Code's `/ws/voice` WebSocket for real-time GigaAM transcription, with
+  /// transparent fallback to buffered `/api/voice/transcribe` if WS fails.
   Future<void> startVoiceStream(
     T3InstallPaths paths, {
     required String voiceModelId,
@@ -1007,8 +1135,72 @@ class T3CodeClient {
     required void Function(String message) onError,
   }) async {
     await cancelVoiceStream();
+    await _ensureHotBundleSpeechModules(paths);
     await ensureVoiceModelSelected(paths, voiceModelId);
 
+    _voiceReady = false;
+    _voiceUseHttpOnly = false;
+    _pcmOverflow.clear();
+    _pcmBackup.clear();
+
+    // Start microphone capture first so we fail fast if audio input is broken
+    // and never lose the first syllable while GigaAM warms up.
+    final proc = await _startAudioRecorder();
+    _recorderProcess = proc;
+
+    _recorderSub = proc.stdout.listen((List<int> chunk) {
+      if (chunk.isEmpty) return;
+      _pcmOverflow.add(chunk);
+      if (_pcmBackup.length < _speechSampleRate * 4 * 120) {
+        _pcmBackup.add(chunk);
+      }
+      if (_pcmOverflow.length >= _speechChunkBytes) {
+        final all = _pcmOverflow.takeBytes();
+        final alignedLen = all.length - (all.length % 4);
+        if (alignedLen > 0) {
+          final frame = Uint8List.sublistView(all, 0, alignedLen);
+          onLevel(_computeRmsLevel(frame));
+          if (_voiceReady &&
+              !_voiceUseHttpOnly &&
+              _voiceSocket != null &&
+              _voiceSocket!.readyState == WebSocket.open) {
+            _voiceSocket!.add(frame);
+          }
+        }
+        if (alignedLen < all.length) {
+          _pcmOverflow.add(Uint8List.sublistView(all, alignedLen));
+        }
+      }
+    });
+
+    try {
+      await _connectVoiceWebSocket(
+        paths,
+        onTranscript: onTranscript,
+        onError: onError,
+      );
+      // Flush any audio captured while GigaAM warmed up.
+      final warmupBytes = _pcmBackup.toBytes();
+      final alignedWarmup = warmupBytes.length - (warmupBytes.length % 4);
+      if (alignedWarmup > 0 &&
+          _voiceReady &&
+          _voiceSocket != null &&
+          _voiceSocket!.readyState == WebSocket.open) {
+        _voiceSocket!.add(Uint8List.sublistView(warmupBytes, 0, alignedWarmup));
+      }
+    } catch (_) {
+      // Live WS failed (e.g. cold load / non-streaming backend); keep recording
+      // locally and transcribe via POST /api/voice/transcribe on finish!
+      await _closeVoiceSocket();
+      _voiceUseHttpOnly = true;
+    }
+  }
+
+  Future<void> _connectVoiceWebSocket(
+    T3InstallPaths paths, {
+    required void Function(String committed, String tentative) onTranscript,
+    required void Function(String message) onError,
+  }) async {
     final ticket = await _mintWsTicket(paths, 'media');
     final wsOrigin = _origin
         .replaceFirst('https://', 'wss://')
@@ -1017,9 +1209,6 @@ class T3CodeClient {
         '$wsOrigin/ws/voice?wsTicket=${Uri.encodeQueryComponent(ticket)}';
 
     final readyCompleter = Completer<void>();
-    _voiceReady = false;
-    _pcmOverflow.clear();
-    _pcmBackup.clear();
     _voiceFinishCompleter = Completer<String>();
 
     final socket = await WebSocket.connect(
@@ -1059,12 +1248,17 @@ class T3CodeClient {
                 event['message']?.toString() ?? 'Voice transcription failed';
             if (!readyCompleter.isCompleted) {
               readyCompleter.completeError(StateError(message));
+              return;
             }
             if (_voiceFinishCompleter != null &&
                 !_voiceFinishCompleter!.isCompleted) {
               _voiceFinishCompleter!.completeError(StateError(message));
             }
-            onError(message);
+            // Only notify UI if WS was already active (avoid false error when
+            // falling back to buffered HTTP mode during startup).
+            if (!_voiceUseHttpOnly) {
+              onError(message);
+            }
         }
       },
       onError: (Object err) {
@@ -1075,6 +1269,9 @@ class T3CodeClient {
         }
       },
       onDone: () {
+        if (!readyCompleter.isCompleted) {
+          readyCompleter.completeError(StateError('Voice socket closed early'));
+        }
         if (_voiceFinishCompleter != null &&
             !_voiceFinishCompleter!.isCompleted) {
           _voiceFinishCompleter!.complete('');
@@ -1089,63 +1286,21 @@ class T3CodeClient {
       }),
     );
 
-    await readyCompleter.future.timeout(const Duration(seconds: 15));
-
-    // Spawn PipeWire microphone capture (raw 16 kHz mono Float32 LE PCM).
-    Process proc;
-    try {
-      proc = await Process.start('pw-record', const <String>[
-        '--raw',
-        '--format=f32',
-        '--rate=$_speechSampleRate',
-        '--channels=1',
-        '-',
-      ]);
-    } catch (_) {
-      proc = await Process.start('arecord', const <String>[
-        '-q',
-        '-f',
-        'FLOAT_LE',
-        '-r',
-        '$_speechSampleRate',
-        '-c',
-        '1',
-        '-t',
-        'raw',
-        '-',
-      ]);
-    }
-    _recorderProcess = proc;
-
-    _recorderSub = proc.stdout.listen((List<int> chunk) {
-      if (chunk.isEmpty) return;
-      _pcmOverflow.add(chunk);
-      if (_pcmBackup.length < _speechSampleRate * 4 * 120) {
-        _pcmBackup.add(chunk);
-      }
-      if (_pcmOverflow.length >= _speechChunkBytes) {
-        final all = _pcmOverflow.takeBytes();
-        final alignedLen = all.length - (all.length % 4);
-        if (alignedLen > 0) {
-          final frame = Uint8List.sublistView(all, 0, alignedLen);
-          onLevel(_computeRmsLevel(frame));
-          if (_voiceReady &&
-              _voiceSocket != null &&
-              _voiceSocket!.readyState == WebSocket.open) {
-            _voiceSocket!.add(frame);
-          }
-        }
-        if (alignedLen < all.length) {
-          _pcmOverflow.add(Uint8List.sublistView(all, alignedLen));
-        }
-      }
-    });
+    await readyCompleter.future.timeout(const Duration(seconds: 25));
   }
 
   /// Stops recording, flushes remaining PCM to T3 Code, and returns the final
   /// GigaAM Russian transcription.
   Future<String> finishVoiceStream(T3InstallPaths paths) async {
     await _stopRecorderProcess();
+
+    if (_voiceUseHttpOnly) {
+      final text = await _transcribeFallbackHttp(paths);
+      _pcmOverflow.clear();
+      _pcmBackup.clear();
+      _voiceUseHttpOnly = false;
+      return text.trim();
+    }
 
     // Flush trailing aligned samples.
     final tail = _pcmOverflow.takeBytes();
@@ -1163,6 +1318,9 @@ class T3CodeClient {
         _voiceSocket!.add(jsonEncode(const <String, Object>{'type': 'finish'}));
         transcript = await (_voiceFinishCompleter?.future ?? Future.value(''))
             .timeout(const Duration(seconds: 25));
+      }
+      if (transcript.trim().isEmpty) {
+        transcript = await _transcribeFallbackHttp(paths);
       }
     } catch (_) {
       // Fallback to one-shot HTTP transcription if WS dropped mid-flight.
@@ -1216,6 +1374,8 @@ class T3CodeClient {
   Future<void> _stopRecorderProcess() async {
     await _recorderSub?.cancel();
     _recorderSub = null;
+    await _recorderErrSub?.cancel();
+    _recorderErrSub = null;
     final proc = _recorderProcess;
     _recorderProcess = null;
     if (proc != null) {

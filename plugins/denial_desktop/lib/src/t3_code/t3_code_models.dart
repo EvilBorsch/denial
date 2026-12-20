@@ -164,6 +164,7 @@ class T3ThreadSummary {
     this.model,
     this.lastError,
     this.pendingQuestion,
+    this.latestVisibleMessage,
     this.createdByDenial = false,
   });
 
@@ -179,6 +180,7 @@ class T3ThreadSummary {
   final String? model;
   final String? lastError;
   final String? pendingQuestion;
+  final String? latestVisibleMessage;
   final bool createdByDenial;
 
   bool get isRunning => status.isActive;
@@ -199,6 +201,8 @@ class T3ThreadSummary {
     bool clearLastError = false,
     String? pendingQuestion,
     bool clearPendingQuestion = false,
+    String? latestVisibleMessage,
+    bool clearLatestVisibleMessage = false,
     bool? createdByDenial,
   }) {
     return T3ThreadSummary(
@@ -216,6 +220,9 @@ class T3ThreadSummary {
       pendingQuestion: clearPendingQuestion
           ? null
           : (pendingQuestion ?? this.pendingQuestion),
+      latestVisibleMessage: clearLatestVisibleMessage
+          ? null
+          : (latestVisibleMessage ?? this.latestVisibleMessage),
       createdByDenial: createdByDenial ?? this.createdByDenial,
     );
   }
@@ -235,6 +242,7 @@ class T3ThreadSummary {
       other.model == model &&
       other.lastError == lastError &&
       other.pendingQuestion == pendingQuestion &&
+      other.latestVisibleMessage == latestVisibleMessage &&
       other.createdByDenial == createdByDenial;
 
   @override
@@ -251,6 +259,7 @@ class T3ThreadSummary {
     model,
     lastError,
     pendingQuestion,
+    latestVisibleMessage,
     createdByDenial,
   );
 }
@@ -349,6 +358,8 @@ class T3IslandState {
     this.selectedThreadId,
     this.selectedThreadDetail,
     this.expanded = false,
+    this.peekThreadId,
+    this.bubbleDismissed = false,
     this.unreadCompletedThreadIds = const <String>{},
     this.voicePhase = T3VoicePhase.idle,
     this.voiceLevel = 0,
@@ -383,6 +394,8 @@ class T3IslandState {
   final String? selectedThreadId;
   final T3ThreadDetail? selectedThreadDetail;
   final bool expanded;
+  final String? peekThreadId;
+  final bool bubbleDismissed;
   final Set<String> unreadCompletedThreadIds;
   final T3VoicePhase voicePhase;
   final double voiceLevel;
@@ -410,8 +423,8 @@ class T3IslandState {
   List<T3ThreadSummary> get runningThreads =>
       threads.where((thread) => thread.isRunning).toList(growable: false);
 
-  /// Threads surfaced in the Dynamic Island: all running threads, all threads
-  /// with unread completions, and the most recent threads (up to 8 total).
+  /// Threads surfaced in the Bubble: all running threads, all threads with
+  /// unread completions, and the most recent threads (up to 8 total).
   List<T3ThreadSummary> get islandThreads {
     final list = List<T3ThreadSummary>.of(threads);
     list.sort((a, b) {
@@ -437,10 +450,20 @@ class T3IslandState {
     return visible.isEmpty ? null : visible.first;
   }
 
+  T3ThreadSummary? get peekThread {
+    final pid = peekThreadId;
+    if (pid == null) return null;
+    for (final thread in threads) {
+      if (thread.id == pid) return thread;
+    }
+    return null;
+  }
+
   bool get hasIslandActivity =>
       isVoiceActive ||
       runningThreads.isNotEmpty ||
       unreadCompletedThreadIds.isNotEmpty ||
+      peekThreadId != null ||
       errorMessage != null ||
       statusNotice != null;
 
@@ -457,6 +480,9 @@ class T3IslandState {
     T3ThreadDetail? selectedThreadDetail,
     bool clearSelectedThreadDetail = false,
     bool? expanded,
+    String? peekThreadId,
+    bool clearPeekThreadId = false,
+    bool? bubbleDismissed,
     Set<String>? unreadCompletedThreadIds,
     T3VoicePhase? voicePhase,
     double? voiceLevel,
@@ -485,6 +511,10 @@ class T3IslandState {
           ? null
           : (selectedThreadDetail ?? this.selectedThreadDetail),
       expanded: expanded ?? this.expanded,
+      peekThreadId: clearPeekThreadId
+          ? null
+          : (peekThreadId ?? this.peekThreadId),
+      bubbleDismissed: bubbleDismissed ?? this.bubbleDismissed,
       unreadCompletedThreadIds:
           unreadCompletedThreadIds ?? this.unreadCompletedThreadIds,
       voicePhase: voicePhase ?? this.voicePhase,

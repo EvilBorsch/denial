@@ -302,4 +302,81 @@ void main() {
       isFalse,
     );
   });
+
+  test('T3CodeController.applyThreadPatch updates status and clears run', () {
+    final initial = T3ThreadSummary(
+      id: 'thr-patch',
+      projectId: 'proj-1',
+      title: 'Старый заголовок',
+      status: T3ThreadStatus.running,
+      activeRunId: 'run-1',
+      updatedAt: DateTime.utc(2026, 12, 20, 23, 0, 0),
+    );
+
+    final patched = T3CodeController.applyThreadPatch(
+      initial,
+      <String, dynamic>{
+        'title': 'Обновлённый заголовок',
+        'activityRunStatus': null,
+        'status': 'completed',
+        'activeRunId': null,
+        'latestVisibleMessage': 'Готово! Всё обновлено.',
+        'updatedAt': '2026-12-20T23:05:00.000Z',
+      },
+    );
+
+    expect(patched.title, 'Обновлённый заголовок');
+    expect(patched.status, T3ThreadStatus.completed);
+    expect(patched.isRunning, isFalse);
+    expect(patched.activeRunId, isNull);
+    expect(patched.latestVisibleMessage, 'Готово! Всё обновлено.');
+    expect(patched.updatedAt, DateTime.utc(2026, 12, 20, 23, 5, 0));
+  });
+
+  testWidgets('T3DynamicIslandOverlay shows non-modal peek without full-scene capture', (
+    tester,
+  ) async {
+    final completed = T3ThreadSummary(
+      id: 'thr-peek',
+      projectId: 'proj-1',
+      title: 'Сборка завершена',
+      status: T3ThreadStatus.completed,
+      latestVisibleMessage: 'GigaAM и обновления починены',
+      updatedAt: DateTime.utc(2026, 12, 20, 23, 10, 0),
+    );
+    final peekState = T3IslandState(
+      installed: true,
+      connectionState: T3ConnectionState.connected,
+      threads: <T3ThreadSummary>[completed],
+      peekThreadId: completed.id,
+      unreadCompletedThreadIds: <String>{completed.id},
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          t3CodeControllerProvider.overrideWith(
+            () => _FixedT3Controller(peekState),
+          ),
+        ],
+        child: ShellTheme(
+          data: const ShellThemeData(panelOpacity: 1),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: MediaQuery(
+              data: const MediaQueryData(size: Size(1200, 800)),
+              child: Stack(
+                children: const [T3DynamicIslandOverlay(mobile: false)],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Сборка завершена'), findsOneWidget);
+    expect(find.text('GigaAM и обновления починены'), findsOneWidget);
+    expect(find.text('Раскрыть'), findsOneWidget);
+  });
 }
