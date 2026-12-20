@@ -25,7 +25,6 @@ class _T3BubblePalette {
     required this.glassElevated,
     required this.subtleFill,
     required this.border,
-    required this.specularRim,
     required this.textPrimary,
     required this.textSecondary,
     required this.textTertiary,
@@ -46,13 +45,13 @@ class _T3BubblePalette {
     final colors = context.shellColors;
     final isDark = colors.brightness == Brightness.dark;
     final accent = theme.accentPalette.primary;
-    final alpha = theme.effectivePanelOpacity.clamp(0.76, 0.96);
+    final alpha = theme.effectivePanelOpacity.clamp(0.78, 0.96);
 
     return _T3BubblePalette(
       isDark: isDark,
       glassBg: colors.panelBackground.withValues(alpha: alpha),
       glassElevated: colors.panelBackgroundBottom.withValues(
-        alpha: (alpha + 0.06).clamp(0.84, 0.98),
+        alpha: (alpha + 0.06).clamp(0.86, 0.98),
       ),
       subtleFill: isDark
           ? const Color(0x14FFFFFF)
@@ -60,16 +59,13 @@ class _T3BubblePalette {
       border: isDark
           ? const Color(0x28FFFFFF)
           : const Color(0x221B1B24),
-      specularRim: isDark
-          ? const Color(0x30FFFFFF)
-          : const Color(0xB8FFFFFF),
       textPrimary: colors.textPrimary,
       textSecondary: colors.textSecondary,
       textTertiary: colors.textTertiary,
       shadow: colors.shadow,
       accent: accent,
       accentSoft: accent.withValues(alpha: isDark ? 0.22 : 0.14),
-      accentBorder: accent.withValues(alpha: isDark ? 0.50 : 0.36),
+      accentBorder: accent.withValues(alpha: isDark ? 0.52 : 0.36),
       onAccent: theme.accentPalette.onPrimary,
       success: isDark ? const Color(0xFF4ADE80) : const Color(0xFF16A34A),
       successSoft: isDark
@@ -88,7 +84,6 @@ class _T3BubblePalette {
   final Color glassElevated;
   final Color subtleFill;
   final Color border;
-  final Color specularRim;
   final Color textPrimary;
   final Color textSecondary;
   final Color textTertiary;
@@ -116,7 +111,7 @@ class _T3BubblePalette {
       border: Border.all(color: borderColor ?? border, width: 1),
       boxShadow: <BoxShadow>[
         BoxShadow(
-          color: shadow.withValues(alpha: isDark ? 0.52 : 0.18),
+          color: shadow.withValues(alpha: isDark ? 0.50 : 0.16),
           blurRadius: shadowBlur,
           offset: Offset(0, shadowOffsetY),
         ),
@@ -224,9 +219,12 @@ class _T3TopBarVoiceButtonState extends ConsumerState<T3TopBarVoiceButton> {
   }
 }
 
-/// Compact Liquid Glass status pill mounted in the status bar / desktop bar.
-/// Stays completely hidden when idle and never runs a 120 Hz ticker during
-/// background agent runs (preserving stepped VRR 30 Hz idle).
+/// Top-bar Dynamic Island bubble mounted strictly in the empty center of the
+/// tablet status bar / desktop top bar.
+///
+/// Zero pixels overlap application windows or fullscreen video. Stays
+/// completely hidden when idle and never runs a continuous 120 Hz ticker during
+/// background agent runs (preserving stepped 30 Hz VRR idle).
 class T3DynamicIslandPill extends ConsumerStatefulWidget {
   const T3DynamicIslandPill({
     required this.compact,
@@ -234,6 +232,7 @@ class T3DynamicIslandPill extends ConsumerStatefulWidget {
     super.key,
   });
 
+  /// True in the tablet status bar (narrow height); false in the desktop bar.
   final bool compact;
   final bool horizontal;
 
@@ -256,31 +255,34 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill> {
     final controller = ref.read(t3CodeControllerProvider.notifier);
     final running = state.runningThreads;
     final hasUnread = state.unreadCompletedThreadIds.isNotEmpty;
-    final primary = state.primaryThread;
+    final peek = state.peekThread;
+    final primary = peek ?? state.primaryThread;
 
     final p = _T3BubblePalette.of(context);
-    final pillHeight = widget.compact ? 24.0 : 30.0;
-    final maxWidth = widget.compact ? 250.0 : 340.0;
+    final pillHeight = widget.compact ? 25.0 : 31.0;
+    final maxWidth = state.isVoiceActive
+        ? (widget.compact ? 360.0 : 440.0)
+        : (widget.compact ? 280.0 : 360.0);
 
     Widget inner;
     Color borderColor = p.border;
     VoidCallback onTap = controller.toggleExpanded;
 
     if (state.isVoiceActive) {
-      borderColor = state.voicePhase == T3VoicePhase.recording
-          ? p.coral.withValues(alpha: 0.65)
+      final isRecording = state.voicePhase == T3VoicePhase.recording;
+      borderColor = isRecording
+          ? p.coral.withValues(alpha: 0.62)
           : p.accentBorder;
-      final label = switch (state.voicePhase) {
-        T3VoicePhase.connecting => 'GigaAM...',
-        T3VoicePhase.finishing => 'Распознаю...',
-        T3VoicePhase.sending => 'Отправляю...',
-        _ =>
-          state.liveTranscript.isNotEmpty
-              ? state.liveTranscript
-              : 'Слушаю...',
+      final committed = state.voiceCommitted.trim();
+      final tentative = state.voiceTentative.trim();
+      final fallbackLabel = switch (state.voicePhase) {
+        T3VoicePhase.connecting => 'Подключаю GigaAM...',
+        T3VoicePhase.finishing => 'Распознавание...',
+        T3VoicePhase.sending => 'Отправляю в T3...',
+        _ => 'Слушаю...',
       };
       onTap = () {
-        if (state.voicePhase == T3VoicePhase.recording) {
+        if (isRecording) {
           unawaited(controller.finishVoiceAndSend());
         }
       };
@@ -289,33 +291,82 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill> {
         children: [
           _OrganicWaveform(
             bars: state.voiceWaveform,
-            height: widget.compact ? 12 : 14,
-            barWidth: 2.2,
-            gap: 1.8,
-            color: state.voicePhase == T3VoicePhase.recording
-                ? p.coral
-                : p.accent,
+            height: widget.compact ? 12 : 15,
+            barWidth: widget.compact ? 2.2 : 2.6,
+            gap: widget.compact ? 1.8 : 2.2,
+            color: isRecording ? p.coral : p.accent,
           ),
-          const SizedBox(width: 7),
+          const SizedBox(width: 8),
           Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: p.textPrimary,
-                fontSize: widget.compact ? 11.5 : 12.5,
-                fontWeight: FontWeight.w500,
-                decoration: TextDecoration.none,
-              ),
-            ),
+            child: (committed.isEmpty && tentative.isEmpty)
+                ? Text(
+                    fallbackLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: p.textSecondary,
+                      fontSize: widget.compact ? 11.5 : 12.5,
+                      fontWeight: FontWeight.w500,
+                      decoration: TextDecoration.none,
+                    ),
+                  )
+                : Text.rich(
+                    TextSpan(
+                      children: [
+                        if (committed.isNotEmpty)
+                          TextSpan(
+                            text: committed,
+                            style: TextStyle(
+                              color: p.textPrimary,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        if (committed.isNotEmpty && tentative.isNotEmpty)
+                          const TextSpan(text: ' '),
+                        if (tentative.isNotEmpty)
+                          TextSpan(
+                            text: tentative,
+                            style: TextStyle(
+                              color: p.textSecondary,
+                              fontWeight: FontWeight.w400,
+                            ),
+                          ),
+                      ],
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: widget.compact ? 11.5 : 12.5,
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
           ),
+          if (isRecording) ...[
+            const SizedBox(width: 7),
+            _PillActionDot(
+              icon: Icons.arrow_forward_rounded,
+              background: p.success,
+              foreground: const Color(0xFF062812),
+              tooltip: 'Отправить',
+              size: widget.compact ? 19 : 22,
+              onTap: () => unawaited(controller.finishVoiceAndSend()),
+            ),
+            const SizedBox(width: 4),
+            _PillActionDot(
+              icon: Icons.close_rounded,
+              background: p.subtleFill,
+              foreground: p.textSecondary,
+              tooltip: 'Отмена',
+              size: widget.compact ? 19 : 22,
+              onTap: () => unawaited(controller.cancelVoice()),
+            ),
+          ],
         ],
       );
     } else if (state.errorMessage != null || state.statusNotice != null) {
       final isErr = state.errorMessage != null;
       borderColor = isErr
-          ? p.coral.withValues(alpha: 0.6)
+          ? p.coral.withValues(alpha: 0.60)
           : p.accentBorder;
       inner = Row(
         mainAxisSize: MainAxisSize.min,
@@ -334,6 +385,60 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill> {
               style: TextStyle(
                 color: p.textPrimary,
                 fontSize: widget.compact ? 11.5 : 12,
+                fontWeight: FontWeight.w500,
+                decoration: TextDecoration.none,
+              ),
+            ),
+          ),
+        ],
+      );
+    } else if (peek != null) {
+      // Non-intrusive completion bloom strictly inside the top bar (0 px over
+      // windows/video). Tapping opens the thread; otherwise settles cleanly.
+      final isErr = peek.status == T3ThreadStatus.failed;
+      final isWait = peek.needsAttention;
+      final color = isErr
+          ? p.coral
+          : isWait
+          ? p.amber
+          : p.success;
+      borderColor = color.withValues(alpha: 0.62);
+      onTap = () => controller.expand(threadId: peek.id);
+      final tag = isErr
+          ? 'Ошибка'
+          : isWait
+          ? 'Вопрос'
+          : 'Готово';
+      inner = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isErr
+                ? Icons.error_outline_rounded
+                : isWait
+                ? Icons.help_outline_rounded
+                : Icons.check_circle_rounded,
+            size: 13.5,
+            color: color,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '$tag · ',
+            style: TextStyle(
+              color: color,
+              fontSize: widget.compact ? 11.5 : 12.5,
+              fontWeight: FontWeight.w600,
+              decoration: TextDecoration.none,
+            ),
+          ),
+          Flexible(
+            child: Text(
+              peek.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: p.textPrimary,
+                fontSize: widget.compact ? 11.5 : 12.5,
                 fontWeight: FontWeight.w500,
                 decoration: TextDecoration.none,
               ),
@@ -397,7 +502,7 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill> {
         ],
       );
     } else if (hasUnread && primary != null) {
-      borderColor = p.success.withValues(alpha: 0.55);
+      borderColor = p.success.withValues(alpha: 0.52);
       inner = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -438,10 +543,14 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill> {
           curve: Motion.standard,
           height: pillHeight,
           constraints: BoxConstraints(
-            minWidth: widget.compact ? 40 : 64,
+            minWidth: widget.compact ? 42 : 68,
             maxWidth: maxWidth,
           ),
-          padding: EdgeInsets.symmetric(horizontal: widget.compact ? 10 : 12),
+          padding: EdgeInsets.symmetric(
+            horizontal: state.isVoiceActive
+                ? (widget.compact ? 8 : 10)
+                : (widget.compact ? 10 : 12),
+          ),
           decoration: p.glassDecoration(
             borderRadius: BorderRadius.circular(999),
             borderColor: borderColor,
@@ -456,6 +565,45 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill> {
   }
 }
 
+class _PillActionDot extends StatelessWidget {
+  const _PillActionDot({
+    required this.icon,
+    required this.background,
+    required this.foreground,
+    required this.tooltip,
+    required this.onTap,
+    this.size = 20,
+  });
+
+  final IconData icon;
+  final Color background;
+  final Color foreground;
+  final String tooltip;
+  final VoidCallback onTap;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: tooltip,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: background,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(icon, size: size * 0.64, color: foreground),
+        ),
+      ),
+    );
+  }
+}
+
 /// Custom-painted smooth capsule waveform driven directly by microphone RMS
 /// levels (zero per-bar widget animations).
 class _OrganicWaveform extends StatelessWidget {
@@ -463,8 +611,8 @@ class _OrganicWaveform extends StatelessWidget {
     required this.bars,
     required this.height,
     required this.color,
-    this.barWidth = 3.0,
-    this.gap = 2.6,
+    this.barWidth = 2.6,
+    this.gap = 2.0,
   });
 
   final List<double> bars;
@@ -475,7 +623,7 @@ class _OrganicWaveform extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final count = math.min(bars.length, 9);
+    final count = math.min(bars.length, 8);
     if (count == 0) return const SizedBox.shrink();
     final width = count * barWidth + (count - 1) * gap;
     return SizedBox(
@@ -534,16 +682,11 @@ class _WaveformPainter extends CustomPainter {
       oldDelegate.color != color || !identical(oldDelegate.bars, bars);
 }
 
-/// Unified T3 Bubble overlay layer mounted above both tablet and desktop
-/// scenes.
+/// Expanded Liquid Glass Bubble Sheet that drops down cleanly from the
+/// top-center Dynamic Island pill **only when explicitly tapped by the user**.
 ///
-/// Renders 4 fluid states of one Liquid Glass bubble:
-/// 1. Draggable floating corner orb when an agent is working or has unread
-///    results (non-modal `ShellPointerPolicy.childBounds`, never steals focus).
-/// 2. Non-intrusive 6-second completion peek next to the orb when an agent
-///    finishes (never interrupts video/work).
-/// 3. Sculpted top-center Voice Capsule during GigaAM dictation.
-/// 4. Spring-animated expanded Liquid Glass Bubble Sheet when tapped.
+/// Draws zero widgets and captures zero input while collapsed so windows and
+/// fullscreen video are never obstructed.
 class T3DynamicIslandOverlay extends ConsumerStatefulWidget {
   const T3DynamicIslandOverlay({super.key, this.mobile = false});
 
@@ -555,23 +698,16 @@ class T3DynamicIslandOverlay extends ConsumerStatefulWidget {
 }
 
 class _T3DynamicIslandOverlayState extends ConsumerState<T3DynamicIslandOverlay>
-    with TickerProviderStateMixin {
+    with SingleTickerProviderStateMixin {
   final TextEditingController _replyController = TextEditingController();
   final FocusNode _replyFocus = FocusNode(debugLabel: 't3-bubble-reply');
   final ScrollController _scrollController = ScrollController();
 
-  // Spring controller for opening/closing the expanded sheet smoothly.
   late final AnimationController _sheetAnim = AnimationController.unbounded(
     vsync: this,
     value: 0,
   );
   bool _sheetVisible = false;
-
-  // Draggable orb position (snapped to left/right edge with Motion.bouncy).
-  bool _dockedRight = true;
-  double _orbTopFraction = 0.14;
-  Offset? _dragOffset;
-  bool _orbHovered = false;
 
   @override
   void dispose() {
@@ -630,642 +766,20 @@ class _T3DynamicIslandOverlayState extends ConsumerState<T3DynamicIslandOverlay>
     if (!enabled) return const SizedBox.shrink();
 
     final state = ref.watch(t3CodeControllerProvider);
-    final controller = ref.read(t3CodeControllerProvider.notifier);
-
     _syncSheetAnimation(state.expanded);
 
-    final showSheet = state.expanded || _sheetVisible;
-    final showVoice = !showSheet && state.isVoiceActive;
-    final showPeek = !showSheet && !showVoice && state.peekThread != null;
-    final hasOrbActivity =
-        state.runningThreads.isNotEmpty ||
-        state.unreadCompletedThreadIds.isNotEmpty;
-    final showOrb =
-        !showSheet &&
-        !showVoice &&
-        hasOrbActivity &&
-        !state.bubbleDismissed;
-
-    if (!showSheet && !showVoice && !showPeek && !showOrb) {
+    if (!state.expanded && !_sheetVisible) {
       return const SizedBox.shrink();
     }
 
+    final controller = ref.read(t3CodeControllerProvider.notifier);
+    final p = _T3BubblePalette.of(context);
+    final theme = context.shellTheme;
     final size = MediaQuery.sizeOf(context);
     final topPad = MediaQuery.paddingOf(context).top;
-    final topSafe = (widget.mobile ? topPad + 42.0 : 54.0);
-
-    return Positioned.fill(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // 1. Sculpted Voice Dictation Capsule (non-modal!)
-          if (showVoice)
-            _buildVoiceCapsuleLayer(
-              context,
-              state: state,
-              controller: controller,
-              topSafe: topSafe,
-              screenWidth: size.width,
-            ),
-
-          // 2. Non-intrusive Completion Peek (never steals focus from video!)
-          if (showPeek)
-            _buildCompletionPeekLayer(
-              context,
-              state: state,
-              controller: controller,
-              topSafe: topSafe,
-              screenSize: size,
-            ),
-
-          // 3. Draggable Floating Liquid Glass Orb
-          if (showOrb)
-            _buildFloatingOrbLayer(
-              context,
-              state: state,
-              controller: controller,
-              topSafe: topSafe,
-              screenSize: size,
-            ),
-
-          // 4. Spring-animated Expanded Liquid Glass Bubble Sheet
-          if (showSheet)
-            _buildExpandedSheetLayer(
-              context,
-              state: state,
-              controller: controller,
-              topSafe: topSafe,
-              screenSize: size,
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildVoiceCapsuleLayer(
-    BuildContext context, {
-    required T3IslandState state,
-    required T3CodeController controller,
-    required double topSafe,
-    required double screenWidth,
-  }) {
-    final p = _T3BubblePalette.of(context);
-    final theme = context.shellTheme;
-    final width = math.min(460.0, math.max(290.0, screenWidth - 32.0));
-    final isRecording = state.voicePhase == T3VoicePhase.recording;
-    final committed = state.voiceCommitted.trim();
-    final tentative = state.voiceTentative.trim();
-
-    final statusHint = switch (state.voicePhase) {
-      T3VoicePhase.connecting => 'Подключаю микрофон и GigaAM...',
-      T3VoicePhase.finishing => 'GigaAM завершает распознавание...',
-      T3VoicePhase.sending => 'Отправляю запрос в T3 Code...',
-      _ => 'GigaAM v3 RU · 2× Громкость− чтобы отправить',
-    };
-
-    return Positioned(
-      top: topSafe,
-      left: (screenWidth - width) / 2,
-      width: width,
-      child: ShellInputRegion(
-        debugLabel: 'T3 Voice Capsule',
-        active: true,
-        pointerPolicy: ShellPointerPolicy.childBounds,
-        keyboardPolicy: ShellKeyboardPolicy.none,
-        child: Material(
-          type: MaterialType.transparency,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ShellBackdropBlur(
-                blur: theme.effectivePanelOpacity < 1.0,
-                separateChild: true,
-                borderRadius: BorderRadius.circular(28),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: isRecording
-                      ? () => unawaited(controller.finishVoiceAndSend())
-                      : null,
-                  child: Container(
-                    height: 54,
-                    padding: const EdgeInsets.fromLTRB(16, 0, 10, 0),
-                    decoration: p.glassDecoration(
-                      borderRadius: BorderRadius.circular(28),
-                      borderColor: isRecording
-                          ? p.coral.withValues(alpha: 0.55)
-                          : p.accentBorder,
-                      fillColor: p.glassElevated,
-                      shadowBlur: 26,
-                      shadowOffsetY: 12,
-                    ),
-                    child: Row(
-                      children: [
-                        _OrganicWaveform(
-                          bars: state.voiceWaveform,
-                          height: 22,
-                          barWidth: 3.0,
-                          gap: 2.6,
-                          color: isRecording ? p.coral : p.accent,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: (committed.isEmpty && tentative.isEmpty)
-                              ? Text(
-                                  isRecording ? 'Слушаю...' : statusHint,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: p.textSecondary,
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                )
-                              : Text.rich(
-                                  TextSpan(
-                                    children: [
-                                      if (committed.isNotEmpty)
-                                        TextSpan(
-                                          text: committed,
-                                          style: TextStyle(
-                                            color: p.textPrimary,
-                                            fontWeight: FontWeight.w500,
-                                          ),
-                                        ),
-                                      if (committed.isNotEmpty &&
-                                          tentative.isNotEmpty)
-                                        const TextSpan(text: ' '),
-                                      if (tentative.isNotEmpty)
-                                        TextSpan(
-                                          text: tentative,
-                                          style: TextStyle(
-                                            color: p.textSecondary,
-                                            fontWeight: FontWeight.w400,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 13.5),
-                                ),
-                        ),
-                        if (isRecording) ...[
-                          const SizedBox(width: 8),
-                          _CircleAction(
-                            icon: Icons.arrow_forward_rounded,
-                            tooltip: 'Отправить',
-                            background: p.success,
-                            foreground: const Color(0xFF062812),
-                            size: 36,
-                            onTap: () =>
-                                unawaited(controller.finishVoiceAndSend()),
-                          ),
-                          const SizedBox(width: 6),
-                          _CircleAction(
-                            icon: Icons.close_rounded,
-                            tooltip: 'Отмена',
-                            background: p.subtleFill,
-                            foreground: p.textSecondary,
-                            size: 36,
-                            onTap: () => unawaited(controller.cancelVoice()),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              if (isRecording) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 5,
-                  ),
-                  decoration: p.glassDecoration(
-                    borderRadius: BorderRadius.circular(999),
-                    shadowBlur: 12,
-                    shadowOffsetY: 4,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: p.coral,
-                        ),
-                      ),
-                      const SizedBox(width: 7),
-                      Text(
-                        statusHint,
-                        style: TextStyle(
-                          color: p.textSecondary,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCompletionPeekLayer(
-    BuildContext context, {
-    required T3IslandState state,
-    required T3CodeController controller,
-    required double topSafe,
-    required Size screenSize,
-  }) {
-    final thread = state.peekThread!;
-    final p = _T3BubblePalette.of(context);
-    final theme = context.shellTheme;
-    final peekWidth = math.min(370.0, math.max(260.0, screenSize.width - 96.0));
-    final isError = thread.status == T3ThreadStatus.failed;
-    final isWaiting = thread.needsAttention;
-    final badgeColor = isError
-        ? p.coral
-        : isWaiting
-        ? p.amber
-        : p.success;
-    final badgeBg = isError
-        ? p.coralSoft
-        : isWaiting
-        ? p.amber.withValues(alpha: 0.16)
-        : p.successSoft;
-    final badgeIcon = isError
-        ? Icons.error_outline_rounded
-        : isWaiting
-        ? Icons.help_outline_rounded
-        : Icons.check_rounded;
-
-    final detailPreview =
-        state.selectedThreadDetail?.threadId == thread.id
-            ? state.selectedThreadDetail!.latestAssistantText.trim()
-            : '';
-    final preview = thread.lastError?.trim().isNotEmpty == true
-        ? thread.lastError!.trim()
-        : thread.pendingQuestion?.trim().isNotEmpty == true
-        ? thread.pendingQuestion!.trim()
-        : detailPreview.isNotEmpty
-        ? detailPreview
-        : (thread.latestVisibleMessage?.trim().isNotEmpty == true
-            ? thread.latestVisibleMessage!.trim()
-            : 'Ответ готов в T3 Code');
-
-    final top = math.max(topSafe, screenSize.height * _orbTopFraction);
-    final maxTop = math.max(topSafe, screenSize.height - 160.0);
-    final clampedTop = top.clamp(topSafe, maxTop);
-
-    return Positioned(
-      top: clampedTop,
-      right: _dockedRight ? 82.0 : null,
-      left: _dockedRight ? null : 82.0,
-      width: peekWidth,
-      child: ShellInputRegion(
-        debugLabel: 'T3 Completion Peek',
-        active: true,
-        pointerPolicy: ShellPointerPolicy.childBounds,
-        keyboardPolicy: ShellKeyboardPolicy.none,
-        child: Material(
-          type: MaterialType.transparency,
-          child: ShellBackdropBlur(
-            blur: theme.effectivePanelOpacity < 1.0,
-            separateChild: true,
-            borderRadius: BorderRadius.circular(22),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => controller.expand(threadId: thread.id),
-              child: Container(
-                padding: const EdgeInsets.all(13),
-                decoration: p.glassDecoration(
-                  borderRadius: BorderRadius.circular(22),
-                  borderColor: badgeColor.withValues(alpha: 0.42),
-                  fillColor: p.glassElevated,
-                  shadowBlur: 26,
-                  shadowOffsetY: 10,
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: badgeBg,
-                      ),
-                      child: Icon(badgeIcon, size: 17, color: badgeColor),
-                    ),
-                    const SizedBox(width: 11),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            thread.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: p.textPrimary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            preview,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: p.textSecondary,
-                              fontSize: 12,
-                              height: 1.38,
-                            ),
-                          ),
-                          const SizedBox(height: 9),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              _PeekChip(
-                                label: 'Раскрыть',
-                                emphasized: true,
-                                palette: p,
-                                onTap: () =>
-                                    controller.expand(threadId: thread.id),
-                              ),
-                              _PeekChip(
-                                label: 'Голосом',
-                                palette: p,
-                                onTap: () {
-                                  controller.dismissPeek();
-                                  unawaited(
-                                    controller.toggleVoice(
-                                      replyToThreadId: thread.id,
-                                    ),
-                                  );
-                                },
-                              ),
-                              _PeekChip(
-                                label: 'Скрыть',
-                                palette: p,
-                                onTap: controller.dismissPeek,
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFloatingOrbLayer(
-    BuildContext context, {
-    required T3IslandState state,
-    required T3CodeController controller,
-    required double topSafe,
-    required Size screenSize,
-  }) {
-    const orbSize = 54.0;
-    const edgeMargin = 16.0;
-    final p = _T3BubblePalette.of(context);
-    final theme = context.shellTheme;
-    final running = state.runningThreads;
-    final unreadCount = state.unreadCompletedThreadIds.length;
-    final isRunning = running.isNotEmpty;
-    final lead = isRunning ? running.first : state.primaryThread;
-    final badgeCount = isRunning ? running.length : unreadCount;
-
-    final maxTop = math.max(topSafe, screenSize.height - orbSize - 28.0);
-    final snappedLeft = _dockedRight
-        ? screenSize.width - orbSize - edgeMargin
-        : edgeMargin;
-    final snappedTop = (screenSize.height * _orbTopFraction).clamp(
-      topSafe,
-      maxTop,
-    );
-
-    final left = _dragOffset != null
-        ? _dragOffset!.dx.clamp(8.0, screenSize.width - orbSize - 8.0)
-        : snappedLeft;
-    final top = _dragOffset != null
-        ? _dragOffset!.dy.clamp(topSafe, maxTop)
-        : snappedTop;
-
-    final stepSummary =
-        (lead != null &&
-            state.selectedThreadDetail?.threadId == lead.id &&
-            (state.selectedThreadDetail?.activeStepSummary?.isNotEmpty ??
-                false))
-        ? state.selectedThreadDetail!.activeStepSummary!
-        : (isRunning ? 'Работает в фоне...' : 'Ответ готов');
-
-    final coreStart = isRunning
-        ? Color.lerp(p.accent, Colors.white, 0.35)!
-        : Color.lerp(p.success, Colors.white, 0.35)!;
-    final coreEnd = isRunning ? p.accent : p.success;
-
-    final showHoverLabel =
-        _orbHovered && _dragOffset == null && state.peekThread == null && lead != null;
-
-    return AnimatedPositioned(
-      duration: _dragOffset != null
-          ? Duration.zero
-          : const Duration(milliseconds: 280),
-      curve: Curves.easeOutBack,
-      left: showHoverLabel && _dockedRight ? math.max(12.0, left - 230.0) : left,
-      top: top,
-      child: ShellInputRegion(
-        debugLabel: 'T3 Floating Bubble',
-        active: true,
-        pointerPolicy: ShellPointerPolicy.childBounds,
-        keyboardPolicy: ShellKeyboardPolicy.none,
-        child: Material(
-          type: MaterialType.transparency,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (showHoverLabel && _dockedRight) ...[
-                _OrbHoverPill(
-                  title: lead.title,
-                  subtitle: stepSummary,
-                  palette: p,
-                ),
-                const SizedBox(width: 8),
-              ],
-              MouseRegion(
-                cursor: ShellMouseCursors.link,
-                onEnter: (_) => setState(() => _orbHovered = true),
-                onExit: (_) => setState(() => _orbHovered = false),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => controller.expand(threadId: lead?.id),
-                  onSecondaryTap: controller.dismissBubble,
-                  onPanStart: (_) {
-                    setState(() {
-                      _dragOffset = Offset(left, top);
-                    });
-                  },
-                  onPanUpdate: (details) {
-                    setState(() {
-                      final current = _dragOffset ?? Offset(left, top);
-                      _dragOffset = current + details.delta;
-                    });
-                  },
-                  onPanEnd: (details) {
-                    final current = _dragOffset ?? Offset(left, top);
-                    final centerX = current.dx + orbSize / 2;
-                    final dockRight = centerX >= screenSize.width / 2;
-                    final nextFrac = (current.dy / screenSize.height).clamp(
-                      topSafe / math.max(1.0, screenSize.height),
-                      0.82,
-                    );
-                    setState(() {
-                      _dockedRight = dockRight;
-                      _orbTopFraction = nextFrac;
-                      _dragOffset = null;
-                    });
-                  },
-                  child: SizedBox(
-                    width: orbSize + 4,
-                    height: orbSize + 4,
-                    child: Stack(
-                      clipBehavior: Clip.none,
-                      alignment: Alignment.center,
-                      children: [
-                        ShellBackdropBlur(
-                          blur: theme.effectivePanelOpacity < 1.0,
-                          separateChild: true,
-                          borderRadius: BorderRadius.circular(orbSize / 2),
-                          child: AnimatedScale(
-                            scale: _orbHovered ? 1.06 : 1.0,
-                            duration: Motion.pill,
-                            curve: Motion.standard,
-                            child: Container(
-                              width: orbSize,
-                              height: orbSize,
-                              decoration: p.glassDecoration(
-                                borderRadius: BorderRadius.circular(orbSize / 2),
-                                borderColor: isRunning
-                                    ? p.accentBorder
-                                    : p.success.withValues(alpha: 0.55),
-                                fillColor: p.glassElevated,
-                                shadowBlur: 22,
-                                shadowOffsetY: 9,
-                              ),
-                              child: Center(
-                                child: Container(
-                                  width: 30,
-                                  height: 30,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    gradient: RadialGradient(
-                                      center: const Alignment(-0.35, -0.35),
-                                      colors: <Color>[coreStart, coreEnd],
-                                    ),
-                                    boxShadow: <BoxShadow>[
-                                      BoxShadow(
-                                        color: coreEnd.withValues(alpha: 0.42),
-                                        blurRadius: 10,
-                                        offset: const Offset(0, 3),
-                                      ),
-                                    ],
-                                  ),
-                                  child: Icon(
-                                    isRunning
-                                        ? Icons.more_horiz_rounded
-                                        : Icons.check_rounded,
-                                    size: 17,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (badgeCount > 1)
-                          Positioned(
-                            top: 0,
-                            right: 0,
-                            child: Container(
-                              constraints: const BoxConstraints(
-                                minWidth: 20,
-                                minHeight: 20,
-                              ),
-                              padding: const EdgeInsets.symmetric(horizontal: 5),
-                              decoration: BoxDecoration(
-                                color: coreEnd,
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: p.isDark
-                                      ? const Color(0xFF0F121A)
-                                      : Colors.white,
-                                  width: 2,
-                                ),
-                              ),
-                              alignment: Alignment.center,
-                              child: Text(
-                                '$badgeCount',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w700,
-                                  height: 1,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              if (showHoverLabel && !_dockedRight) ...[
-                const SizedBox(width: 8),
-                _OrbHoverPill(
-                  title: lead.title,
-                  subtitle: stepSummary,
-                  palette: p,
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildExpandedSheetLayer(
-    BuildContext context, {
-    required T3IslandState state,
-    required T3CodeController controller,
-    required double topSafe,
-    required Size screenSize,
-  }) {
-    final p = _T3BubblePalette.of(context);
-    final theme = context.shellTheme;
-    final cardWidth = math.min(520.0, math.max(300.0, screenSize.width - 32.0));
-    final maxHeight = math.min(
-      560.0,
-      math.max(280.0, screenSize.height * 0.68),
-    );
+    final topOffset = widget.mobile ? (topPad + 36.0) : 50.0;
+    final cardWidth = math.min(540.0, math.max(300.0, size.width - 32.0));
+    final maxHeight = math.min(560.0, math.max(280.0, size.height * 0.66));
 
     final threads = state.islandThreads;
     final selected = state.primaryThread;
@@ -1274,239 +788,144 @@ class _T3DynamicIslandOverlayState extends ConsumerState<T3DynamicIslandOverlay>
         ? state.selectedThreadDetail
         : null;
 
-    final alignRight = screenSize.width >= 760 && _dockedRight;
-    final sheetLeft = alignRight
-        ? screenSize.width - cardWidth - 18.0
-        : (screenSize.width - cardWidth) / 2;
-
-    return ShellInputRegion(
-      debugLabel: 'T3 Bubble Sheet',
-      active: state.expanded,
-      pointerPolicy: state.expanded
-          ? ShellPointerPolicy.fullScene
-          : ShellPointerPolicy.none,
-      keyboardPolicy: state.expanded
-          ? ShellKeyboardPolicy.capture
-          : ShellKeyboardPolicy.none,
-      child: Focus(
-        autofocus: state.expanded,
-        onKeyEvent: (_, event) {
-          if (event is KeyDownEvent &&
-              event.logicalKey == LogicalKeyboardKey.escape) {
-            controller.collapse();
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
-        },
-        child: AnimatedBuilder(
-          animation: _sheetAnim,
-          builder: (context, child) {
-            final t = _sheetAnim.value;
-            final opacity = t.clamp(0.0, 1.0);
-            final scale = 0.90 + 0.10 * t;
-            final dy = (1.0 - t) * -14.0;
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                if (state.expanded)
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: controller.collapse,
-                      child: ColoredBox(
-                        color: Colors.black.withValues(
-                          alpha: (p.isDark ? 0.24 : 0.12) * opacity,
-                        ),
-                      ),
-                    ),
-                  ),
-                Positioned(
-                  top: topSafe,
-                  left: sheetLeft,
-                  width: cardWidth,
-                  child: Opacity(
-                    opacity: opacity,
-                    child: Transform.translate(
-                      offset: Offset(0, dy),
-                      child: Transform.scale(
-                        scale: scale,
-                        alignment: alignRight
-                            ? Alignment.topRight
-                            : Alignment.topCenter,
-                        child: child,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            );
+    return Positioned.fill(
+      child: ShellInputRegion(
+        debugLabel: 'T3 Dynamic Island',
+        active: state.expanded,
+        pointerPolicy: state.expanded
+            ? ShellPointerPolicy.fullScene
+            : ShellPointerPolicy.none,
+        keyboardPolicy: state.expanded
+            ? ShellKeyboardPolicy.capture
+            : ShellKeyboardPolicy.none,
+        child: Focus(
+          autofocus: state.expanded,
+          onKeyEvent: (_, event) {
+            if (event is KeyDownEvent &&
+                event.logicalKey == LogicalKeyboardKey.escape) {
+              controller.collapse();
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
           },
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: maxHeight),
-            child: ShellBackdropBlur(
-              blur: theme.effectivePanelOpacity < 1.0,
-              separateChild: true,
-              borderRadius: BorderRadius.circular(26),
-              child: Container(
-                decoration: p.glassDecoration(
-                  borderRadius: BorderRadius.circular(26),
-                  borderColor: selected?.isRunning == true
-                      ? p.accentBorder
-                      : p.border,
-                  fillColor: p.glassElevated,
-                  shadowBlur: 32,
-                  shadowOffsetY: 14,
-                ),
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _BubbleHeader(
-                        selected: selected,
-                        connectionState: state.connectionState,
-                        palette: p,
-                        onOpenInT3: () => unawaited(
-                          controller.openInT3Code(threadId: selected?.id),
+          child: AnimatedBuilder(
+            animation: _sheetAnim,
+            builder: (context, child) {
+              final t = _sheetAnim.value;
+              final opacity = t.clamp(0.0, 1.0);
+              final scale = 0.88 + 0.12 * t;
+              final dy = (1.0 - t) * -18.0;
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (state.expanded)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: controller.collapse,
+                        child: ColoredBox(
+                          color: Colors.black.withValues(
+                            alpha: (p.isDark ? 0.22 : 0.10) * opacity,
+                          ),
                         ),
-                        onStop: selected?.isRunning == true
-                            ? () => unawaited(
-                                controller.stopThread(selected!.id),
-                              )
-                            : null,
-                        onClose: controller.collapse,
                       ),
-                      if (threads.length > 1)
-                        _BubbleThreadStrip(
-                          threads: threads,
-                          selectedId: selected?.id,
-                          unreadIds: state.unreadCompletedThreadIds,
-                          palette: p,
-                          onSelect: controller.selectThread,
+                    ),
+                  Positioned(
+                    top: topOffset,
+                    left: (size.width - cardWidth) / 2,
+                    width: cardWidth,
+                    child: Opacity(
+                      opacity: opacity,
+                      child: Transform.translate(
+                        offset: Offset(0, dy),
+                        child: Transform.scale(
+                          scale: scale,
+                          alignment: Alignment.topCenter,
+                          child: child,
                         ),
-                      Divider(height: 1, color: p.border),
-                      Flexible(
-                        child: _BubbleBody(
-                          state: state,
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxHeight),
+              child: ShellBackdropBlur(
+                blur: theme.effectivePanelOpacity < 1.0,
+                separateChild: true,
+                borderRadius: BorderRadius.circular(26),
+                child: Container(
+                  decoration: p.glassDecoration(
+                    borderRadius: BorderRadius.circular(26),
+                    borderColor: selected?.isRunning == true
+                        ? p.accentBorder
+                        : p.border,
+                    fillColor: p.glassElevated,
+                    shadowBlur: 32,
+                    shadowOffsetY: 14,
+                  ),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _BubbleHeader(
                           selected: selected,
-                          detail: detail,
+                          connectionState: state.connectionState,
                           palette: p,
-                          scrollController: _scrollController,
+                          onOpenInT3: () => unawaited(
+                            controller.openInT3Code(threadId: selected?.id),
+                          ),
+                          onStop: selected?.isRunning == true
+                              ? () => unawaited(
+                                  controller.stopThread(selected!.id),
+                                )
+                              : null,
+                          onClose: controller.collapse,
                         ),
-                      ),
-                      Divider(height: 1, color: p.border),
-                      _BubbleComposer(
-                        controller: _replyController,
-                        focusNode: _replyFocus,
-                        selected: selected,
-                        isVoiceActive: state.isVoiceActive,
-                        palette: p,
-                        onSend: () => _sendReply(selected?.id),
-                        onVoice: () => unawaited(
-                          controller.toggleVoice(replyToThreadId: selected?.id),
+                        if (threads.length > 1)
+                          _BubbleThreadStrip(
+                            threads: threads,
+                            selectedId: selected?.id,
+                            unreadIds: state.unreadCompletedThreadIds,
+                            palette: p,
+                            onSelect: controller.selectThread,
+                          ),
+                        Divider(height: 1, color: p.border),
+                        Flexible(
+                          child: _BubbleBody(
+                            state: state,
+                            selected: selected,
+                            detail: detail,
+                            palette: p,
+                            scrollController: _scrollController,
+                          ),
                         ),
-                        onNewVoiceThread: selected != null
-                            ? () => unawaited(controller.toggleVoice())
-                            : null,
-                      ),
-                    ],
+                        Divider(height: 1, color: p.border),
+                        _BubbleComposer(
+                          controller: _replyController,
+                          focusNode: _replyFocus,
+                          selected: selected,
+                          isVoiceActive: state.isVoiceActive,
+                          palette: p,
+                          onSend: () => _sendReply(selected?.id),
+                          onVoice: () => unawaited(
+                            controller.toggleVoice(
+                              replyToThreadId: selected?.id,
+                            ),
+                          ),
+                          onNewVoiceThread: selected != null
+                              ? () => unawaited(controller.toggleVoice())
+                              : null,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _OrbHoverPill extends StatelessWidget {
-  const _OrbHoverPill({
-    required this.title,
-    required this.subtitle,
-    required this.palette,
-  });
-
-  final String title;
-  final String subtitle;
-  final _T3BubblePalette palette;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 220),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: palette.glassDecoration(
-        borderRadius: BorderRadius.circular(14),
-        fillColor: palette.glassElevated,
-        shadowBlur: 18,
-        shadowOffsetY: 6,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: palette.textPrimary,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: palette.textSecondary,
-              fontSize: 11,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PeekChip extends StatelessWidget {
-  const _PeekChip({
-    required this.label,
-    required this.palette,
-    required this.onTap,
-    this.emphasized = false,
-  });
-
-  final String label;
-  final _T3BubblePalette palette;
-  final VoidCallback onTap;
-  final bool emphasized;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: emphasized ? palette.accentSoft : palette.subtleFill,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: emphasized ? palette.accentBorder : palette.border,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: emphasized ? palette.accent : palette.textPrimary,
-            fontSize: 11.5,
-            fontWeight: FontWeight.w600,
           ),
         ),
       ),
@@ -1693,7 +1112,7 @@ class _BubbleHeader extends StatelessWidget {
           const SizedBox(width: 6),
           _CircleAction(
             icon: Icons.close_rounded,
-            tooltip: 'Свернуть в пузырик',
+            tooltip: 'Свернуть',
             background: palette.subtleFill,
             foreground: palette.textSecondary,
             size: 30,
@@ -1788,8 +1207,6 @@ class _BubbleThreadStrip extends StatelessWidget {
   }
 }
 
-/// Groups consecutive tool / reasoning entries so the Bubble Sheet stays clean
-/// and readable instead of stacking dozens of raw terminal boxes.
 sealed class _DisplayEntry {
   const _DisplayEntry();
 }

@@ -6,6 +6,7 @@ import 'package:denial_desktop/src/t3_code/t3_code_models.dart';
 import 'package:denial_desktop/src/t3_code/t3_dynamic_island.dart';
 import 'package:denial_desktop/src/t3_code/t3_voice_action.dart';
 import 'package:denial_flutter_sdk/actions.dart';
+import 'package:denial_flutter_sdk/input.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/platform.dart';
@@ -333,50 +334,57 @@ void main() {
     expect(patched.updatedAt, DateTime.utc(2026, 12, 20, 23, 5, 0));
   });
 
-  testWidgets('T3DynamicIslandOverlay shows non-modal peek without full-scene capture', (
-    tester,
-  ) async {
-    final completed = T3ThreadSummary(
-      id: 'thr-peek',
-      projectId: 'proj-1',
-      title: 'Сборка завершена',
-      status: T3ThreadStatus.completed,
-      latestVisibleMessage: 'GigaAM и обновления починены',
-      updatedAt: DateTime.utc(2026, 12, 20, 23, 10, 0),
-    );
-    final peekState = T3IslandState(
-      installed: true,
-      connectionState: T3ConnectionState.connected,
-      threads: <T3ThreadSummary>[completed],
-      peekThreadId: completed.id,
-      unreadCompletedThreadIds: <String>{completed.id},
-    );
+  testWidgets(
+    'T3DynamicIslandOverlay draws nothing over windows until user expands it',
+    (tester) async {
+      final completed = T3ThreadSummary(
+        id: 'thr-peek',
+        projectId: 'proj-1',
+        title: 'Сборка завершена',
+        status: T3ThreadStatus.completed,
+        latestVisibleMessage: 'GigaAM и обновления починены',
+        updatedAt: DateTime.utc(2026, 12, 20, 23, 10, 0),
+      );
+      final peekState = T3IslandState(
+        installed: true,
+        connectionState: T3ConnectionState.connected,
+        threads: <T3ThreadSummary>[completed],
+        peekThreadId: completed.id,
+        unreadCompletedThreadIds: <String>{completed.id},
+      );
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          t3CodeControllerProvider.overrideWith(
-            () => _FixedT3Controller(peekState),
-          ),
-        ],
-        child: ShellTheme(
-          data: const ShellThemeData(panelOpacity: 1),
-          child: Directionality(
-            textDirection: TextDirection.ltr,
-            child: MediaQuery(
-              data: const MediaQueryData(size: Size(1200, 800)),
-              child: Stack(
-                children: const [T3DynamicIslandOverlay(mobile: false)],
+      // Collapsed: zero overlay over apps/video; completion shows only in the
+      // top-bar pill!
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            t3CodeControllerProvider.overrideWith(
+              () => _FixedT3Controller(peekState),
+            ),
+          ],
+          child: ShellTheme(
+            data: const ShellThemeData(panelOpacity: 1),
+            child: Directionality(
+              textDirection: TextDirection.ltr,
+              child: MediaQuery(
+                data: const MediaQueryData(size: Size(1200, 800)),
+                child: Stack(
+                  children: const [
+                    T3DynamicIslandPill(compact: true),
+                    T3DynamicIslandOverlay(mobile: false),
+                  ],
+                ),
               ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pump();
+      );
+      await tester.pump();
 
-    expect(find.text('Сборка завершена'), findsOneWidget);
-    expect(find.text('GigaAM и обновления починены'), findsOneWidget);
-    expect(find.text('Раскрыть'), findsOneWidget);
-  });
+      expect(find.text('Готово · '), findsOneWidget);
+      expect(find.text('Сборка завершена'), findsOneWidget);
+      expect(find.byType(ShellInputRegion), findsNothing);
+    },
+  );
 }
