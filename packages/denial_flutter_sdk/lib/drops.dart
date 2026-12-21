@@ -54,14 +54,13 @@ class ApplicationDropTarget extends ConsumerStatefulWidget {
 }
 
 class _ApplicationDropTargetState extends ConsumerState<ApplicationDropTarget> {
-  late final BridgeShellDropClient _drops = ref
-      .read(denialBridgeProvider)
-      .shellDrops;
+  late final BridgeShellDropClient _drops;
   bool _hovered = false;
 
   @override
   void initState() {
     super.initState();
+    _drops = ref.read(denialBridgeProvider).shellDrops;
     _drops.drag.addListener(_dragChanged);
   }
 

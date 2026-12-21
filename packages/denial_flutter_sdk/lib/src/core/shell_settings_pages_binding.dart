@@ -26,8 +26,14 @@ class ShellSettingsPagesBinding extends ConsumerStatefulWidget {
 
 class _ShellSettingsPagesBindingState
     extends ConsumerState<ShellSettingsPagesBinding> {
-  late final DenialBridge _bridge = ref.read(denialBridgeProvider);
+  late final DenialBridge _bridge;
   String _published = '[]';
+
+  @override
+  void initState() {
+    super.initState();
+    _bridge = ref.read(denialBridgeProvider);
+  }
 
   @override
   void didChangeDependencies() {
