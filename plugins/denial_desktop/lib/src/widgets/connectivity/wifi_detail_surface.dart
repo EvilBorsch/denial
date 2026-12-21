@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart' show CircularProgressIndicator, Icons;
+import 'package:material_ui/material_ui.dart'
+    show CircularProgressIndicator, Icons;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +16,7 @@ import 'package:denial_flutter_sdk/effects.dart';
 
 import '../../desktop/settings_application.dart';
 import '../shade/quick_settings_tiles.dart';
+import '../network_sign_in_binding.dart';
 import 'connection_prompt.dart';
 import 'mobile_connection_dialog.dart';
 
@@ -141,7 +143,18 @@ class _WifiDetailSurfaceState extends ConsumerState<WifiDetailSurface> {
     final theme = ShellTheme.of(context);
     final l10n = context.l10n;
 
+    final connectedName = snapshot.connectedNetwork?.ssid;
     final notices = <Widget>[
+      if (snapshot.signInUri != null)
+        _WifiSignInNotice(
+          message: connectedName == null || connectedName.isEmpty
+              ? l10n.wifiSignInNotificationBodyUnnamed
+              : l10n.wifiSignInNotificationBody(connectedName),
+          actionLabel: l10n.wifiSignIn,
+          onSignIn: () {
+            if (openNetworkSignIn(ref)) widget.onClose();
+          },
+        ),
       if (snapshot.radioPermission ==
               NetworkPermission.authenticationRequired ||
           snapshot.controlPermission ==

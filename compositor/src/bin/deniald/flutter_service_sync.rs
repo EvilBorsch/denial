@@ -37,6 +37,29 @@ pub(super) fn synchronize_fingerprint_display_wake(
     }
 }
 
+/// The encrypted home the PIN just unlocked: the person's settings reload as
+/// a live edit does, the session's programs start, their shortcuts and
+/// window placements are read, and Welcome starts if it never ran.
+pub(super) fn read_unlocked_home(
+    runtime: &flutter_runtime::FlutterRuntime,
+    events: &mut RuntimeState,
+) {
+    events.home_unlock_pending = false;
+    info!("the encrypted home is unlocked; reading the person's files");
+    events.settings_external_change_pending = true;
+    super::session_activation::start_unlocked_session();
+    if let Some(mut engine) = events.frontend_mut().read_unlocked_home() {
+        engine.set_plugin_actions(&events.plugin_actions);
+        events.native_escape_shortcut = engine;
+    }
+    if let Some(arguments) = super::welcome::launch_arguments()
+        && let Err(error) =
+            runtime.start_startup_application(arguments, "org.denialwm.Welcome.desktop")
+    {
+        warn!(%error, "could not start Welcome");
+    }
+}
+
 pub(super) fn synchronize_authentication_boundary(events: &mut RuntimeState) {
     let locked = events
         .authentication
@@ -73,6 +96,7 @@ pub(super) fn synchronize_authentication_boundary(events: &mut RuntimeState) {
             .retain(crate::runtime_state::PendingShellAction::survives_lock);
         events.plugin_actions.pending.clear();
     } else {
+        events.home_unlock_pending |= super::authentication::home_key::take_unlocked();
         // Fingerprint authentication can succeed without keyboard or pointer
         // activity. Wake idle-blanked outputs and restart the idle deadlines
         // before allowing the unlocked session to accept input.
@@ -225,8 +249,17 @@ pub(super) fn synchronize_system_control_events(
             }
         }
     }
+    let mut audio_activity = None;
     if controls.take_event_signal() {
         while let Some(mut event) = controls.try_event() {
+            if let system_controls::SystemControlEvent::AudioActivity(activity) = &mut event {
+                if let Some(wayland) = events.wayland.as_ref() {
+                    wayland.name_stream_apps(&mut activity.playing);
+                    wayland.name_stream_apps(&mut activity.recording);
+                }
+                audio_activity = Some(std::mem::take(activity));
+                continue;
+            }
             if let (
                 Some(wayland),
                 system_controls::SystemControlEvent::AudioStreams(streams)
@@ -240,6 +273,9 @@ pub(super) fn synchronize_system_control_events(
             resolve_system_control_waits(&mut events.control.system_waits, &event);
             runtime.send_system_control_event(&event)?;
         }
+    }
+    if let Some(activity) = audio_activity {
+        events.set_audio_activity(activity);
     }
     Ok(())
 }
@@ -271,7 +307,8 @@ fn resolve_system_control_waits(
 ) {
     let (kind, result) = match update {
         system_controls::SystemControlEvent::CallVolume { .. }
-        | system_controls::SystemControlEvent::AudioInputs(_) => return,
+        | system_controls::SystemControlEvent::AudioInputs(_)
+        | system_controls::SystemControlEvent::AudioActivity(_) => return,
         system_controls::SystemControlEvent::AudioLevel {
             level,
             muted,
@@ -431,6 +468,26 @@ pub(super) fn synchronize_xembed_tray(
                 "could not queue Flutter XEmbed tray command"
             );
         }
+    }
+    Ok(())
+}
+
+/// Mints the XDG activation tokens the shell asked for, so an app it asks to
+/// show itself (a tray click) may take the focus.
+pub(super) fn synchronize_activation_tokens(
+    runtime: &mut flutter_runtime::FlutterRuntime,
+    events: &mut RuntimeState,
+) -> Result<(), Box<dyn Error>> {
+    let requests = runtime.drain_activation_token_requests().collect::<Vec<_>>();
+    if requests.is_empty() || events.secure_session_locked() {
+        return Ok(());
+    }
+    let Some(frontend) = events.wayland.as_mut() else {
+        return Ok(());
+    };
+    for id in requests {
+        let token = frontend.create_launch_activation_token();
+        runtime.send_activation_token(id, &token)?;
     }
     Ok(())
 }

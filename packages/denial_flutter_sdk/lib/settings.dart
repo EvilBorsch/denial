@@ -81,6 +81,7 @@ export 'src/settings/shell_settings.dart'
         ShellAppearanceSettings,
         ShellApplicationEnvironmentSettings,
         ShellBatteryIdleSettings,
+        ShellDisplaySettings,
         ShellIdleTimeouts,
         ShellLayoutSettings,
         ShellLocalePreference,

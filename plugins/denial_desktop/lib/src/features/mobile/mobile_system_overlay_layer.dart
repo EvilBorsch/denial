@@ -1,3 +1,4 @@
+import 'package:denial_desktop/src/state/osk_split.dart';
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 
@@ -15,9 +16,10 @@ import '../../state/phone_desk.dart';
 /// phone's shell and apps and below its keyboard, over a dimmed screen.
 /// Never while the lock screen is up.
 ///
-/// It sits where `ReferenceShellMetrics.systemOverlayRect` says, between the
-/// status bar and the keyboard, and the input layout hands it the touches
-/// there; the dimmed rest belongs to the shell and does nothing.
+/// It sits where `ReferenceShellMetrics.systemOverlayRect` says, a sheet on
+/// the screen's bottom edge or on the keyboard, and the input layout hands
+/// it the touches there but on the home gesture's strip; the dimmed rest
+/// belongs to the shell and does nothing.
 ///
 /// On a phone the overlay is its card and nothing more, so the shell gives
 /// all of it the glass phone windows have: the wallpaper frosted once.
@@ -42,6 +44,7 @@ class MobileSystemOverlayLayer extends ConsumerWidget {
         (state) => (state.edgePanelVisible, state.oskShortcuts),
       ),
     );
+    final split = ref.watch(oskSplitProvider);
     final edgePanelDrag = ref
         .read(referenceShellProvider.notifier)
         .edgePanelDrag;
@@ -80,6 +83,7 @@ class MobileSystemOverlayLayer extends ConsumerWidget {
                     overlay.geometry!.size,
                     keyboard,
                     shortcuts: shortcuts,
+                    split: split,
                   );
                   return TweenAnimationBuilder<double>(
                     key: ValueKey<String>(
@@ -107,9 +111,11 @@ class MobileSystemOverlayLayer extends ConsumerWidget {
                                 }
                                 return WindowBackdropSlice(
                                   cache: cache,
-                                  // The prompt rounds its card the same way.
-                                  borderRadius: BorderRadius.circular(
-                                    theme.panelRadius.clamp(8.0, 44.0),
+                                  // The prompt rounds its sheet the same way.
+                                  borderRadius: BorderRadius.vertical(
+                                    top: Radius.circular(
+                                      theme.panelRadius.clamp(8.0, 44.0),
+                                    ),
                                   ),
                                   glass: theme.windowGlassShading,
                                 );

@@ -149,6 +149,8 @@ mod color_management;
 mod cursor_state;
 #[path = "wayland_frontend/focus.rs"]
 mod focus;
+#[path = "wayland_frontend/foreign_toplevel.rs"]
+mod foreign_toplevel;
 #[path = "wayland_frontend/frame_timeline.rs"]
 mod frame_timeline;
 #[path = "wayland_frontend/gamma_control.rs"]
@@ -199,6 +201,9 @@ mod rotation_hold;
 mod output_power;
 #[path = "wayland_frontend/pet.rs"]
 mod pet;
+#[path = "wayland_frontend/widget.rs"]
+mod widget;
+pub(super) use widget::apply_commands as apply_widget_commands;
 #[path = "wayland_frontend/phone_desk.rs"]
 mod phone_desk;
 #[path = "wayland_frontend/presentation.rs"]
@@ -212,6 +217,8 @@ mod scene_input;
 mod screencopy;
 #[path = "wayland_frontend/screens.rs"]
 mod screens;
+#[path = "wayland_frontend/security_context.rs"]
+mod security_context;
 #[cfg(feature = "flutter")]
 #[path = "wayland_frontend/split_view.rs"]
 mod split_view;
@@ -238,10 +245,17 @@ mod touch_gestures;
 #[path = "wayland_frontend/window_layout.rs"]
 mod window_layout_adapter;
 pub(crate) use window_layout_adapter::LayoutDropTarget;
+#[path = "wayland_frontend/encrypted_home.rs"]
+mod encrypted_home;
 #[path = "wayland_frontend/session_apps.rs"]
 mod session_apps;
+#[path = "wayland_frontend/window_report.rs"]
+mod window_report;
+pub(crate) use window_report::{SleepHoldReport, WindowsReport};
 #[path = "wayland_frontend/shortcuts_inhibit.rs"]
 mod shortcuts_inhibit;
+#[path = "wayland_frontend/shortcut_recording.rs"]
+mod shortcut_recording;
 #[path = "wayland_frontend/window_management.rs"]
 mod window_management;
 #[path = "wayland_frontend/surface_table.rs"]
@@ -524,6 +538,7 @@ mod output_metadata;
 pub(super) struct WaylandFrontend {
     output_metadata_device: DrmDeviceFd,
     socket_name: OsString,
+    client_budget: Arc<WaylandClientBudget>,
     loop_handle: LoopHandle<'static, RuntimeState>,
     pub display_handle: DisplayHandle,
     pub space: Space<Window>,
@@ -574,11 +589,16 @@ pub(super) struct WaylandFrontend {
     scene_surface_windows_scratch: HashMap<u64, u64>,
     scene_layer_surface_roots: HashSet<u64>,
     scene_layer_surface_roots_scratch: HashSet<u64>,
+    scene_surface_widgets: HashSet<u64>,
+    scene_surface_widgets_scratch: HashSet<u64>,
     scene_elements_scratch: Vec<Window>,
     scene_previous_index_scratch: HashMap<u64, usize>,
     window_membership_scratch: Vec<Window>,
     output_window_membership: OutputWindowMembership<ObjectId, Window>,
     pending_frame_callback_windows: HashSet<ObjectId>,
+    /// Each output's next tick: when a client buffer must be ready to be
+    /// taken into that output's next frame, and the period after it.
+    next_output_ticks: Vec<(OutputId, Instant, Duration)>,
     minimized_windows: minimized::MinimizedWindows,
     pending_layer_frame_callback_roots: HashSet<ObjectId>,
     /// Wallpapers (background layer surfaces) that asked for a frame while
@@ -587,6 +607,7 @@ pub(super) struct WaylandFrontend {
     parked_wallpaper_frame_roots: ParkedWallpaperRoots,
     parked_wallpaper_shown_cache: std::cell::Cell<Option<((u64, u64, u64, u64), bool)>>,
     pending_input_method_frame_callbacks: HashSet<ObjectId>,
+    pending_widget_frame_callback_roots: HashSet<ObjectId>,
     local_windows: LocalFlutterWindows,
     next_buffer_revision: u64,
     surfaces_by_id: HashMap<u64, WlSurface>,
@@ -677,6 +698,9 @@ pub(super) struct WaylandFrontend {
     /// This bypasses Flutter hit testing while a Wayland client owns input.
     pending_cursor_position: Option<(f64, f64)>,
     flutter_touch_slots: HashSet<i32>,
+    /// Touch slots delivered to a shared widget surface while simultaneously
+    /// observed by Flutter's gesture arena (`slot -> widget_id`).
+    flutter_observed_touch_slots: HashMap<i32, u64>,
     client_touch_routes: HashMap<i32, ClientInputRoute>,
     /// The serial and place of each client contact's touch down, so that a
     /// tiled client's resize request naming it can take the finger
@@ -702,6 +726,8 @@ pub(super) struct WaylandFrontend {
     cursor_entered_window: Option<u64>,
     /// The emulated-input connections, oldest first.
     eis_connections: Vec<input::eis::EisConnection>,
+    virtual_pointers: input::virtual_pointer::VirtualPointers,
+    virtual_keyboards: input::virtual_keyboard::VirtualKeyboards,
     flutter_repeat_generation: u64,
     flutter_repeat_token: Option<RegistrationToken>,
     retired_keyboard_keys: HashSet<u32>,
@@ -730,6 +756,7 @@ pub(super) struct WaylandFrontend {
     presentation: presentation::PresentationTracker,
     frame_timeline: frame_timeline::FrameTimelineManager,
     pets: pet::Pets,
+    widgets: widget::Widgets,
     ambient: ambient::AmbientSurfaces,
     mobile_shell: bool,
     /// Split View pairs on the phone, in the mobile presentation.
@@ -745,16 +772,21 @@ pub(super) struct WaylandFrontend {
     idle_inhibition_cached: bool,
     /// logind holds the session out of idle: a block inhibitor on `idle`.
     session_idle_inhibited: bool,
+    /// What idle clients were last told.
+    idle_notified: bool,
     /// An app holds idling off through the ScreenSaver or Inhibit portal
     /// interfaces, which name no window.
     portal_idle_inhibit: bool,
     idle_notifier: smithay::wayland::idle_notify::IdleNotifierState<RuntimeState>,
     output_power: OutputPowerManager,
     shortcuts_inhibit: shortcuts_inhibit::ShortcutsInhibit,
+    shortcut_recording: shortcut_recording::ShortcutRecording,
     input_timestamps: input_timestamps::InputTimestamps,
     gamma_control: gamma_control::GammaControlManager,
     color_management: color_management::ColorManagement,
     screencopy: screencopy::ScreencopyManager,
+    foreign_toplevel_management: foreign_toplevel::ForeignToplevelManagement,
+    security_context: security_context::SecurityContextManager,
     text_input: TextInputManager,
     keyboard_insets: insets::KeyboardInsets,
     system_insets: insets::SystemInsets,
@@ -803,6 +835,7 @@ struct WaylandOutput {
     capture_source: Rectangle<i32, Physical>,
     capture_size: Size<i32, Physical>,
     powered: bool,
+    client_powered: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1353,10 +1386,46 @@ fn flutter_compose_state() -> Option<xkb::compose::State> {
     }
 }
 
+impl WaylandFrontend {
+    fn accept_wayland_client(
+        &mut self,
+        client_stream: std::os::unix::net::UnixStream,
+        security_context: Option<security_context::SecurityContext>,
+    ) {
+        let Some(mut client_state) = self.client_budget.try_reserve_client() else {
+            warn!(
+                limit = MAX_WAYLAND_CLIENTS,
+                "discarding Wayland connection because the client budget is exhausted"
+            );
+            return;
+        };
+        if let Some(credentials) = socket_peer_credentials(&client_stream) {
+            client_state.peer_pid = Some(credentials.pid);
+            client_state.peer_uid = Some(credentials.uid);
+        }
+        client_state.chromium_browser = app_specific::is_chromium_browser(client_state.peer_pid);
+        client_state.own_dialog =
+            security_context.is_none() && own_dialogs::is_dialog_program(client_state.peer_pid);
+        client_state.security_context = security_context;
+        client_state.set_apps_scale(app_scale::connection_scale(
+            client_state.peer_pid,
+            self.settings.apps_scale(),
+        ));
+        if let Err(error) = self
+            .display_handle
+            .insert_client(client_stream, Arc::new(client_state))
+        {
+            // Resource exhaustion or a client disconnect during accept
+            // must not turn a failed connection into a compositor panic.
+            // Dropping the stream rejects this client only.
+            warn!(%error, "failed to insert Wayland client");
+        }
+    }
+}
+
 fn init_listener(
     display: Display<RuntimeState>,
     event_loop: &mut EventLoop<'_, RuntimeState>,
-    client_budget: Arc<WaylandClientBudget>,
 ) -> Result<OsString, Box<dyn Error>> {
     let listening_socket = ListeningSocketSource::new_auto()?;
     let socket_name = listening_socket.socket_name().to_os_string();
@@ -1368,33 +1437,7 @@ fn init_listener(
                 warn!("discarding Wayland connection without frontend state");
                 return;
             };
-            let Some(mut client_state) = client_budget.try_reserve_client() else {
-                warn!(
-                    limit = MAX_WAYLAND_CLIENTS,
-                    "discarding Wayland connection because the client budget is exhausted"
-                );
-                return;
-            };
-            if let Some(credentials) = socket_peer_credentials(&client_stream) {
-                client_state.peer_pid = Some(credentials.pid);
-                client_state.peer_uid = Some(credentials.uid);
-            }
-            client_state.chromium_browser =
-                app_specific::is_chromium_browser(client_state.peer_pid);
-            client_state.own_dialog = own_dialogs::is_dialog_program(client_state.peer_pid);
-            client_state.set_apps_scale(app_scale::connection_scale(
-                client_state.peer_pid,
-                frontend.settings.apps_scale(),
-            ));
-            if let Err(error) = frontend
-                .display_handle
-                .insert_client(client_stream, Arc::new(client_state))
-            {
-                // Resource exhaustion or a client disconnect during accept
-                // must not turn a failed connection into a compositor panic.
-                // Dropping the stream rejects this client only.
-                warn!(%error, "failed to insert Wayland client");
-            }
+            frontend.accept_wayland_client(client_stream, None);
         })?;
     event_loop.handle().insert_source(
         Generic::new(display, Interest::READ, PollMode::Level),
@@ -1406,6 +1449,7 @@ fn init_listener(
                 display.dispatch_clients(state)?;
                 if let Some(frontend) = state.wayland.as_mut() {
                     frontend.finish_color_information();
+                    frontend.sync_foreign_toplevel_management();
                 }
                 display.flush_clients()?;
             }
@@ -1456,15 +1500,16 @@ fn socket_peer_credentials(stream: &std::os::unix::net::UnixStream) -> Option<li
 pub(super) fn is_root_client(client: &Client) -> bool {
     client
         .get_data::<handlers::DenialClientState>()
-        .is_some_and(|state| state.peer_uid == Some(0))
+        .is_some_and(|state| state.security_context.is_none() && state.peer_uid == Some(0))
 }
 
-/// Root, or the user the session runs as.
+/// Root, or the user the session runs as (never a sandboxed client).
 pub(super) fn is_session_user_client(client: &Client) -> bool {
     // SAFETY: getuid has no preconditions.
     let session_uid = unsafe { libc::getuid() };
     client
         .get_data::<handlers::DenialClientState>()
+        .filter(|state| state.security_context.is_none())
         .and_then(|state| state.peer_uid)
         .is_some_and(|uid| uid == 0 || uid == session_uid)
 }

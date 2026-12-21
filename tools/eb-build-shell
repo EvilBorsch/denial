@@ -22,16 +22,16 @@ WORK="${EB_WORK:-$HOME/work-denial-shell}"
 JOBS="${EB_JOBS:-4}"
 OUT="${1:-$WORK/out}"
 
-KIT_VERSION=0.7.0-1
+KIT_VERSION=0.7.6-1
 KIT_DEB="denial-plugin-manager_${KIT_VERSION}_arm64.deb"
-KIT_URL="https://github.com/denialwm/denial/releases/download/v0.7.0/$KIT_DEB"
-# From the v0.7.0 SHA256SUMS, whose signature is the Denial release key
+KIT_URL="https://github.com/denialwm/denial/releases/download/v0.7.6/$KIT_DEB"
+# From the v0.7.6 SHA256SUMS, whose signature is the Denial release key
 # AE4108FA5E91E26BE0EE331E0F5B3AD16E023091.
-KIT_SHA256=8415e523c71d490ef11587f40253d4db7f250e0665732c74b0a465ad949eeff1
+KIT_SHA256=9583756bef566995bd320cc43e0bc607219f1198de04787308625f6e88fea6f3
 KIT_ENGINE=usr/lib/denial/plugin-build-kit/engine/out/denial_linux_arm64_release
-# What the 0.7.0 engine expects of an AOT snapshot (also in the official
+# What the 0.7.6 engine expects of an AOT snapshot (also in the official
 # libapp.so and in libflutter_engine.so).
-SNAPSHOT_HASH=0451907c2eaa8467e848c0067bfe8ed4
+SNAPSHOT_HASH=6b959e9909a17b8e29b0663a6d99e646
 
 die() { printf 'eb-build-shell: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "missing $1"; }
@@ -77,11 +77,11 @@ fetch_flutter() {
     git -C "$FLUTTER_DIR" cat-file -e "$FLUTTER_REVISION^{commit}" 2>/dev/null \
         || git -C "$FLUTTER_DIR" fetch --depth=1 origin "$FLUTTER_REVISION"
     git -C "$FLUTTER_DIR" checkout -q --detach --force "$FLUTTER_REVISION"
-    git -C "$FLUTTER_DIR" tag -f 3.47.5 "$FLUTTER_REVISION" >/dev/null
+    git -C "$FLUTTER_DIR" tag -f 3.50.3 "$FLUTTER_REVISION" >/dev/null
     "$FLUTTER" --version --suppress-analytics >/dev/null
     "$FLUTTER" precache --linux --suppress-analytics >/dev/null
-    [[ "$(< "$FLUTTER_DIR/bin/cache/dart-sdk/version")" == 3.13.4 ]] \
-        || die 'the Flutter fork did not provide Dart 3.13.4'
+    [[ "$(< "$FLUTTER_DIR/bin/cache/dart-sdk/version")" == 3.14.3 ]] \
+        || die 'the Flutter fork did not provide Dart 3.14.3'
     # The fork's dart:ui sources for pub and the analyzer (precache brings
     # upstream's). Compilation takes dart:ui from the kit's patched SDK.
     rsync -a --delete --         "$WORK/kit/usr/lib/denial/plugin-build-kit/flutter/bin/cache/pkg/sky_engine/"         "$FLUTTER_DIR/bin/cache/pkg/sky_engine/"
@@ -109,7 +109,7 @@ make_view() {
     # flutter assemble passes impellerc the shader_lib beside it.
     ln -s -- "$KIT/shader_lib" "$host/shader_lib"
     ln -s -- "$view/font-subset" "$host/font-subset"
-    ln -s -- "$KIT/gen/const_finder.dart.snapshot" "$host/gen/const_finder.dart.snapshot"
+    [[ ! -e "$KIT/gen/const_finder.dart.snapshot" ]] || ln -s -- "$KIT/gen/const_finder.dart.snapshot" "$host/gen/const_finder.dart.snapshot"
     # Copied into the assembly by unpack_linux and never used: Denial runs
     # the raw embedder, not the GTK runner.
     ln -s -- "$KIT/libflutter_linux_gtk.so" "$host/libflutter_linux_gtk.so"

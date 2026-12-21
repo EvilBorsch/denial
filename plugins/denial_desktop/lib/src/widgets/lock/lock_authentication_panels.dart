@@ -387,6 +387,7 @@ class _MobileLockAuthenticationPanel extends ConsumerWidget {
     final keyboardHeight = ReferenceShellMetrics.edgePanelHeight(
       size,
       shortcuts: shortcuts,
+      split: ref.watch(shellSettingsProvider.select((s) => s.osk.split)),
     );
     final roomAboveKeyboard =
         size.height -

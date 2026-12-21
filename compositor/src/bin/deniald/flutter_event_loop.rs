@@ -131,6 +131,10 @@ fn interactive_service_work_pending(events: &RuntimeState, now: Instant) -> bool
             .wayland
             .as_ref()
             .is_some_and(wayland_frontend::WaylandFrontend::has_shell_drop_events)
+        || events
+            .wayland
+            .as_ref()
+            .is_some_and(wayland_frontend::WaylandFrontend::has_widget_events)
 }
 
 fn output_transaction_waiting(
@@ -215,6 +219,9 @@ fn process_flutter_event_batch(
         events.scene_sync.mark_dirty();
     }
     synchronize_authentication_boundary(events);
+    if events.home_unlock_pending {
+        read_unlocked_home(runtime, events);
+    }
     wayland_frontend::synchronize_over_lock_window(events);
     synchronize_flutter_window_commands(runtime, events)?;
     Ok(())
@@ -253,6 +260,7 @@ fn synchronize_periodic_shell_services(
     synchronize_system_control_events(runtime, events)?;
     synchronize_notification_events(runtime, events)?;
     synchronize_xembed_tray(runtime, events)?;
+    synchronize_activation_tokens(runtime, events)?;
     synchronize_shell_keyboard(runtime, events)?;
     synchronize_settings(runtime, events)?;
     let settings_revision = events.frontend().settings.revision();
@@ -387,6 +395,12 @@ impl Session<'_, '_> {
             ..
         } = self;
         let deadline = *deadline;
+        // Flutter keeps drawing while the frames drain, so a gesture it
+        // animates must see its end: without the finger's release a held
+        // slider animates forever and the drain never finishes.
+        if events.flutter_input.has_pending() {
+            flutter.process_input_batch(&mut events.flutter_input)?;
+        }
         submit_ready_frames(
             flutter,
             scheduler,
@@ -507,6 +521,7 @@ impl Session<'_, '_> {
         timeout = events.power_button.limit_dispatch_timeout(now, timeout);
         timeout = events.dpms_topology.limit_dispatch_timeout(now, timeout);
         timeout = events.ambient_display.limit_dispatch_timeout(now, timeout);
+        timeout = events.wake_orientation.limit_dispatch_timeout(now, timeout);
         timeout = self.heap_trim.limit_dispatch_timeout(now, timeout);
         if let Some(release) = events.frontend().capture_snapshots_release_at() {
             timeout = timeout.min(release.saturating_duration_since(now));
@@ -557,6 +572,7 @@ impl Session<'_, '_> {
                 continue;
             }
             self.synchronize_software_dimming()?;
+            self.synchronize_backdrop_samples()?;
             self.events.frontend_mut().reap_capture_source_reads();
             let iteration_now = next_iteration_now.take().unwrap_or_else(Instant::now);
             if self.events.dpms_topology.service_deadline(iteration_now) {
@@ -591,6 +607,7 @@ impl Session<'_, '_> {
             );
             self.events.frontend_mut().settings.current_sensor_rotation =
                 self.output_configuration.sensor_rotation;
+            self.events.wake_orientation.expire(iteration_now);
             if let Some(orientation) = self.events.pending_orientation.take() {
                 orientation.update_rotation(&mut self.pending_sensor_rotation);
                 debug!(?orientation, rotation = ?self.pending_sensor_rotation, "observed device orientation");
@@ -780,6 +797,13 @@ impl Session<'_, '_> {
                     continue;
                 }
             }
+            if self
+                .events
+                .frontend_mut()
+                .process_widget_snapshots(self.renderer, false)?
+            {
+                self.events.scene_sync.mark_dirty();
+            }
             synchronize_flutter_scene_and_input(
                 &self.output_control,
                 self.flutter,
@@ -880,6 +904,16 @@ impl Session<'_, '_> {
             self.frame_scheduler.idle_ticks(!frames_wanted);
             let now = Instant::now();
             let any_powered = self.scanouts.iter().any(|scanout| scanout.powered);
+            let transitioned_to_dpms_off = self.heap_trim.any_output_powered && !any_powered;
+            if transitioned_to_dpms_off {
+                self.events
+                    .frontend_mut()
+                    .queue_persistence_widget_snapshots(now, true);
+            } else if !frames_wanted && any_powered {
+                self.events
+                    .frontend_mut()
+                    .queue_persistence_widget_snapshots(now, false);
+            }
             if self.heap_trim.should_trim(now, frames_wanted, any_powered) {
                 crate::trim_allocator_heap();
             }
@@ -904,11 +938,17 @@ impl Session<'_, '_> {
             {
                 dispatch_timeout = dispatch_timeout.min(deadline.saturating_duration_since(now));
             }
+            if self.events.frontend().has_in_flight_widget_snapshots() {
+                dispatch_timeout = dispatch_timeout.min(Duration::from_millis(2));
+            }
             self.install_pending_ready_fence_watches()?;
             // Events queued outside a client dispatch, such as a buffer
             // release on its GPU fence, wait in each client's buffer until a
             // flush. Send them before sleeping, as libwayland's loop does; an
             // empty flush makes no syscall.
+            self.events
+                .frontend_mut()
+                .sync_foreign_toplevel_management();
             self.events.frontend_mut().display_handle.flush_clients()?;
             self.event_loop
                 .dispatch(dispatch_timeout, &mut self.events)?;
@@ -921,6 +961,10 @@ impl Session<'_, '_> {
     }
 
     fn shutdown(&mut self, restore_framebuffer: bool) -> Result<(), Box<dyn Error>> {
+        if let Some(frontend) = self.events.wayland.as_mut() {
+            frontend.queue_persistence_widget_snapshots(Instant::now(), true);
+            let _ = frontend.process_widget_snapshots(self.renderer, true);
+        }
         cancel_active_screenshot(
             &mut self.screenshot_manager,
             self.flutter,
@@ -1126,7 +1170,9 @@ pub(super) fn run_flutter_event_loop(
                 .ok_or("Flutter session duration exceeds the monotonic clock range")
         })
         .transpose()?;
-    let system_controls = Some(SystemControls::new()?);
+    let system_controls = SystemControls::new()?;
+    system_controls.watch_audio_activity();
+    let system_controls = Some(system_controls);
     let notification_server = services::start_notification_server(event_loop)?;
     // The startup boundary owns the runtime; it stays alive for the whole
     // loop. A replacement that cannot start, nor restart the old shell,
@@ -1139,6 +1185,7 @@ pub(super) fn run_flutter_event_loop(
     let clipboard = initial_runtime.clipboard();
     let native_escape_shortcut = wayland.shortcuts.engine();
     let settings_path = wayland.settings.path().to_path_buf();
+    let defaults_paths = wayland.settings.defaults_watch_paths();
     let initial_theme_snapshot = portal_ipc.as_ref().map(|publisher| publisher.snapshot());
     let initial_settings_document_revision = output_control.settings_document_revision();
     let mut events = RuntimeState {
@@ -1171,6 +1218,12 @@ pub(super) fn run_flutter_event_loop(
     synchronize_window_corners(&mut events);
     if let Err(error) = settings_watch::install(&event_loop.handle(), &settings_path) {
         warn!(%error, path = %settings_path.display(), "could not watch Denial settings for external edits");
+    }
+    // System defaults reload live too, in the directories that exist now.
+    for path in &defaults_paths {
+        if let Err(error) = settings_watch::install(&event_loop.handle(), path) {
+            warn!(%error, path = %path.display(), "could not watch the system settings defaults");
+        }
     }
     if let Err(error) = crate::charge_hold::watch(&event_loop.handle()) {
         warn!(%error, "could not watch the power supplies for bypass charging");

@@ -1,7 +1,14 @@
 import 'dart:convert';
+import 'dart:io';
 
 import '../runtime_paths.dart';
 import '../models/home_grid_item.dart';
+
+/// Whether `layout.json` was loaded cleanly, absent on first boot, or failed
+/// to read/parse. Only [loaded] and [missing] are authoritative for widget
+/// reconciliation; [failed] preserves the corrupt file and sends a
+/// non-authoritative sync so providers do not drop widget bindings.
+enum HomeLayoutLoadStatus { loaded, missing, failed }
 
 /// The saved home layouts.
 class HomeSavedLayouts {
@@ -11,7 +18,10 @@ class HomeSavedLayouts {
     this.pages = const {},
     this.drawer = true,
     this.drawerChosen = false,
+    this.offHome = const [],
+    this.newAppsOnHome = true,
     this.sharedBottomRow = false,
+    this.loadStatus = HomeLayoutLoadStatus.loaded,
   });
 
   final Map<HomeOrientation, List<HomeLayoutSlot?>> layouts;
@@ -30,6 +40,14 @@ class HomeSavedLayouts {
   /// user's: either way the drawer is on.
   final bool drawerChosen;
 
+  /// The apps taken off home, by item id, in the order they left. Only the
+  /// drawer shows them; without the drawer every app is on home.
+  final List<String> offHome;
+
+  /// Apps installed later go on home. Off, with the drawer on, only the
+  /// drawer shows them until the user puts them on home.
+  final bool newAppsOnHome;
+
   /// The bottom row of the first page shows on every page; the other pages
   /// leave their bottom row free.
   final bool sharedBottomRow;
@@ -37,6 +55,12 @@ class HomeSavedLayouts {
   /// A layout not yet shown in any orientation, as in files from before
   /// orientations: it belongs to whichever orientation home shows first.
   final List<HomeLayoutSlot?>? unassigned;
+
+  final HomeLayoutLoadStatus loadStatus;
+
+  /// True when the loaded layout is authoritative (clean parse or genuinely
+  /// missing on first boot), false when an I/O or JSON parse error occurred.
+  bool get isAuthoritative => loadStatus != HomeLayoutLoadStatus.failed;
 }
 
 class HomeLayoutRepository {
@@ -45,15 +69,17 @@ class HomeLayoutRepository {
   final RuntimePaths _paths;
 
   Future<HomeSavedLayouts> readSavedLayouts() async {
+    File? file;
     try {
-      final file = await _paths.layoutFile();
+      file = await _paths.layoutFile();
       if (!await file.exists()) {
-        return const HomeSavedLayouts();
+        return const HomeSavedLayouts(loadStatus: HomeLayoutLoadStatus.missing);
       }
 
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map<String, Object?>) {
-        return const HomeSavedLayouts();
+        await _backupCorruptFile(file);
+        return const HomeSavedLayouts(loadStatus: HomeLayoutLoadStatus.failed);
       }
 
       List<HomeLayoutSlot?>? read(String key) => switch (decoded[key]) {
@@ -77,10 +103,32 @@ class HomeLayoutRepository {
         },
         drawer: !drawerChosen || decoded['drawer'] == true,
         drawerChosen: drawerChosen,
+        offHome: switch (decoded['offHome']) {
+          final List ids => [
+            for (final id in ids)
+              if (id is String && id.isNotEmpty) id,
+          ],
+          _ => const [],
+        },
+        newAppsOnHome: decoded['newAppsOnHome'] != false,
         sharedBottomRow: decoded['sharedBottomRow'] == true,
+        loadStatus: HomeLayoutLoadStatus.loaded,
       );
     } on Object {
-      return const HomeSavedLayouts();
+      if (file != null) {
+        await _backupCorruptFile(file);
+      }
+      return const HomeSavedLayouts(loadStatus: HomeLayoutLoadStatus.failed);
+    }
+  }
+
+  static Future<void> _backupCorruptFile(File file) async {
+    try {
+      if (await file.exists()) {
+        await file.copy('${file.path}.corrupt');
+      }
+    } on Object {
+      // Best-effort backup; never mask the load failure.
     }
   }
 
@@ -90,7 +138,7 @@ class HomeLayoutRepository {
     try {
       final file = await _paths.layoutFile();
       final payload = jsonEncode({
-        'version': 5,
+        'version': 6,
         for (final MapEntry(:key, :value) in saved.layouts.entries)
           key.name: encode(value),
         if (saved.unassigned case final slots?) 'slots': encode(slots),
@@ -103,6 +151,8 @@ class HomeLayoutRepository {
         // this, and keeps the drawer as the user last saw it.
         'drawer': saved.drawer,
         if (saved.drawerChosen) 'drawerChosen': true,
+        if (saved.offHome.isNotEmpty) 'offHome': saved.offHome,
+        if (!saved.newAppsOnHome) 'newAppsOnHome': false,
         'sharedBottomRow': saved.sharedBottomRow,
       });
       await file.writeAsString('$payload\n', flush: true);
@@ -125,6 +175,9 @@ class HomeLayoutRepository {
       final rowSpan = item['rowSpan'];
       final name = item['name'];
       final apps = item['apps'];
+      final instanceId = item['instanceId'];
+      final providerId = item['providerId'];
+      final widgetKind = item['kind'];
       return HomeLayoutSlot(
         id: id,
         colSpan: colSpan is int ? colSpan : null,
@@ -132,6 +185,15 @@ class HomeLayoutRepository {
         name: name is String ? name : null,
         children: apps is List
             ? List<String>.unmodifiable(apps.whereType<String>())
+            : null,
+        instanceId: instanceId is String && instanceId.isNotEmpty
+            ? instanceId
+            : null,
+        providerId: providerId is String && providerId.isNotEmpty
+            ? providerId
+            : null,
+        widgetKind: widgetKind is String && widgetKind.isNotEmpty
+            ? widgetKind
             : null,
       );
     }
@@ -144,6 +206,18 @@ class HomeLayoutRepository {
       return null;
     }
 
+    if (slot.instanceId != null &&
+        slot.providerId != null &&
+        slot.widgetKind != null) {
+      return {
+        'id': slot.id,
+        'instanceId': slot.instanceId,
+        'providerId': slot.providerId,
+        'kind': slot.widgetKind,
+        if (slot.colSpan != null) 'colSpan': slot.colSpan,
+        if (slot.rowSpan != null) 'rowSpan': slot.rowSpan,
+      };
+    }
     if (slot.children case final apps?) {
       return {'id': slot.id, 'name': slot.name, 'apps': apps};
     }

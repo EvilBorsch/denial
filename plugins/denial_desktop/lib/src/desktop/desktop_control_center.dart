@@ -221,7 +221,6 @@ class DesktopControlCenter extends StatelessWidget {
     super.key,
     required this.geometry,
     required this.visible,
-    required this.durationScale,
     required this.child,
     this.onOpened,
     this.onClosed,
@@ -229,7 +228,6 @@ class DesktopControlCenter extends StatelessWidget {
 
   final DesktopControlCenterGeometry geometry;
   final bool visible;
-  final double durationScale;
   final VoidCallback? onOpened;
   final VoidCallback? onClosed;
   final Widget child;
@@ -251,7 +249,6 @@ class DesktopControlCenter extends StatelessWidget {
               visible: visible,
               entryDirection: geometry.entryDirection,
               entryDistance: geometry.entryGap,
-              durationScale: durationScale,
               openingDuration: DesktopControlCenterMotion.open,
               closingDuration: DesktopControlCenterMotion.close,
               curve: DesktopControlCenterMotion.openCurve,

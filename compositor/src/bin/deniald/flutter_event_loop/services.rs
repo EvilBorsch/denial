@@ -54,7 +54,8 @@ pub(super) fn start_notification_server(
     }
 }
 
-/// steinerd's sensors, each following what uses it on one shared worker thread.
+/// The device's sensors from steinerd, or iio-sensor-proxy where steinerd is
+/// absent, each following what uses it on one shared worker thread.
 #[derive(Default)]
 pub(super) struct Sensors {
     pub(super) orientation: Option<SystemSensor>,
@@ -88,6 +89,7 @@ pub(super) fn start_sensors(
         orientation_source,
         |state, orientation: Orientation| {
             orientation.update_pending(&mut state.pending_orientation);
+            state.wake_orientation.note(orientation);
         },
     )?;
     insert_sensor_source(event_loop, light_source, |state, light| {

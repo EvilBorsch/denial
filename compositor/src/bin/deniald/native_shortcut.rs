@@ -3,16 +3,14 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
+use super::atomic_file::{self, AtomicFileError};
 use super::keyboard_resize::KeyboardResize;
 use super::window_layout::LayoutDirection;
 
@@ -25,7 +23,6 @@ pub(super) const MAX_SPAWN_ARGUMENTS: usize = 64;
 const MAX_SPAWN_ARGUMENT_BYTES: usize = 4096;
 const MAX_SHELL_COMMAND_BYTES: usize = 4096;
 const WINDOW_SWITCHER_GESTURE_HOLD_DELAY: Duration = Duration::from_millis(190);
-static SHORTCUT_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const SHORTCUT_V2_ADDITIONS: &[(&str, ShortcutAction)] = &[
     ("ThreeFingerSwipeLeft", ShortcutAction::WindowSwitcher),
@@ -321,6 +318,7 @@ const KEY_VOLUME_DOWN: u32 = 114;
 const KEY_VOLUME_UP: u32 = 115;
 const KEY_BRIGHTNESS_DOWN: u32 = 224;
 const KEY_BRIGHTNESS_UP: u32 = 225;
+const KEY_UNKNOWN: u32 = 240;
 const KEY_LEFT_CTRL: u32 = 29;
 const KEY_LEFT_ALT: u32 = 56;
 const KEY_RIGHT_CTRL: u32 = 97;
@@ -745,6 +743,34 @@ impl From<serde_json::Error> for ShortcutError {
     }
 }
 
+impl From<AtomicFileError> for ShortcutError {
+    fn from(error: AtomicFileError) -> Self {
+        match error {
+            AtomicFileError::NotRegularFile(path) => Self::Path(format!(
+                "shortcut path {} is not a regular file",
+                path.display()
+            )),
+            AtomicFileError::TooLarge { max_bytes } => {
+                Self::Document(format!("shortcut file exceeds {max_bytes} bytes"))
+            }
+            AtomicFileError::ParentNotDirectory(parent) => Self::Path(format!(
+                "shortcut directory {} is not a directory",
+                parent.display()
+            )),
+            AtomicFileError::MissingParent(path) => {
+                Self::Path(format!("shortcut path {} has no parent", path.display()))
+            }
+            AtomicFileError::MissingFileName(_) => {
+                Self::Path("shortcut path has no file name".to_owned())
+            }
+            AtomicFileError::TempAllocationFailed(_) => {
+                Self::Path("could not allocate a unique shortcut transaction file".to_owned())
+            }
+            AtomicFileError::Io(error) => Self::Io(error),
+        }
+    }
+}
+
 pub(super) struct ShortcutManager {
     path: PathBuf,
     file: ShortcutFile,
@@ -760,6 +786,20 @@ impl ShortcutManager {
 
     fn load_path(path: PathBuf) -> Result<Self, ShortcutError> {
         let (file, bytes, migration) = match fs::symlink_metadata(&path) {
+            // A locked encrypted home hides the file and takes no new one:
+            // the defaults serve until it unlocks and the file is read.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && super::authentication::home_key::locked() =>
+            {
+                let file = default_shortcut_file();
+                let persisted_bytes = render_shortcut_file(&file)?;
+                return Ok(Self {
+                    path,
+                    file,
+                    persisted_bytes,
+                });
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 write_default_file(&path)?;
                 read_and_parse(&path)?
@@ -993,9 +1033,7 @@ impl ShortcutManager {
         prepared.committed = true;
         self.file = std::mem::replace(&mut prepared.file, empty_shortcut_file());
         self.persisted_bytes = std::mem::take(&mut prepared.bytes);
-        if let Err(error) = sync_parent(&self.path) {
-            warn!(%error, path = %self.path.display(), "shortcuts were committed but directory fsync failed");
-        }
+        atomic_file::sync_parent(&self.path);
         Ok(())
     }
 
@@ -1018,7 +1056,7 @@ impl ShortcutManager {
             .ok_or_else(|| ShortcutError::Document("shortcut revision exhausted".to_owned()))?;
         normalize_and_compile_shortcuts(&mut file)?;
         let bytes = render_shortcut_file(&file)?;
-        let temporary = write_temporary(&self.path, &bytes)?;
+        let temporary = atomic_file::write_temporary_file(&self.path, &bytes, true)?;
         let engine = ShortcutEngine::from_file_with_preset(&file, self.preset)?;
         Ok(PreparedShortcutUpdate {
             target: self.path.clone(),
@@ -1376,31 +1414,12 @@ fn migrate_default_shortcut_action(
 }
 
 fn read_shortcut_bytes(path: &Path) -> Result<Vec<u8>, ShortcutError> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(ShortcutError::Path(format!(
-            "shortcut path {} is not a regular file",
-            path.display()
-        )));
-    }
-    if metadata.size() > MAX_SHORTCUT_FILE_BYTES as u64 {
-        return Err(ShortcutError::Document(format!(
-            "shortcut file exceeds {MAX_SHORTCUT_FILE_BYTES} bytes"
-        )));
-    }
-    let mut bytes = Vec::with_capacity(metadata.size() as usize);
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)?
-        .take((MAX_SHORTCUT_FILE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_SHORTCUT_FILE_BYTES {
-        return Err(ShortcutError::Document(format!(
-            "shortcut file exceeds {MAX_SHORTCUT_FILE_BYTES} bytes"
-        )));
-    }
-    Ok(bytes)
+    atomic_file::read_regular_file_bounded(path, MAX_SHORTCUT_FILE_BYTES)?.ok_or_else(|| {
+        ShortcutError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("shortcut file {} does not exist", path.display()),
+        ))
+    })
 }
 
 fn write_default_file(path: &Path) -> Result<(), ShortcutError> {
@@ -1409,14 +1428,7 @@ fn write_default_file(path: &Path) -> Result<(), ShortcutError> {
 }
 
 fn replace_shortcut_file(path: &Path, bytes: &[u8]) -> Result<(), ShortcutError> {
-    let temporary = write_temporary(path, bytes)?;
-    match fs::rename(&temporary, path) {
-        Ok(()) => sync_parent(path),
-        Err(error) => {
-            let _ = fs::remove_file(&temporary);
-            Err(error.into())
-        }
-    }
+    atomic_file::atomic_replace_file(path, bytes, true).map_err(ShortcutError::from)
 }
 
 fn render_shortcut_file(file: &ShortcutFile) -> Result<Vec<u8>, ShortcutError> {
@@ -1428,46 +1440,6 @@ fn render_shortcut_file(file: &ShortcutFile) -> Result<Vec<u8>, ShortcutError> {
         )));
     }
     Ok(bytes)
-}
-
-fn write_temporary(target: &Path, bytes: &[u8]) -> Result<PathBuf, ShortcutError> {
-    let parent = target.parent().ok_or_else(|| {
-        ShortcutError::Path(format!("shortcut path {} has no parent", target.display()))
-    })?;
-    fs::create_dir_all(parent)?;
-    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-    let file_name = target
-        .file_name()
-        .ok_or_else(|| ShortcutError::Path("shortcut path has no file name".to_owned()))?;
-    for _ in 0..64 {
-        let sequence = SHORTCUT_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temporary = parent.join(format!(
-            ".{}.{}.{}.tmp",
-            file_name.to_string_lossy(),
-            std::process::id(),
-            sequence
-        ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-            .open(&temporary)
-        {
-            Ok(mut output) => {
-                if let Err(error) = output.write_all(bytes).and_then(|()| output.sync_all()) {
-                    let _ = fs::remove_file(&temporary);
-                    return Err(error.into());
-                }
-                return Ok(temporary);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Err(ShortcutError::Path(
-        "could not allocate a unique shortcut transaction file".to_owned(),
-    ))
 }
 
 fn move_invalid_file_aside(path: &Path) -> Result<PathBuf, ShortcutError> {
@@ -1493,7 +1465,7 @@ fn move_invalid_file_aside(path: &Path) -> Result<PathBuf, ShortcutError> {
             continue;
         }
         fs::rename(path, &candidate)?;
-        sync_parent(path)?;
+        atomic_file::sync_parent(path);
         return Ok(candidate);
     }
     Err(ShortcutError::Path(
@@ -1501,31 +1473,12 @@ fn move_invalid_file_aside(path: &Path) -> Result<PathBuf, ShortcutError> {
     ))
 }
 
-fn sync_parent(path: &Path) -> Result<(), ShortcutError> {
-    let parent = path.parent().ok_or_else(|| {
-        ShortcutError::Path(format!("shortcut path {} has no parent", path.display()))
-    })?;
-    File::open(parent)?.sync_all()?;
-    Ok(())
-}
-
 fn shortcut_path() -> Result<PathBuf, ShortcutError> {
-    let config_home = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| home.join(".config"))
-        })
-        .ok_or_else(|| {
-            ShortcutError::Path(
-                "cannot resolve shortcut path: XDG_CONFIG_HOME and HOME are unavailable".to_owned(),
-            )
-        })?;
+    let config_home = atomic_file::xdg_dir("XDG_CONFIG_HOME", ".config").ok_or_else(|| {
+        ShortcutError::Path(
+            "cannot resolve shortcut path: XDG_CONFIG_HOME and HOME are unavailable".to_owned(),
+        )
+    })?;
     Ok(config_home.join("denial/shortcuts.json"))
 }
 
@@ -1704,6 +1657,16 @@ fn parse_shortcut(expression: &str) -> Result<ShortcutTrigger, ShortcutError> {
     let (keycode, canonical_key) = parse_key(key_name).ok_or_else(|| {
         ShortcutError::Document(format!("unrecognized shortcut key {key_name:?}"))
     })?;
+    Ok(ShortcutTrigger {
+        modifiers,
+        key: TriggerKey::Evdev(keycode),
+        canonical: canonical_chord(modifiers, &canonical_key),
+    })
+}
+
+/// A chord as shortcuts store it: the modifiers in a fixed order, then the
+/// key.
+fn canonical_chord(modifiers: u8, key: &str) -> String {
     let mut canonical = Vec::new();
     for modifier in [
         Modifier::Super,
@@ -1712,15 +1675,11 @@ fn parse_shortcut(expression: &str) -> Result<ShortcutTrigger, ShortcutError> {
         Modifier::Shift,
     ] {
         if modifiers & modifier.flag() != 0 {
-            canonical.push(modifier.canonical_name().to_owned());
+            canonical.push(modifier.canonical_name());
         }
     }
-    canonical.push(canonical_key);
-    Ok(ShortcutTrigger {
-        modifiers,
-        key: TriggerKey::Evdev(keycode),
-        canonical: canonical.join("+"),
-    })
+    canonical.push(key);
+    canonical.join("+")
 }
 
 fn parse_gesture(name: &str) -> Option<ShortcutGesture> {
@@ -2081,17 +2040,20 @@ fn input_definition(
     }
 }
 
+/// The evdev keycodes of A to Z. Shortcuts name a key by where it is on a US
+/// layout, whatever the layout in use.
+const LETTER_KEYCODES: [u32; 26] = [
+    30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45,
+    21, 44,
+];
+
 fn parse_key(name: &str) -> Option<(u32, String)> {
     let lower = name.to_ascii_lowercase();
     if lower.len() == 1 {
         let byte = lower.as_bytes()[0];
         if byte.is_ascii_lowercase() {
-            let keycodes = [
-                30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22,
-                47, 17, 45, 21, 44,
-            ];
             return Some((
-                keycodes[usize::from(byte - b'a')],
+                LETTER_KEYCODES[usize::from(byte - b'a')],
                 char::from(byte).to_ascii_uppercase().to_string(),
             ));
         }
@@ -2125,6 +2087,34 @@ fn parse_key(name: &str) -> Option<(u32, String)> {
                 .any(|alias| alias.eq_ignore_ascii_case(&lower)))
         .then(|| (key.keycode, key.canonical.to_owned()))
     })
+}
+
+/// The name `parse_key` reads as the key at `evdev_keycode`, if shortcuts
+/// can use it.
+fn key_name(evdev_keycode: u32) -> Option<String> {
+    if let Some(letter) = LETTER_KEYCODES
+        .iter()
+        .position(|keycode| *keycode == evdev_keycode)
+        .and_then(|index| u8::try_from(index).ok())
+    {
+        return Some(char::from(b'A' + letter).to_string());
+    }
+    let function = match evdev_keycode {
+        2..=10 => return Some((evdev_keycode - 1).to_string()),
+        11 => return Some("0".to_owned()),
+        59..=68 => Some(evdev_keycode - 58),
+        87 => Some(11),
+        88 => Some(12),
+        183..=194 => Some(evdev_keycode - 170),
+        _ => None,
+    };
+    if let Some(function) = function {
+        return Some(format!("F{function}"));
+    }
+    NAMED_KEYS
+        .iter()
+        .find(|key| key.keycode == evdev_keycode)
+        .map(|key| key.canonical.to_owned())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2630,7 +2620,10 @@ impl ShortcutEngine {
             return ShortcutDisposition::Consume;
         }
 
-        if pressed && self.logo_keys != 0 {
+        // KEY_UNKNOWN is a HID usage the kernel has no code for, so no one can
+        // press it on purpose. Some keyboards' second interface sends it all
+        // the time (#476): it must not take a SUPER tap away.
+        if pressed && self.logo_keys != 0 && evdev_keycode != KEY_UNKNOWN {
             self.logo_chorded = true;
         }
 
@@ -2979,6 +2972,10 @@ impl From<ShortcutTarget> for ShortcutDisposition {
 }
 
 pub(super) type NativeEscapeShortcut = ShortcutEngine;
+
+#[path = "native_shortcut/recording.rs"]
+mod recording;
+pub(super) use recording::{ChordRecorder, Recorded, RecorderKey};
 
 #[cfg(test)]
 #[path = "native_shortcut/tests.rs"]

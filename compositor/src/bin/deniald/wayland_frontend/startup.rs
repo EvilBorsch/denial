@@ -41,7 +41,10 @@ impl WaylandFrontend {
         let compositor_state = CompositorState::new_v6::<RuntimeState>(&display_handle);
         let xdg_shell_state = XdgShellState::new::<RuntimeState>(&display_handle);
         let xdg_foreign_state = XdgForeignState::new::<RuntimeState>(&display_handle);
-        let layer_shell_state = WlrLayerShellState::new::<RuntimeState>(&display_handle);
+        let layer_shell_state = WlrLayerShellState::new_with_filter::<RuntimeState, _>(
+            &display_handle,
+            security_context::is_unsandboxed_client,
+        );
         let xdg_activation_state = XdgActivationState::new::<RuntimeState>(&display_handle);
         let relative_pointer_manager_state =
             RelativePointerManagerState::new::<RuntimeState>(&display_handle);
@@ -64,6 +67,7 @@ impl WaylandFrontend {
         insets::init(&display_handle);
         exact_placement::init(&display_handle);
         pet::init(&display_handle);
+        widget::init(&display_handle);
         ambient::init(&display_handle);
         crate::fingerprint_presentation::init(&display_handle);
         crate::fingerprint_verify::init(&display_handle);
@@ -77,8 +81,15 @@ impl WaylandFrontend {
         let gamma_control = gamma_control::GammaControlManager::new(&display_handle);
         let color_management = color_management::ColorManagement::new(&display_handle);
         let screencopy = screencopy::ScreencopyManager::new(&display_handle);
+        let foreign_toplevel_management =
+            foreign_toplevel::ForeignToplevelManagement::new(&display_handle);
+        let security_context = security_context::SecurityContextManager::new(&display_handle);
         let text_input = TextInputManager::new(&display_handle);
         let input_method = InputMethodManager::new(&display_handle);
+        let virtual_pointers = input::virtual_pointer::VirtualPointers::new(
+            &display_handle,
+            settings.automation_protocols(),
+        );
         let shm_state = ShmState::new::<RuntimeState>(&display_handle, vec![]);
         let dmabuf_state = DmabufState::new();
         // Syncobjs belong on a capable render device, which can be separate
@@ -102,10 +113,16 @@ impl WaylandFrontend {
         // manufacturing a focused helper surface just to obtain an input
         // serial. Advertise both the standardized protocol and its widely
         // deployed wlroots predecessor so current and older tools work.
-        let ext_data_control_state =
-            ExtDataControlState::new::<RuntimeState, _>(&display_handle, None, |_| true);
-        let wlr_data_control_state =
-            WlrDataControlState::new::<RuntimeState, _>(&display_handle, None, |_| true);
+        let ext_data_control_state = ExtDataControlState::new::<RuntimeState, _>(
+            &display_handle,
+            None,
+            security_context::is_unsandboxed_client,
+        );
+        let wlr_data_control_state = WlrDataControlState::new::<RuntimeState, _>(
+            &display_handle,
+            None,
+            security_context::is_unsandboxed_client,
+        );
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
         let window_layout_kind = settings.window_layout_kind();
@@ -210,6 +227,7 @@ impl WaylandFrontend {
                 )
                     .into(),
                 powered: true,
+                client_powered: true,
             });
         }
         let pointer_location = super::scene_input::constrain_pointer_to_outputs(
@@ -224,7 +242,7 @@ impl WaylandFrontend {
         let atlas_scale = atlas.engine_scale_120 as f64 / denial_core::topology::SCALE_BASE as f64;
 
         let client_budget = Arc::new(WaylandClientBudget::default());
-        let socket_name = init_listener(display, event_loop, client_budget)?;
+        let socket_name = init_listener(display, event_loop)?;
         let xwayland = xwayland::XWaylandState::start(
             xwayland_enabled,
             event_loop,
@@ -255,6 +273,7 @@ impl WaylandFrontend {
         let mut frontend = Self {
             output_metadata_device: display_device,
             socket_name,
+            client_budget,
             loop_handle,
             display_handle,
             space,
@@ -297,16 +316,20 @@ impl WaylandFrontend {
             scene_surface_windows_scratch: HashMap::new(),
             scene_layer_surface_roots: HashSet::new(),
             scene_layer_surface_roots_scratch: HashSet::new(),
+            scene_surface_widgets: HashSet::new(),
+            scene_surface_widgets_scratch: HashSet::new(),
             scene_elements_scratch: Vec::new(),
             scene_previous_index_scratch: HashMap::new(),
             window_membership_scratch: Vec::new(),
             output_window_membership: OutputWindowMembership::default(),
             pending_frame_callback_windows: HashSet::new(),
+            next_output_ticks: Vec::new(),
             minimized_windows: Default::default(),
             pending_layer_frame_callback_roots: HashSet::new(),
             parked_wallpaper_frame_roots: ParkedWallpaperRoots::default(),
             parked_wallpaper_shown_cache: std::cell::Cell::new(None),
             pending_input_method_frame_callbacks: HashSet::new(),
+            pending_widget_frame_callback_roots: HashSet::new(),
             local_windows: LocalFlutterWindows::default(),
             next_buffer_revision: 1,
             surfaces_by_id: HashMap::new(),
@@ -366,6 +389,7 @@ impl WaylandFrontend {
             cursor_output_scale: None,
             pending_cursor_position: None,
             flutter_touch_slots: HashSet::new(),
+            flutter_observed_touch_slots: HashMap::new(),
             client_touch_routes: HashMap::new(),
             client_touch_downs: HashMap::new(),
             edge_swipe_candidates: HashMap::new(),
@@ -379,6 +403,8 @@ impl WaylandFrontend {
             flutter_repeat_key: None,
             cursor_entered_window: None,
             eis_connections: Vec::new(),
+            virtual_pointers,
+            virtual_keyboards: Default::default(),
             flutter_repeat_generation: 0,
             flutter_repeat_token: None,
             retired_keyboard_keys: HashSet::new(),
@@ -411,6 +437,7 @@ impl WaylandFrontend {
             presentation,
             frame_timeline,
             pets: Default::default(),
+            widgets: Default::default(),
             ambient: Default::default(),
             mobile_shell: denial_core::environment::var("DENIAL_SHELL_PROFILE").as_deref()
                 == Ok("mobile"),
@@ -421,14 +448,18 @@ impl WaylandFrontend {
             charge_hold_dirty: true,
             idle_inhibition_cached: false,
             session_idle_inhibited: false,
+            idle_notified: false,
             portal_idle_inhibit: false,
             idle_notifier,
             output_power,
             shortcuts_inhibit,
+            shortcut_recording: Default::default(),
             input_timestamps,
             gamma_control,
             color_management,
             screencopy,
+            foreign_toplevel_management,
+            security_context,
             text_input,
             keyboard_insets: Default::default(),
             system_insets: Default::default(),

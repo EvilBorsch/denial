@@ -116,7 +116,7 @@ curl -fsSL https://install.denialwm.org | sh
 
 如果改出了问题，`denialctl ui restore` 可以恢复软件包自带的桌面外壳，哪怕设置界面打不开也没关系。
 
-> **关于实时 JIT 热重载：**Flutter 3.47.5 代际目前仅随附 release 引擎，可选的 `denial-ui-development` 软件包（`denialctl ui setup`）在该代际暂缓发布；其源码工具仍保留在仓库中，待后续开发引擎更新时恢复。
+> **关于实时 JIT 热重载：**Flutter 3.50.3 代际目前仅随附 release 引擎，可选的 `denial-ui-development` 软件包（`denialctl ui setup`）在该代际暂缓发布；其源码工具仍保留在仓库中，待后续开发引擎更新时恢复。
 
 [插件开发指南](docs/PLUGIN_DEVELOPMENT.md) ·
 [官方插件仓库](https://github.com/denialwm/denial-plugins) ·
@@ -182,9 +182,15 @@ Doctor Logix 做出设计与技术决策，在真实硬件上测试结果，不�
 [截图与屏幕共享](docs/SCREEN_CAPTURE.md)
 
 [更新日志](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) ·
-[安全](SECURITY.md)
+[Denial 如何运作](https://manual.denialwm.org/zh-cn/docs/how-denial-is-run/) ·
+[安全](SECURITY.md) · [商标](TRADEMARKS.md)
 
 ## 许可证
 
 Denial 的原创源代码采用 [GPL-3.0-or-later](LICENSE) 许可证。
 随附的第三方组件和媒体资源保留各自的许可证与署名声明。
+
+## 商标
+
+Denial™ 及 Denial 标志是 Doctor Logix 的商标。GPL 授权的是源代码，不包括名称和标志。
+[TRADEMARKS.md](TRADEMARKS.md)（英文）说明了如何使用它们；大多数用途无需许可。

@@ -11,7 +11,7 @@ let
   sourceLock = lib.importJSON ../prebuilt/flutter-engine/SOURCE_LOCK.json;
   nixLock = lib.importJSON ./flutter-engine-lock.json;
   sourceLockHash = builtins.hashFile "sha256" ../prebuilt/flutter-engine/SOURCE_LOCK.json;
-  flutterVersion = "3.47.5";
+  flutterVersion = "3.50.3";
   flutterRevision = sourceLock.flutter.revision;
   engineVersion = lib.removeSuffix "\n" (
     builtins.readFile ../prebuilt/flutter-engine/linux-x64-release/ENGINE_REVISION
@@ -98,6 +98,14 @@ let
         # Retain the actual configuration for the raw artifact's manifest.
         preInstall = (oldAttrs.preInstall or "") + ''
           cp $out/out/host_release/args.gn $out/denial-args.gn
+        '';
+        # Flutter 3.50's clang roll links libunwind by name beside its own
+        # libc++. nixpkgs puts its own clang in buildtools, whose runtime is
+        # libgcc, and clang refuses libgcc with libunwind (#456); libgcc's
+        # unwinder serves the engine, as it did before 3.50.
+        preConfigure = (oldAttrs.preConfigure or "") + ''
+          substituteInPlace src/build/config/compiler/BUILD.gn \
+            --replace-fail '"--unwindlib=libunwind"' '"--unwindlib=libgcc"'
         '';
         nativeBuildInputs = (oldAttrs.nativeBuildInputs or [ ]) ++ [ engineCcache ];
         preBuild = (oldAttrs.preBuild or "") + engineCcacheSetup;

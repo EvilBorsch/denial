@@ -127,6 +127,7 @@ class DesktopAppsRepository {
     // One set of catalogues for the scan: applications of one gettext domain
     // share its catalogue.
     final catalogs = _gettextCatalogs();
+    final iconSearchPlan = _IconSearchPlan(_paths);
     final apps = <DesktopApp>[];
     for (final entry in filesById.entries) {
       try {
@@ -135,6 +136,7 @@ class DesktopAppsRepository {
           entry.value,
           iconCache,
           catalogs,
+          iconSearchPlan,
         );
         if (app != null) {
           apps.add(app);
@@ -177,6 +179,7 @@ class DesktopAppsRepository {
             file,
             <String, String?>{},
             _gettextCatalogs(),
+            _IconSearchPlan(_paths),
           );
         }
       } on FileSystemException {
@@ -193,32 +196,10 @@ class DesktopAppsRepository {
     File file,
     Map<String, String?> iconCache,
     GettextCatalogs catalogs,
+    _IconSearchPlan iconSearchPlan,
   ) async {
-    final fields = <String, String>{};
-    var inDesktopEntry = false;
-
-    for (final rawLine in await file.readAsLines()) {
-      final line = rawLine.trim();
-      if (line.isEmpty || line.startsWith('#')) {
-        continue;
-      }
-
-      if (line.startsWith('[') && line.endsWith(']')) {
-        inDesktopEntry = line == '[Desktop Entry]';
-        continue;
-      }
-
-      if (!inDesktopEntry) {
-        continue;
-      }
-
-      final equals = line.indexOf('=');
-      if (equals <= 0) {
-        continue;
-      }
-
-      fields[line.substring(0, equals)] = line.substring(equals + 1);
-    }
+    final lines = await file.readAsLines();
+    final fields = _parseDesktopEntryLines(lines);
 
     if ((fields['Type'] ?? 'Application') != 'Application') {
       return null;
@@ -247,7 +228,10 @@ class DesktopAppsRepository {
     final icon = fields['Icon']?.trim();
     final iconPath = icon == null || icon.isEmpty
         ? null
-        : iconCache.putIfAbsent(icon, () => _resolveIconPathOrNull(icon));
+        : iconCache.putIfAbsent(
+            icon,
+            () => _resolveIconPathOrNull(icon, plan: iconSearchPlan),
+          );
     final categories = (fields['Categories'] ?? '')
         .split(';')
         .map((category) => category.trim())
@@ -275,7 +259,54 @@ class DesktopAppsRepository {
       iconPath: iconPath,
       startupWmClass: fields['StartupWMClass']?.trim(),
       untranslatedNames: List.unmodifiable(untranslatedNames),
+      actions: _desktopActions(
+        lines,
+        _desktopStringList(fields['Actions']),
+        (icon) => iconCache.putIfAbsent(
+          icon,
+          () => _resolveIconPathOrNull(icon, plan: iconSearchPlan),
+        ),
+        catalogs,
+      ),
     );
+  }
+
+  /// The `[Desktop Action id]` groups [ids] name, in their order. An action
+  /// without a name or a command is left out: it has nothing to show or run.
+  List<DesktopAppAction> _desktopActions(
+    List<String> lines,
+    List<String> ids,
+    String? Function(String icon) resolveIcon,
+    GettextCatalogs catalogs,
+  ) {
+    if (ids.isEmpty) {
+      return const <DesktopAppAction>[];
+    }
+    final groups = _parseDesktopActionGroups(lines, ids.toSet());
+    final actions = <DesktopAppAction>[];
+    final seen = <String>{};
+    for (final id in ids) {
+      final fields = groups[id];
+      if (fields == null || !seen.add(id)) {
+        continue;
+      }
+      final name = _localizedDesktopValue(fields, 'Name', catalogs)?.trim();
+      final exec = fields['Exec']?.trim();
+      if (name == null || name.isEmpty || exec == null || exec.isEmpty) {
+        continue;
+      }
+      final icon = fields['Icon']?.trim();
+      actions.add(
+        DesktopAppAction(
+          id: id,
+          name: _unescapeDesktopValue(name),
+          exec: exec,
+          icon: icon == null || icon.isEmpty ? null : icon,
+          iconPath: icon == null || icon.isEmpty ? null : resolveIcon(icon),
+        ),
+      );
+    }
+    return List<DesktopAppAction>.unmodifiable(actions);
   }
 
   /// The session's locale, which names the language of the applications.
@@ -364,9 +395,11 @@ class DesktopAppsRepository {
   /// the UI isolate and cache its result.
   /// [resolveIconPath] for a desktop entry: an icon that cannot be looked
   /// up leaves the application with the generic icon instead of hiding it.
-  String? _resolveIconPathOrNull(String icon) {
+  String? _resolveIconPathOrNull(String icon, {_IconSearchPlan? plan}) {
     try {
-      return resolveIconPath(icon);
+      return plan == null
+          ? resolveIconPath(icon)
+          : _resolveIconPath(icon, plan: plan);
     } on FileSystemException {
       return null;
     } on FormatException {
@@ -375,6 +408,10 @@ class DesktopAppsRepository {
   }
 
   String? resolveIconPath(String icon) {
+    return _resolveIconPath(icon, plan: _IconSearchPlan(_paths));
+  }
+
+  String? _resolveIconPath(String icon, {required _IconSearchPlan plan}) {
     final requested = icon.trim();
     final directPath = _localIconPath(requested);
     if (directPath != null) {
@@ -389,43 +426,21 @@ class DesktopAppsRepository {
     if (name.isEmpty || name.contains('/') || name.contains(r'\')) {
       return null;
     }
-    final extensions = ['png', 'webp', 'jpg', 'jpeg', 'svg'];
 
-    for (final root in _paths.iconRoots()) {
-      for (final extension in extensions) {
-        final pixmap = p.join(root, 'pixmaps', '$name.$extension');
-        if (_isSafeIconFile(pixmap)) {
+    for (final root in plan.roots) {
+      final pixmapsPath = root.pixmapsPath;
+      if (pixmapsPath != null) {
+        final pixmap = _findSafeIconInDirectory(pixmapsPath, name);
+        if (pixmap != null) {
           return pixmap;
         }
       }
 
-      final iconsDir = Directory(p.join(root, 'icons'));
-      if (!_directoryExists(iconsDir)) {
-        continue;
-      }
-
-      final themes = <String>[
-        p.join(root, 'icons', 'hicolor'),
-        p.join(root, 'icons', 'Adwaita'),
-        p.join(root, 'icons', 'Tela'),
-      ];
-      try {
-        for (final entity in iconsDir.listSync(followLinks: false)) {
-          if (entity is Directory) {
-            themes.add(entity.path);
-          }
-        }
-      } on FileSystemException {
-        continue;
-      }
-
-      for (final theme in RuntimePaths.uniquePaths(themes)) {
-        for (final directory in _iconThemeDirectories(theme)) {
-          for (final extension in extensions) {
-            final path = p.join(theme, directory, '$name.$extension');
-            if (_isSafeIconFile(path)) {
-              return path;
-            }
+      for (final theme in root.themes) {
+        for (final directory in theme.existingDirectories) {
+          final path = _findSafeIconInDirectory(directory, name);
+          if (path != null) {
+            return path;
           }
         }
       }
@@ -443,36 +458,27 @@ class DesktopAppsRepository {
       return null;
     }
     final name = _stripSupportedExtension(requested);
-    final extensions = ['png', 'webp', 'jpg', 'jpeg', 'svg'];
-    final sizes = [
-      'scalable',
-      '128x128',
-      '96x96',
-      '64x64',
-      '48x48',
-      '32x32',
-      '24x24',
-      '22x22',
-      '16x16',
-    ];
-    final contexts = ['status', 'apps', 'devices', 'actions'];
     for (final root in RuntimePaths.uniquePaths(iconThemePath.split(':'))) {
-      if (!p.isAbsolute(root)) {
+      if (!p.isAbsolute(root) || !Directory(root).existsSync()) {
         continue;
       }
-      for (final extension in extensions) {
-        final direct = p.join(root, '$name.$extension');
-        if (_isSafeIconFile(direct)) {
-          return direct;
-        }
+      final direct = _findSafeIconInDirectory(root, name);
+      if (direct != null) {
+        return direct;
       }
-      for (final size in sizes) {
-        for (final context in contexts) {
-          for (final extension in extensions) {
-            final candidate = p.join(root, size, context, '$name.$extension');
-            if (_isSafeIconFile(candidate)) {
-              return candidate;
-            }
+      for (final size in _trayIconSizes) {
+        final sizeDir = p.join(root, size);
+        if (!Directory(sizeDir).existsSync()) {
+          continue;
+        }
+        for (final context in _trayIconContexts) {
+          final contextDir = p.join(sizeDir, context);
+          if (!Directory(contextDir).existsSync()) {
+            continue;
+          }
+          final candidate = _findSafeIconInDirectory(contextDir, name);
+          if (candidate != null) {
+            return candidate;
           }
         }
       }
@@ -485,14 +491,27 @@ class DesktopAppsRepository {
     required String desktopEntry,
     required String appName,
   }) {
-    if (appIcon.trim().isNotEmpty) {
-      final direct = resolveIconPath(appIcon.trim());
+    final iconSearchPlan = _IconSearchPlan(_paths);
+    final iconCache = <String, String?>{};
+    String? resolveCachedIcon(String icon) {
+      return iconCache.putIfAbsent(
+        icon,
+        () => _resolveIconPath(icon, plan: iconSearchPlan),
+      );
+    }
+
+    final trimmedAppIcon = appIcon.trim();
+    if (trimmedAppIcon.isNotEmpty) {
+      final direct = resolveCachedIcon(trimmedAppIcon);
       if (direct != null) {
         return direct;
       }
     }
 
-    final desktopIcon = _resolveDesktopEntryIcon(desktopEntry);
+    final desktopIcon = _resolveDesktopEntryIcon(
+      desktopEntry,
+      resolveIcon: resolveCachedIcon,
+    );
     if (desktopIcon != null) {
       return desktopIcon;
     }
@@ -527,7 +546,7 @@ class DesktopAppsRepository {
           }
           final icon = fields['Icon']?.trim() ?? '';
           if (icon.isNotEmpty) {
-            final resolved = resolveIconPath(icon);
+            final resolved = resolveCachedIcon(icon);
             if (resolved != null) {
               return resolved;
             }
@@ -540,7 +559,10 @@ class DesktopAppsRepository {
     return null;
   }
 
-  String? _resolveDesktopEntryIcon(String desktopEntry) {
+  String? _resolveDesktopEntryIcon(
+    String desktopEntry, {
+    required String? Function(String icon) resolveIcon,
+  }) {
     final requestedEntry = desktopEntry.trim();
     if (requestedEntry.isEmpty ||
         requestedEntry.contains('/') ||
@@ -559,7 +581,7 @@ class DesktopAppsRepository {
         if (direct.existsSync()) {
           final icon = _readDesktopEntryFields(direct)['Icon']?.trim() ?? '';
           if (icon.isNotEmpty) {
-            final resolved = resolveIconPath(icon);
+            final resolved = resolveIcon(icon);
             if (resolved != null) {
               return resolved;
             }
@@ -585,7 +607,7 @@ class DesktopAppsRepository {
           final icon =
               _readDesktopEntryFields(File(entity.path))['Icon']?.trim() ?? '';
           if (icon.isNotEmpty) {
-            final resolved = resolveIconPath(icon);
+            final resolved = resolveIcon(icon);
             if (resolved != null) {
               return resolved;
             }
@@ -647,6 +669,47 @@ bool _isDesktopApplicationEvent(FileSystemEvent event) {
       (event.destination?.endsWith('.desktop') ?? false);
 }
 
+const List<String> _iconExtensions = <String>[
+  'png',
+  'webp',
+  'jpg',
+  'jpeg',
+  'svg',
+];
+
+const List<String> _supportedIconExtensions = <String>[
+  '.png',
+  '.webp',
+  '.jpg',
+  '.jpeg',
+  '.svg',
+];
+
+const List<String> _preferredIconThemeNames = <String>[
+  'hicolor',
+  'Adwaita',
+  'Tela',
+];
+
+const List<String> _trayIconSizes = <String>[
+  'scalable',
+  '128x128',
+  '96x96',
+  '64x64',
+  '48x48',
+  '32x32',
+  '24x24',
+  '22x22',
+  '16x16',
+];
+
+const List<String> _trayIconContexts = <String>[
+  'status',
+  'apps',
+  'devices',
+  'actions',
+];
+
 const List<String> _preferredIconSizes = <String>[
   'scalable',
   '512x512',
@@ -676,13 +739,170 @@ const List<String> _preferredIconContexts = <String>[
   'ui',
 ];
 
-List<String> _iconThemeDirectories(String theme) {
-  final directories = <String>[
-    for (final size in _preferredIconSizes)
-      for (final context in _preferredIconContexts) p.join(size, context),
-    for (final context in _preferredIconContexts) p.join('symbolic', context),
-  ];
+final List<String> _conventionalIconThemeDirectories =
+    List<String>.unmodifiable(<String>[
+      for (final size in _preferredIconSizes)
+        for (final context in _preferredIconContexts) p.join(size, context),
+      for (final context in _preferredIconContexts) p.join('symbolic', context),
+    ]);
+
+final Set<String> _conventionalIconThemeDirectorySet = Set<String>.unmodifiable(
+  _conventionalIconThemeDirectories,
+);
+
+/// Ephemeral, lazily populated per-call cache of existing icon directories.
+///
+/// Roots are traversed strictly root-first (each root's `pixmaps/` followed by
+/// its `icons/` themes before moving to the next root) so higher-priority roots
+/// such as `~/.local/share/icons` are never shadowed by `/usr/share/pixmaps`.
+final class _IconSearchPlan {
+  _IconSearchPlan(this._paths);
+
+  final RuntimePaths _paths;
+  List<_IconRootSearchPlan>? _roots;
+
+  List<_IconRootSearchPlan> get roots => _roots ??= _paths
+      .iconRoots()
+      .map(_IconRootSearchPlan.new)
+      .toList(growable: false);
+}
+
+final class _IconRootSearchPlan {
+  _IconRootSearchPlan(this.root);
+
+  final String root;
+  bool _pixmapsChecked = false;
+  String? _pixmapsPath;
+  bool _iconsChecked = false;
+  String? _iconsPath;
+  List<_IconThemeSearchPlan>? _preferredThemes;
+  List<_IconThemeSearchPlan>? _discoveredThemes;
+
+  String? get pixmapsPath {
+    if (!_pixmapsChecked) {
+      _pixmapsChecked = true;
+      final candidate = p.join(root, 'pixmaps');
+      if (Directory(candidate).existsSync()) {
+        _pixmapsPath = candidate;
+      }
+    }
+    return _pixmapsPath;
+  }
+
+  Iterable<_IconThemeSearchPlan> get themes sync* {
+    if (!_iconsChecked) {
+      _iconsChecked = true;
+      final candidate = p.join(root, 'icons');
+      if (Directory(candidate).existsSync()) {
+        _iconsPath = candidate;
+      }
+    }
+    final iconsPath = _iconsPath;
+    if (iconsPath == null) {
+      return;
+    }
+
+    final preferred = _preferredThemes ??= <_IconThemeSearchPlan>[
+      for (final name in _preferredIconThemeNames)
+        _IconThemeSearchPlan(p.join(iconsPath, name)),
+    ];
+    for (final theme in preferred) {
+      if (theme.exists) {
+        yield theme;
+      }
+    }
+
+    final discovered = _discoveredThemes ??= _discoverThemes(
+      iconsPath,
+      preferred,
+    );
+    for (final theme in discovered) {
+      if (theme.exists) {
+        yield theme;
+      }
+    }
+  }
+
+  static List<_IconThemeSearchPlan> _discoverThemes(
+    String iconsPath,
+    List<_IconThemeSearchPlan> preferred,
+  ) {
+    final seen = <String>{for (final theme in preferred) theme.path};
+    final discovered = <_IconThemeSearchPlan>[];
+    try {
+      for (final entity in Directory(iconsPath).listSync(followLinks: false)) {
+        if (entity is Directory &&
+            entity.path.isNotEmpty &&
+            seen.add(entity.path)) {
+          discovered.add(_IconThemeSearchPlan(entity.path, knownExists: true));
+        }
+      }
+    } on FileSystemException {
+      // Unreadable icon roots contribute no additional discovered themes.
+    }
+    return discovered;
+  }
+}
+
+final class _IconThemeSearchPlan {
+  _IconThemeSearchPlan(this.path, {bool? knownExists}) : _exists = knownExists;
+
+  final String path;
+  bool? _exists;
+  final List<String> _existingDirectories = <String>[];
+  int _nextConventionalIndex = 0;
+  List<String>? _indexDirectories;
+  int _nextIndexDirectory = 0;
+
+  bool get exists => _exists ??= Directory(path).existsSync();
+
+  Iterable<String> get existingDirectories sync* {
+    if (!exists) {
+      return;
+    }
+
+    final cachedCount = _existingDirectories.length;
+    for (var i = 0; i < cachedCount; i += 1) {
+      yield _existingDirectories[i];
+    }
+
+    while (_nextConventionalIndex < _conventionalIconThemeDirectories.length) {
+      final relative =
+          _conventionalIconThemeDirectories[_nextConventionalIndex++];
+      final candidate = p.join(path, relative);
+      if (Directory(candidate).existsSync()) {
+        _existingDirectories.add(candidate);
+        yield candidate;
+      }
+    }
+
+    final indexDirectories = _indexDirectories ??=
+        _readExtraIconThemeDirectories(path);
+    while (_nextIndexDirectory < indexDirectories.length) {
+      final relative = indexDirectories[_nextIndexDirectory++];
+      final candidate = p.join(path, relative);
+      if (Directory(candidate).existsSync()) {
+        _existingDirectories.add(candidate);
+        yield candidate;
+      }
+    }
+  }
+}
+
+String? _findSafeIconInDirectory(String directory, String name) {
+  for (final extension in _iconExtensions) {
+    final path = p.join(directory, '$name.$extension');
+    if (_isSafeIconFile(path)) {
+      return path;
+    }
+  }
+  return null;
+}
+
+List<String> _readExtraIconThemeDirectories(String theme) {
   final index = File(p.join(theme, 'index.theme'));
+  final seen = <String>{..._conventionalIconThemeDirectorySet};
+  final directories = <String>[];
   try {
     var inIconTheme = false;
     for (final rawLine in index.readAsLinesSync()) {
@@ -704,7 +924,7 @@ List<String> _iconThemeDirectories(String theme) {
       }
       for (final value in line.substring(equals + 1).split(',')) {
         final directory = value.trim();
-        if (_isSafeRelativeIconDirectory(directory)) {
+        if (_isSafeRelativeIconDirectory(directory) && seen.add(directory)) {
           directories.add(directory);
         }
       }
@@ -712,7 +932,7 @@ List<String> _iconThemeDirectories(String theme) {
   } on FileSystemException {
     // Themes without an index still get the conventional lookup paths above.
   }
-  return RuntimePaths.uniquePaths(directories);
+  return directories;
 }
 
 bool _isSafeRelativeIconDirectory(String value) {
@@ -744,10 +964,10 @@ String? _localIconPath(String value) {
   }
 }
 
-Map<String, String> _readDesktopEntryFields(File file) {
+Map<String, String> _parseDesktopEntryLines(Iterable<String> lines) {
   final fields = <String, String>{};
   var inDesktopEntry = false;
-  for (final rawLine in file.readAsLinesSync()) {
+  for (final rawLine in lines) {
     final line = rawLine.trim();
     if (line.isEmpty || line.startsWith('#')) {
       continue;
@@ -766,6 +986,49 @@ Map<String, String> _readDesktopEntryFields(File file) {
     fields[line.substring(0, equals)] = line.substring(equals + 1);
   }
   return fields;
+}
+
+/// The fields of each `[Desktop Action id]` group whose id is in [ids]. A
+/// group that repeats keeps its first fields.
+Map<String, Map<String, String>> _parseDesktopActionGroups(
+  Iterable<String> lines,
+  Set<String> ids,
+) {
+  const prefix = '[Desktop Action ';
+  final groups = <String, Map<String, String>>{};
+  Map<String, String>? fields;
+  for (final rawLine in lines) {
+    final line = rawLine.trim();
+    if (line.isEmpty || line.startsWith('#')) {
+      continue;
+    }
+    if (line.startsWith('[') && line.endsWith(']')) {
+      fields = null;
+      if (line.startsWith(prefix)) {
+        final id = line.substring(prefix.length, line.length - 1);
+        if (ids.contains(id) && !groups.containsKey(id)) {
+          fields = groups[id] = <String, String>{};
+        }
+      }
+      continue;
+    }
+    final current = fields;
+    if (current == null) {
+      continue;
+    }
+    final equals = line.indexOf('=');
+    if (equals <= 0) {
+      continue;
+    }
+    current[line.substring(0, equals).trimRight()] = line
+        .substring(equals + 1)
+        .trimLeft();
+  }
+  return groups;
+}
+
+Map<String, String> _readDesktopEntryFields(File file) {
+  return _parseDesktopEntryLines(file.readAsLinesSync());
 }
 
 bool _desktopEntryMatchesAppName(
@@ -861,7 +1124,7 @@ List<String> _desktopStringList(String? value) {
 
 String _stripSupportedExtension(String icon) {
   final lower = icon.toLowerCase();
-  for (final extension in ['.png', '.webp', '.jpg', '.jpeg', '.svg']) {
+  for (final extension in _supportedIconExtensions) {
     if (lower.endsWith(extension)) {
       return icon.substring(0, icon.length - extension.length);
     }

@@ -46,7 +46,7 @@ if [[ -f "$HOME/.cargo/env" ]]; then
     . "$HOME/.cargo/env"
 fi
 command -v cargo >/dev/null || { printf 'cargo (rustup) is required\n' >&2; exit 1; }
-for checkout in denial-apps gpui-touch; do
+for checkout in denial-apps gpui; do
     [[ -f "$SOURCES/$checkout/Cargo.toml" ]] \
         || { printf 'SOURCE_ROOT holds no %s: %s\n' "$checkout" "$SOURCES" >&2; exit 1; }
 done
@@ -60,8 +60,8 @@ commit() {
     printf '%s\n' "$head"
 }
 
-locked_gpui="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["gpui_touch"]["revision"])' "$ROOT/settings/SOURCE_LOCK.json")"
-built_gpui="$(git -C "$SOURCES/gpui-touch" rev-parse HEAD)"
+locked_gpui="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["gpui"]["revision"])' "$ROOT/settings/SOURCE_LOCK.json")"
+built_gpui="$(git -C "$SOURCES/gpui" rev-parse HEAD)"
 [[ "$built_gpui" == "$locked_gpui" ]] \
     || printf 'warning: gpui-touch is at %s, the lock names %s\n' "$built_gpui" "$locked_gpui" >&2
 
@@ -83,7 +83,7 @@ case "$MODE" in
         install -m755 "$release/denial-plugins" "$OUT/denial-plugins"
         {
             printf 'denial-apps: %s\n' "$(commit "$SOURCES/denial-apps")"
-            printf 'gpui-touch: %s\n' "$(commit "$SOURCES/gpui-touch")"
+            printf 'gpui: %s\n' "$(commit "$SOURCES/gpui")"
             printf 'rustc: %s\n' "$(RUSTUP_TOOLCHAIN="$TOOLCHAIN" rustc --version)"
             printf 'sysroot: %s\n' "$SYSROOT"
             for binary in settings polkit denial-plugins; do

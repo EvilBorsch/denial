@@ -2,7 +2,7 @@ import 'package:denial_flutter_sdk/applications.dart';
 import 'package:denial_flutter_sdk/input.dart';
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/settings.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../features/default_shell/panel_composition.dart';
@@ -26,8 +26,8 @@ class DesktopPanelOverlay extends ConsumerStatefulWidget {
     required this.viewSize,
     required this.shellOutputRect,
     required this.displayLayout,
+    required this.shellMonitorId,
     required this.panelTravel,
-    required this.panelDurationScale,
     required this.applicationSearchFocusNode,
     required this.onOpenLauncher,
     required this.onHoverOpenLauncher,
@@ -46,8 +46,10 @@ class DesktopPanelOverlay extends ConsumerStatefulWidget {
 
   /// Places the control center under the system bar's trailing end.
   final DisplayLayout? displayLayout;
+
+  /// The output that holds the panels; null before the display layout.
+  final int? shellMonitorId;
   final double panelTravel;
-  final double panelDurationScale;
   final FocusNode applicationSearchFocusNode;
   final VoidCallback onOpenLauncher;
 
@@ -140,13 +142,21 @@ class _DesktopPanelOverlayState extends ConsumerState<DesktopPanelOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    final panelState = ref.watch(
-      desktopWorkspaceProvider.select(
-        (state) => (panel: state.panel, overviewActive: state.overviewActive),
-      ),
-    );
     final overlaySettings = ref.watch(
       shellSettingsProvider.select((settings) => settings.overlays),
+    );
+    final quietEdges = !overlaySettings.openOverFullscreen;
+    final shellMonitorId = widget.shellMonitorId;
+    final panelState = ref.watch(
+      desktopWorkspaceProvider.select(
+        (state) => (
+          panel: state.panel,
+          overviewActive: state.overviewActive,
+          edgesResting:
+              state.overviewActive ||
+              (quietEdges && state.showsFullscreenOn(shellMonitorId)),
+        ),
+      ),
     );
     final launcherRect = DesktopMetrics.launcherRect(
       widget.viewSize,
@@ -222,7 +232,6 @@ class _DesktopPanelOverlayState extends ConsumerState<DesktopPanelOverlay> {
                 overlaySettings.launcher.anchor.vertical,
               ),
               entryDistance: widget.panelTravel,
-              durationScale: widget.panelDurationScale,
               onOpened: widget.onPanelOpened,
               onClosed: _handleLauncherClosed,
               child: _cachedApplicationLauncher(active: launcherActive),
@@ -235,14 +244,14 @@ class _DesktopPanelOverlayState extends ConsumerState<DesktopPanelOverlay> {
             child: DesktopControlCenter(
               geometry: controlCenter,
               visible: dashboardOpen,
-              durationScale: widget.panelDurationScale,
+
               onOpened: widget.onPanelOpened,
               onClosed: _handleDashboardClosed,
               child: _cachedDashboard(active: dashboardActive),
             ),
           ),
         if (hasLauncher &&
-            !panelState.overviewActive &&
+            !panelState.edgesResting &&
             !launcherTriggerRect.isEmpty)
           Positioned.fromRect(
             rect: launcherTriggerRect,
@@ -256,7 +265,7 @@ class _DesktopPanelOverlayState extends ConsumerState<DesktopPanelOverlay> {
           ),
         // Above the hover trigger: a finger has no hover. The compositor
         // hands a swipe over a window to the shell once it moves inward.
-        if (!panelState.overviewActive) ...[
+        if (!panelState.edgesResting) ...[
           if (swipes.launcher case final swipe?)
             Positioned.fromRect(
               rect: swipe.rect,
