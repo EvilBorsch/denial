@@ -1,6 +1,6 @@
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/rendering.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 // At 225 % a window 701 points wide is 1577.25 pixels. A fractional-scale-v1
