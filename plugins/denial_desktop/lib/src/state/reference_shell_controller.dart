@@ -444,7 +444,6 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   /// The lock screen's password panel shows and hides the software keyboard
   /// itself; see [setLockScreenKeyboardOwner].
   bool _lockScreenOwnsKeyboard = false;
-  bool _automaticSoftwareKeyboard = false;
 
   /// The keyboard's own Super moves the focus: alone it opens the
   /// applications, with Tab it switches windows. The keyboard stays open

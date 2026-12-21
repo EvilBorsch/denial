@@ -679,10 +679,11 @@ class DesktopWindowFrame extends ConsumerWidget {
                                     client,
                                     IgnorePointer(
                                       child: CustomPaint(
-                                        painter: DesktopWindowFramePainter(
+                                        painter: DesktopWindowBorderPainter(
                                           windowId: window.objectId,
                                           devicePixelRatio: devicePixelRatio,
                                           radius: 0,
+                                          width: desktopWindowHairline,
                                           frameColor: context
                                               .shellColors
                                               .windowFrameSurface,

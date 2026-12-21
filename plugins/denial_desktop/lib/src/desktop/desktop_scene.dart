@@ -1352,9 +1352,13 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
                     );
                     final edgePanelDrag =
                         ref.read(referenceShellProvider.notifier).edgePanelDrag;
+                    final split = ref.watch(
+                      shellSettingsProvider.select((s) => s.osk.split),
+                    );
                     final panelHeight = ReferenceShellMetrics.edgePanelHeight(
                       viewSize,
                       shortcuts: keyboard.shortcuts,
+                      split: split,
                     );
                     return ValueListenableBuilder<double>(
                       valueListenable: edgePanelDrag,

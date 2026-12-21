@@ -1164,14 +1164,15 @@ class _QuickSettingsTilesSection extends LiveGatedConsumerWidget {
         ),
       );
     }
+    final l10n = context.l10n;
     addItem(
       QuickSettingsGridItem(
         id: MobileQuickTileIds.stayAwake,
         span: QuickTileSpan.square,
-        child: stayAwakeQuickTile(ref, l10n),
+        child: stayAwakeQuickTile(ref, context.l10n),
       ),
     );
-    if (bypassChargingQuickTile(ref, l10n) case final bypassTile?) {
+    if (bypassChargingQuickTile(ref, context.l10n) case final bypassTile?) {
       addItem(
         QuickSettingsGridItem(
           id: MobileQuickTileIds.bypassCharging,
@@ -1184,14 +1185,14 @@ class _QuickSettingsTilesSection extends LiveGatedConsumerWidget {
       QuickSettingsGridItem(
         id: MobileQuickTileIds.screenOff,
         span: QuickTileSpan.square,
-        child: screenOffQuickTile(ref, l10n),
+        child: screenOffQuickTile(ref, context.l10n),
       ),
     );
     addItem(
       QuickSettingsGridItem(
         id: MobileQuickTileIds.sleep,
         span: QuickTileSpan.square,
-        child: sleepQuickTile(ref, l10n),
+        child: sleepQuickTile(ref, context.l10n),
       ),
     );
     if (screenRecordingAvailable) {

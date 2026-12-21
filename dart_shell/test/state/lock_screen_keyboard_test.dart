@@ -171,6 +171,7 @@ void main() {
       final keys = ReferenceShellMetrics.edgePanelHeight(
         view,
         shortcuts: shell.container.read(referenceShellProvider).oskShortcuts,
+        split: false,
       );
       shell.container.read(referenceShellProvider.notifier).openEdgePanel();
       await tester.pumpAndSettle();

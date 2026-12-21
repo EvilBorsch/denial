@@ -310,6 +310,7 @@ class _KeyboardClearanceState extends ConsumerState<KeyboardClearance>
       shortcuts: ref.watch(
         referenceShellProvider.select((state) => state.oskShortcuts),
       ),
+      split: ref.watch(shellSettingsProvider.select((s) => s.osk.split)),
     );
     _update();
     return CompositedTranslation(

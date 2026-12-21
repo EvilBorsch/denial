@@ -39,6 +39,7 @@ import 'widgets/home_grid_page.dart';
 import 'widgets/home_page_editor.dart';
 import 'widgets/home_resize_frame.dart';
 import 'package:denial_flutter_sdk/motion.dart';
+import 'package:denial_flutter_sdk/settings.dart';
 
 import 'widgets/home_search_sheet.dart';
 import 'widgets/home_widget_picker.dart';
@@ -593,40 +594,6 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
     }
     _drawer.value = 0;
     _search.value = 0;
-  }
-
-  /// A hold on an app in the drawer: the drawer goes, and the finger
-  /// carries the app onto home. One already there moves from its place.
-  void _holdFromDrawer(HomeGridItem app, Rect tileRect, Offset global) {
-    final grid = this.grid;
-    if (drag.active || grid == null) return;
-    var source = -1;
-    var inFolder = false;
-    for (var index = 0; index < grid.slots.length; index += 1) {
-      final slot = grid.slots[index];
-      if (slot == null) continue;
-      if (slot.id == app.id) {
-        source = index;
-        break;
-      }
-      if (slot.isFolder && slot.folderApps.any((each) => each.id == app.id)) {
-        source = index;
-        inFolder = true;
-        break;
-      }
-    }
-    ref.read(hapticsServiceProvider).tick();
-    _sheetDrag = null;
-    _drawer.stop();
-    _drawer.value = 0;
-    drag.start(
-      item: app,
-      source: source,
-      inFolder: inFolder,
-      tileRect: tileRect,
-      global: global,
-      fromDrawer: true,
-    );
   }
 
   @override
@@ -1357,9 +1324,11 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
       ),
     );
     final edgePanelDrag = ref.read(referenceShellProvider.notifier).edgePanelDrag;
+    final split = ref.watch(shellSettingsProvider.select((s) => s.osk.split));
     final edgePanelHeight = ReferenceShellMetrics.edgePanelHeight(
       MediaQuery.sizeOf(context),
       shortcuts: keyboard.shortcuts,
+      split: split,
     );
     final home = Offstage(
       offstage: !widget.active,

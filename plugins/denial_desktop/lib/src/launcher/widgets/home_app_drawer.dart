@@ -40,10 +40,6 @@ class HomeAppDrawer extends ConsumerStatefulWidget {
   /// Brings a window found by the search to the front.
   final ShellSearchWindowCallback onOpenWindow;
 
-  /// The finger held [app], whose tile is at [tileRect], at [global]; from
-  /// now on it carries the app, and the drawer no longer follows it.
-  final void Function(HomeGridItem app, Rect tileRect, Offset global) onHold;
-
   /// Downward travel, in logical pixels.
   final ValueChanged<double> onDrag;
 
