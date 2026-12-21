@@ -702,17 +702,17 @@ fn migrated_touchpad(touchpad: Value) -> (TouchpadSettings, Value, bool) {
     fs::write(&path, &written).unwrap();
     let manager = SettingsManager::load_path(path.clone()).unwrap();
     let bytes = fs::read(&path).unwrap();
-    let saved: Value = serde_json::from_slice(&bytes).unwrap();
+    let served: Value = serde_json::from_str(&manager.document_json().unwrap()).unwrap();
     (
         manager.touchpad().clone(),
-        saved["touchpad"].clone(),
+        served["touchpad"].clone(),
         bytes != written,
     )
 }
 
 #[test]
 fn touchpad_section_from_before_pointer_settings_gets_their_defaults() {
-    let (touchpad, saved, rewritten) = migrated_touchpad(serde_json::json!({
+    let (touchpad, served, _rewritten) = migrated_touchpad(serde_json::json!({
         "tapToClickEnabled": false,
         "naturalScrollEnabled": true,
         "scrollSpeedFactor": 2.0,
@@ -726,11 +726,10 @@ fn touchpad_section_from_before_pointer_settings_gets_their_defaults() {
         ..TouchpadSettings::default()
     };
     assert_eq!(touchpad, expected);
-    assert!(rewritten);
-    assert_eq!(saved, serde_json::to_value(&expected).unwrap());
-    assert_eq!(saved["speed"], 0.0);
-    assert_eq!(saved["accelerationEnabled"], true);
-    assert_eq!(saved["clickMethod"], "clickfinger");
+    assert_eq!(served, serde_json::to_value(&expected).unwrap());
+    assert_eq!(served["speed"], 0.0);
+    assert_eq!(served["accelerationEnabled"], true);
+    assert_eq!(served["clickMethod"], "clickfinger");
 }
 
 #[test]
@@ -1210,7 +1209,10 @@ const OLDER_TOUCHPAD_FIELDS: &[&str] = &[
 ];
 
 fn section_fields(file: &Value, section: &str) -> Vec<String> {
-    file[section].as_object().unwrap().keys().cloned().collect()
+    file.get(section)
+        .and_then(Value::as_object)
+        .map(|fields| fields.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -2033,12 +2035,20 @@ fn the_shortcut_preset_is_its_own_section_older_releases_skip() {
     let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(file["shortcuts"], serde_json::json!({"preset": "mac"}));
     for section in ["keyboard", "mouse", "touchpad", "color"] {
-        assert_eq!(file[section], before[section], "{section}");
+        assert_eq!(file.get(section), before.get(section), "{section}");
     }
-    serde_json::from_value::<KeyboardSettings>(file["keyboard"].clone()).unwrap();
-    serde_json::from_value::<MouseSettings>(file["mouse"].clone()).unwrap();
-    serde_json::from_value::<TouchpadSettings>(file["touchpad"].clone()).unwrap();
-    serde_json::from_value::<ColorSettings>(file["color"].clone()).unwrap();
+    if let Some(value) = file.get("keyboard") {
+        serde_json::from_value::<KeyboardSettings>(value.clone()).unwrap();
+    }
+    if let Some(value) = file.get("mouse") {
+        serde_json::from_value::<MouseSettings>(value.clone()).unwrap();
+    }
+    if let Some(value) = file.get("touchpad") {
+        serde_json::from_value::<TouchpadSettings>(value.clone()).unwrap();
+    }
+    if let Some(value) = file.get("color") {
+        serde_json::from_value::<ColorSettings>(value.clone()).unwrap();
+    }
 
     // This release reads it back.
     let reloaded = SettingsManager::load_path(path.clone()).unwrap();

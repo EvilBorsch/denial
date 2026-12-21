@@ -349,7 +349,6 @@ fn user_layer(bytes: &[u8]) -> Result<Map<String, Value>, SettingsError> {
     let mut user = parse_object(bytes)?;
     restore_window_layout_variant(&mut user);
     migrate_idle_timeouts(&mut user);
-    migrate_suspend_after_screen_off(&mut user);
     Ok(user)
 }
 
@@ -1818,6 +1817,22 @@ impl SettingsManager {
         {
             incoming.insert("rotationLock".to_owned(), policy.clone());
         }
+        // Клиент, сохраняющий секцию layout без переключателя средней кнопки
+        // (не знающий о нём), не должен сбрасывать его обратно в true; делаем
+        // это до layers.under, чтобы дефолтный слой не подставил true.
+        if let Some(enabled) = self
+            .document
+            .get("layout")
+            .and_then(Value::as_object)
+            .and_then(|layout| layout.get(SCREENS_MIDDLE_BUTTON_GESTURES))
+            .cloned()
+            && let Some(layout) = incoming.get_mut("layout").and_then(Value::as_object_mut)
+        {
+            layout
+                .entry(SCREENS_MIDDLE_BUTTON_GESTURES)
+                .or_insert(enabled);
+        }
+
         // Keys the shell leaves out keep what the defaults give. The shell
         // built this document over the defaults in use: when its own change,
         // what differs from the old ones is the user's, and lies over the
@@ -1832,21 +1847,6 @@ impl SettingsManager {
         // waiting to be applied or an untrusted shell-provided transform.
         incoming.remove("rotationLockSupported");
         let locked_sensor_rotation = self.capture_rotation_lock(&mut incoming)?;
-
-        // A client that writes the layout section without the middle-button
-        // switch (one that does not know it) must not turn it back on.
-        if let Some(enabled) = self
-            .document
-            .get("layout")
-            .and_then(Value::as_object)
-            .and_then(|layout| layout.get(SCREENS_MIDDLE_BUTTON_GESTURES))
-            .cloned()
-            && let Some(layout) = incoming.get_mut("layout").and_then(Value::as_object_mut)
-        {
-            layout
-                .entry(SCREENS_MIDDLE_BUTTON_GESTURES)
-                .or_insert(enabled);
-        }
 
         // Native-owned fields can be echoed by Flutter but can never be
         // replaced through the shell-document request.
