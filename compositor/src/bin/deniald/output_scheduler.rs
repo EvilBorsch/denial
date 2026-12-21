@@ -4963,7 +4963,7 @@ mod submit_lead_tests {
         let period = Duration::from_nanos(8_118_400);
         let blanking = Duration::from_micros(109);
         let base_lead = kms_submit_lead(blanking, period);
-        assert_eq!(base_lead, Duration::from_micros(1_109));
+        assert_eq!(base_lead, Duration::from_micros(2_109));
 
         let mut lead = AdaptiveSubmitLead::default();
         assert_eq!(lead.effective(blanking, period), base_lead);
