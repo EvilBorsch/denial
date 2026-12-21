@@ -14,7 +14,7 @@ import 'package:denial_flutter_sdk/surface_hosting.dart';
 import 'package:denial_flutter_sdk/services.dart' show ShellServicesScope;
 import 'package:denial_flutter_sdk/surfaces.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/shell_plugin_services.dart';
@@ -237,7 +237,8 @@ _DesktopHomeSceneLayout _layoutDesktopHome({
       items: <DesktopHomeLayoutItem>[
         for (final placement in outputWindows)
           // A plugin's frame is scaled with its window as one picture, so
-          // the whole frame keeps its shape.
+          // the whole frame keeps its shape. The desktop's own frame takes
+          // nothing inside the window: it is all content.
           if (DesktopMetrics.customWindowFrame)
             DesktopHomeLayoutItem(
               id: _desktopHomeWindowKey(placement.objectId),
@@ -249,9 +250,6 @@ _DesktopHomeSceneLayout _layoutDesktopHome({
               id: _desktopHomeWindowKey(placement.objectId),
               contentAspectRatio:
                   placement.contentRect.width / placement.contentRect.height,
-              frameInset: placement.serverSideDecorated
-                  ? DesktopMetrics.frameBorderOn(placement.monitorId)
-                  : 0.0,
             ),
       ],
     );
@@ -283,7 +281,6 @@ class DesktopScene extends ConsumerStatefulWidget {
     required this.closeEffect,
     required this.minimizedWindowPlacement,
     required this.panelTravel,
-    required this.panelDurationScale,
     required this.windowSwitcher,
     required this.displayLayout,
     required this.showFrameTimingOverlay,
@@ -327,7 +324,6 @@ class DesktopScene extends ConsumerStatefulWidget {
   final DesktopWindowCloseEffect closeEffect;
   final MinimizedWindowPlacement minimizedWindowPlacement;
   final double panelTravel;
-  final double panelDurationScale;
   final DesktopWindowSwitcherState? windowSwitcher;
   final DisplayLayout? displayLayout;
   final bool showFrameTimingOverlay;
@@ -721,15 +717,15 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
               null,
         ),
       );
+      final closesInOverview = oldWidget.desktop.isInOverview(window.objectId);
       _closingWindows[closeId] = ClosingDesktopWindow(
         id: closeId,
         window: window,
         frame: frame,
-        frameMargins:
-            placement.fullscreen &&
-                !oldWidget.desktop.isInOverview(window.objectId)
-            ? EdgeInsets.zero
-            : placement.drawnFrameMargins(transformed: true),
+        framed:
+            !(placement.fullscreen && !closesInOverview) &&
+            placement.drawsServerFrame(transformed: true),
+        frameMargins: placement.frameMargins,
         maximized: placement.maximized,
         effect: widget.closeEffect,
         outputClip: outputClip,
@@ -1118,6 +1114,33 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
             switcher: windowSwitcher,
           );
 
+    Widget popupSurface(DenialWindow popup, Rect geometry) {
+      return RetainedAnimatedPositioned(
+        key: ValueKey<String>('desktop-popup-surface-${popup.objectId}'),
+        duration: reduceMotion ? Duration.zero : Motion.inputMethodPopup,
+        curve: Motion.standard,
+        rect: geometry,
+        child: DesktopVisibilityTransition(
+          child: IgnorePointer(
+            child: WindowSurfaceTree(
+              window: popup,
+              includePopups: true,
+              presentationScale: desktopOutputPixelGridForMonitor(
+                displayLayout,
+                popup.monitorId,
+              )?.scale,
+              pixelGridOrigin:
+                  desktopOutputPixelGridForMonitor(
+                    displayLayout,
+                    popup.monitorId,
+                  )?.logicalRect.topLeft ??
+                  Offset.zero,
+            ),
+          ),
+        ),
+      );
+    }
+
     final planes = Stack(
       fit: StackFit.expand,
       children: [
@@ -1299,8 +1322,8 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
                   viewSize: viewSize,
                   shellOutputRect: shellOutputRect,
                   displayLayout: displayLayout,
+                  shellMonitorId: displayLayout?.systemBarOutput?.monitorId,
                   panelTravel: widget.panelTravel,
-                  panelDurationScale: widget.panelDurationScale,
                   applicationSearchFocusNode: applicationSearchFocusNode,
                   onOpenLauncher: onOpenLauncher,
                   onHoverOpenLauncher: widget.onHoverOpenLauncher,
@@ -1349,36 +1372,11 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
                   },
                 ),
               ),
+              // Input method popups come after the top and overlay layers.
               for (final popup in popupSurfaces)
-                if (popup.geometry case final geometry?)
-                  RetainedAnimatedPositioned(
-                    key: ValueKey<String>(
-                      'desktop-popup-surface-${popup.objectId}',
-                    ),
-                    duration: reduceMotion
-                        ? Duration.zero
-                        : Motion.inputMethodPopup,
-                    curve: Motion.standard,
-                    rect: geometry,
-                    child: DesktopVisibilityTransition(
-                      child: IgnorePointer(
-                        child: WindowSurfaceTree(
-                          window: popup,
-                          includePopups: true,
-                          presentationScale: desktopOutputPixelGridForMonitor(
-                            displayLayout,
-                            popup.monitorId,
-                          )?.scale,
-                          pixelGridOrigin:
-                              desktopOutputPixelGridForMonitor(
-                                displayLayout,
-                                popup.monitorId,
-                              )?.logicalRect.topLeft ??
-                              Offset.zero,
-                        ),
-                      ),
-                    ),
-                  ),
+                if (!popup.isInputMethodPopup)
+                  if (popup.geometry case final geometry?)
+                    popupSurface(popup, geometry),
               if (showFrameTimingOverlay)
                 const Positioned(
                   top: 12,
@@ -1399,6 +1397,12 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
               surface: surface,
               displayLayout: displayLayout,
             ),
+        // A candidate list serves the focused editor, which may sit in a
+        // top or overlay layer surface such as a launcher.
+        for (final popup in popupSurfaces)
+          if (popup.isInputMethodPopup)
+            if (popup.geometry case final geometry?)
+              popupSurface(popup, geometry),
         const ClipboardTrayLayer(),
         Positioned.fill(
           child: ShellInputRegion(

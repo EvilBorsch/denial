@@ -4,6 +4,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:denial_flutter_sdk/applications.dart'
+    show homeWidgetRegionsProvider;
 import 'package:denial_flutter_sdk/input.dart';
 import 'package:denial_flutter_sdk/lifecycle.dart';
 import 'package:denial_flutter_sdk/models.dart';
@@ -20,6 +22,7 @@ import 'deck_order.dart';
 import 'reference_shell_state.dart';
 import 'input_deck.dart';
 import 'left_app.dart';
+import 'osk_split.dart';
 import 'over_lock_window.dart';
 import 'phone_desk.dart';
 import 'phone_desk_input.dart';
@@ -438,10 +441,32 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   int _nextLaunchRequestId = 1;
   Timer? _launchRequestTimer;
   Timer? _appSwitchOrderTimer;
-
   /// The lock screen's password panel shows and hides the software keyboard
   /// itself; see [setLockScreenKeyboardOwner].
   bool _lockScreenOwnsKeyboard = false;
+  bool _automaticSoftwareKeyboard = false;
+
+  /// The keyboard's own Super moves the focus: alone it opens the
+  /// applications, with Tab it switches windows. The keyboard stays open
+  /// across that, while it holds Super and this long after it lets go.
+  static const Duration _keyboardSuperFocusHold = Duration(milliseconds: 500);
+  bool _keyboardSuperHeld = false;
+  final Stopwatch _keyboardSuperReleased = Stopwatch();
+
+  void noteKeyboardSuper(bool held) {
+    _keyboardSuperHeld = held;
+    _keyboardSuperReleased.reset();
+    if (held) {
+      _keyboardSuperReleased.stop();
+    } else {
+      _keyboardSuperReleased.start();
+    }
+  }
+
+  bool get _keyboardSuperMovesFocus =>
+      _keyboardSuperHeld ||
+      (_keyboardSuperReleased.isRunning &&
+          _keyboardSuperReleased.elapsed < _keyboardSuperFocusHold);
   final Set<String> _legacyTextInputAppIds = <String>{};
   final Set<String> _backgroundLaunchAppIds = <String>{};
   Timer? _automaticSoftwareKeyboardCloseTimer;
@@ -537,13 +562,18 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       // across that short protocol gap; a replacement editor cancels this
       // close before any visible keyboard motion begins.
       _automaticSoftwareKeyboardCloseTimer?.cancel();
+      _automaticSoftwareKeyboardCloseTimer = null;
+      if (_keyboardSuperMovesFocus) {
+        return;
+      }
       final generation = _buildGeneration;
       _automaticSoftwareKeyboardCloseTimer = Timer(
         _automaticSoftwareKeyboardCloseGrace,
         () {
           _automaticSoftwareKeyboardCloseTimer = null;
           if (isBuildGenerationActive(generation) &&
-              !_lockScreenKeyboardOwned) {
+              !_lockScreenKeyboardOwned &&
+              !_keyboardSuperMovesFocus) {
             closeEdgePanel();
           }
         },
@@ -2260,7 +2290,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       topInset: topInset,
       appsMoving: _deck.presenting.value,
       resizeApps: ref.read(shellSettingsProvider).osk.resizeApps,
+      splitKeyboard: ref.read(oskSplitProvider),
       overLockWindow: ref.read(overLockWindowProvider),
+      homeWidgetRegions: ref.read(homeWidgetRegionsProvider),
       sceneOrigin: split?.phoneRect.topLeft ?? Offset.zero,
       composer: split == null ? null : ref.read(phoneDeskInputComposerProvider),
     );

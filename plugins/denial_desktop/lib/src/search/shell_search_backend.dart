@@ -176,6 +176,7 @@ class ShellSearchIndex {
 /// launcher or the locale change.
 class ShellSearchIndexCache {
   List<HomeGridItem?>? _slots;
+  List<HomeGridItem>? _offHome;
   LocalFlutterApplicationRegistry? _registry;
   AppLauncher? _launcher;
   Locale? _locale;
@@ -186,21 +187,29 @@ class ShellSearchIndexCache {
     final slots = ref.watch(
       homeGridControllerProvider.select((state) => state.asData?.value.slots),
     );
+    final offHome = ref.watch(
+      homeGridControllerProvider.select((state) => state.asData?.value.offHome),
+    );
     final registry = ref.watch(localFlutterApplicationRegistryProvider);
     final launcher = ref.watch(appLauncherProvider);
     final locale = Localizations.maybeLocaleOf(context);
     if (identical(_slots, slots) &&
+        identical(_offHome, offHome) &&
         identical(_registry, registry) &&
         identical(_launcher, launcher) &&
         _locale == locale) {
       return _index;
     }
     _slots = slots;
+    _offHome = offHome;
     _registry = registry;
     _launcher = launcher;
     _locale = locale;
     return _index = ShellSearchIndex.build(
-      homeApps: HomeGridLayout.appsIn(slots ?? const <HomeGridItem?>[]),
+      homeApps: <HomeGridItem>[
+        ...HomeGridLayout.appsIn(slots ?? const <HomeGridItem?>[]),
+        ...?offHome,
+      ],
       localApps: registry.applications,
       launcher: launcher,
       titleOf: (app) => app.titleFor(context),

@@ -105,6 +105,7 @@ impl WaylandFrontend {
         self.invalidate_idle_inhibition();
         self.client_input_route_cache = None;
         self.flutter_touch_slots.clear();
+        self.flutter_observed_touch_slots.clear();
         self.flutter_touch_press = None;
         // Cursor publication belongs to the Flutter engine generation too.
         // Replay native client state to the replacement renderer, while a
@@ -252,6 +253,9 @@ impl WaylandFrontend {
             || !self.pending_cursor_frame_callback_roots.is_empty()
             || !self.pending_drag_frame_callback_roots.is_empty()
             || !self.pending_input_method_frame_callbacks.is_empty()
+            || self
+                .widgets
+                .has_live_frame_callbacks(&self.pending_widget_frame_callback_roots)
             || self.frame_timeline.has_active_subscription()
             || self.has_pending_screencopies()
     }
@@ -318,12 +322,46 @@ impl WaylandFrontend {
         shown
     }
 
+    fn record_next_output_tick(&mut self, tick: FrameTick) {
+        let next = (tick.output, tick.presentation_target, tick.nominal_interval);
+        match self
+            .next_output_ticks
+            .iter_mut()
+            .find(|(output, ..)| *output == tick.output)
+        {
+            Some(entry) => *entry = next,
+            None => self.next_output_ticks.push(next),
+        }
+    }
+
+    /// When the buffer `surface` commits now must be ready: the next tick of
+    /// the output it is shown on, where the frame scheduler takes it. `None`
+    /// for a surface on no ticking output.
+    pub(super) fn client_buffer_deadline(&self, surface: &WlSurface) -> Option<Instant> {
+        let output = self.surface_output_id(surface)?;
+        let &(_, tick, period) = self
+            .next_output_ticks
+            .iter()
+            .find(|(each, ..)| *each == output)?;
+        let now = Instant::now();
+        if tick > now {
+            return Some(tick);
+        }
+        // The tick is due and not yet taken, or the output idled: the buffer
+        // goes into the first tick still ahead on the same phase.
+        let period = period.as_nanos().max(1);
+        let late = now.duration_since(tick).as_nanos();
+        let ahead = (late / period + 1) * period;
+        Some(tick + Duration::from_nanos(ahead as u64))
+    }
+
     pub fn frame_tick(
         &mut self,
         tick: FrameTick,
         direct_lead: Option<std::time::Duration>,
         unused: bool,
     ) -> Result<(), Box<dyn Error>> {
+        self.record_next_output_tick(tick);
         let callback_time = self.presentation.timeline_time(tick.render_deadline);
         let mut sent = self.publish_frame_grant(tick, direct_lead, unused);
         let callback_millis = callback_time.as_millis() as u32;
@@ -471,6 +509,40 @@ impl WaylandFrontend {
                 }
             }
         }
+        if !self.pending_widget_frame_callback_roots.is_empty() {
+            let ready_roots: Vec<ObjectId> = self
+                .pending_widget_frame_callback_roots
+                .iter()
+                .filter(|root_id| {
+                    if !self.widgets.surface_is_live(root_id) {
+                        return false;
+                    }
+                    let Some(surface) = self
+                        .surfaces
+                        .stable_id(root_id)
+                        .and_then(|id| self.surfaces_by_id.get(&id))
+                    else {
+                        return false;
+                    };
+                    self.widget_surface_output_id(surface)
+                        .is_none_or(|output_id| output_id == tick.output)
+                })
+                .cloned()
+                .collect();
+            for root_id in ready_roots {
+                self.pending_widget_frame_callback_roots.remove(&root_id);
+                if let Some(surface) = self
+                    .surfaces
+                    .stable_id(&root_id)
+                    .and_then(|id| self.surfaces_by_id.get(&id))
+                {
+                    sent = sent.saturating_add(presentation::send_surface_frame_callbacks(
+                        surface,
+                        callback_millis,
+                    ));
+                }
+            }
+        }
         if sent == 0 {
             return Ok(());
         }
@@ -570,6 +642,18 @@ fn surfaces_seen_in(
             }
         });
     })
+}
+
+impl WaylandFrontend {
+    /// Whether the composer hides every surface of `window`: it then gets
+    /// one frame callback a second.
+    pub(super) fn window_hidden_whole(&self, window: &Window) -> bool {
+        crate::client_visibility::with_views(|views| {
+            surfaces_hidden_in(&views, &self.surfaces, |each| {
+                window.with_surfaces(|surface, _| each(surface));
+            })
+        })
+    }
 }
 
 fn surfaces_hidden_in(

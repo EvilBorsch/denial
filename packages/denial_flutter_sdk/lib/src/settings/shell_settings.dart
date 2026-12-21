@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'input_deck_settings.dart';
 export 'input_deck_settings.dart';
 
+import 'package:collection/collection.dart' show DeepCollectionEquality;
 import 'package:flutter/foundation.dart';
 
 import '../core/utf8_size.dart';
@@ -141,6 +142,45 @@ class ShellWeatherSettings {
   int get hashCode => Object.hash(mode, country, city);
 }
 
+/// The display settings deniald acts on. The Settings app shows them on its
+/// Display page; the shade's display dialog changes them too.
+@immutable
+class ShellDisplaySettings {
+  const ShellDisplaySettings({this.automaticBrightness = false});
+
+  /// The built-in panel's brightness follows the light around it.
+  final bool automaticBrightness;
+
+  ShellDisplaySettings copyWith({bool? automaticBrightness}) {
+    return ShellDisplaySettings(
+      automaticBrightness: automaticBrightness ?? this.automaticBrightness,
+    );
+  }
+
+  Map<String, Object> toJson() {
+    return <String, Object>{'automaticBrightness': automaticBrightness};
+  }
+
+  factory ShellDisplaySettings.fromJson(Object? raw) {
+    const defaults = ShellDisplaySettings();
+    final json = _map(raw);
+    return ShellDisplaySettings(
+      automaticBrightness: json['automaticBrightness'] is bool
+          ? json['automaticBrightness'] as bool
+          : defaults.automaticBrightness,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is ShellDisplaySettings &&
+        other.automaticBrightness == automaticBrightness;
+  }
+
+  @override
+  int get hashCode => automaticBrightness.hashCode;
+}
+
 @immutable
 class ShellLocalizationSettings {
   const ShellLocalizationSettings({
@@ -174,6 +214,14 @@ class ShellLocalizationSettings {
       twentyFourHourClock: twentyFourHourClock ?? this.twentyFourHourClock,
       temperatureUnit: temperatureUnit ?? this.temperatureUnit,
     );
+  }
+
+  Map<String, Object> toJson() {
+    return <String, Object>{
+      'locale': locale.name,
+      'twentyFourHourClock': twentyFourHourClock,
+      'temperatureUnit': temperatureUnit.name,
+    };
   }
 
   @override
@@ -210,6 +258,7 @@ class ShellAppearanceSettings {
     this.windowTransparencyAccepted = false,
     this.homeLabelSize = defaultHomeLabelSize,
     this.focusedWindowBorderEnabled = true,
+    this.focusedWindowBorderWidth = defaultFocusedWindowBorderWidth,
     this.focusedWindowOpacity = 1,
     this.unfocusedWindowOpacity = 1,
     this.roundedWindowFrame = false,
@@ -267,6 +316,13 @@ class ShellAppearanceSettings {
 
   static const double defaultHomeLabelSize = 13;
   final bool focusedWindowBorderEnabled;
+
+  /// How wide the focused window's border is, in logical pixels. The desktop
+  /// rounds it to whole pixels of the screen the window is on, at least one.
+  final double focusedWindowBorderWidth;
+  static const double defaultFocusedWindowBorderWidth = 1;
+  static const double minFocusedWindowBorderWidth = 1;
+  static const double maxFocusedWindowBorderWidth = 8;
   final double focusedWindowOpacity;
   final double unfocusedWindowOpacity;
 
@@ -305,6 +361,7 @@ class ShellAppearanceSettings {
     bool? windowTransparencyAccepted,
     double? homeLabelSize,
     bool? focusedWindowBorderEnabled,
+    double? focusedWindowBorderWidth,
     double? focusedWindowOpacity,
     double? unfocusedWindowOpacity,
     bool? roundedWindowFrame,
@@ -340,6 +397,8 @@ class ShellAppearanceSettings {
       homeLabelSize: homeLabelSize ?? this.homeLabelSize,
       focusedWindowBorderEnabled:
           focusedWindowBorderEnabled ?? this.focusedWindowBorderEnabled,
+      focusedWindowBorderWidth:
+          focusedWindowBorderWidth ?? this.focusedWindowBorderWidth,
       focusedWindowOpacity: focusedWindowOpacity ?? this.focusedWindowOpacity,
       unfocusedWindowOpacity:
           unfocusedWindowOpacity ?? this.unfocusedWindowOpacity,
@@ -350,6 +409,39 @@ class ShellAppearanceSettings {
           allowClientCursorSurfaces ?? this.allowClientCursorSurfaces,
       shellScales: shellScales ?? this.shellScales,
     );
+  }
+
+  Map<String, Object> toJson() {
+    return <String, Object>{
+      'colorSchemePreference': colorSchemePreference.name,
+      'accentSource': accentSource.name,
+      'customAccentColor': customAccentColor.toARGB32(),
+      'fontFamily': fontFamily,
+      'windowCornerRadiusScale': windowCornerRadiusScale,
+      'interfaceCornerRadiusScale': interfaceCornerRadiusScale,
+      'panelOpacity': panelOpacity,
+      'cardOpacity': cardOpacity,
+      'transparencyMode': transparencyMode.name,
+      'backdropBlurLevel': backdropBlurLevel.name,
+      'backdropBlurSigma': backdropBlurLevel.sigma,
+      'backdropBlurPixelOpacityThreshold': backdropBlurOpacityThreshold,
+      'glass': glass.toJson(),
+      'applicationThemingEnabled': applicationThemingEnabled,
+      'liquidAnimations': liquidAnimations,
+      'hideGesturePills': hideGesturePills,
+      'appsRealGlass': appsRealGlass,
+      'windowTransparencyAccepted': windowTransparencyAccepted,
+      'homeLabelSize': homeLabelSize,
+      'focusedWindowBorderEnabled': focusedWindowBorderEnabled,
+      'focusedWindowBorderWidth': focusedWindowBorderWidth,
+      'focusedWindowOpacity': focusedWindowOpacity,
+      'unfocusedWindowOpacity': unfocusedWindowOpacity,
+      'roundedWindowFrame': roundedWindowFrame,
+      'cursorSize': cursorSize,
+      'cursorThemeId': cursorThemeId,
+      'allowClientCursorSurfaces': allowClientCursorSurfaces,
+      'shellScales': shellScales,
+    };
   }
 
   @override
@@ -374,6 +466,7 @@ class ShellAppearanceSettings {
         other.windowTransparencyAccepted == windowTransparencyAccepted &&
         other.homeLabelSize == homeLabelSize &&
         other.focusedWindowBorderEnabled == focusedWindowBorderEnabled &&
+        other.focusedWindowBorderWidth == focusedWindowBorderWidth &&
         other.focusedWindowOpacity == focusedWindowOpacity &&
         other.unfocusedWindowOpacity == unfocusedWindowOpacity &&
         other.roundedWindowFrame == roundedWindowFrame &&
@@ -405,7 +498,7 @@ class ShellAppearanceSettings {
       windowTransparencyAccepted,
       homeLabelSize,
     ),
-    focusedWindowBorderEnabled,
+    Object.hash(focusedWindowBorderEnabled, focusedWindowBorderWidth),
     focusedWindowOpacity,
     unfocusedWindowOpacity,
     roundedWindowFrame,
@@ -461,6 +554,16 @@ class ShellAnimationSettings {
       animateLockScreen: animateLockScreen ?? this.animateLockScreen,
       shadeStyle: shadeStyle ?? this.shadeStyle,
     );
+  }
+
+  Map<String, Object> toJson() {
+    return <String, Object>{
+      'windowCloseEffect': windowCloseEffect.name,
+      'durationScale': durationScale,
+      'panelTravel': panelTravel,
+      'animateLockScreen': animateLockScreen,
+      'shadeStyle': shadeStyle.name,
+    };
   }
 
   @override
@@ -583,6 +686,27 @@ class ShellLayoutSettings {
     );
   }
 
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'windowLayout': windowLayout.name,
+      'windowFrames': windowFrames,
+      'keyboardResizeStep': keyboardResizeStep,
+      'scrollingLayoutPreserveSwapSizes': scrollingLayoutPreserveSwapSizes,
+      'scrollingLayoutWheelSpeed': scrollingLayoutWheelSpeed,
+      'scrollingLayoutWheelUpDirection': scrollingLayoutWheelUpDirection.name,
+      'workspacesEnabled': workspacesEnabled,
+      'workspaceCount': workspaceCount,
+      'workspaceSwitchingOrientation': workspaceSwitchingOrientation.name,
+      'systemBarSide': systemBarSide?.name,
+      'systemBarOutputs': systemBarOutputNames,
+      'systemBarThickness': systemBarThickness,
+      'maximizePadding': maximizePadding,
+      'minimizedWindowPlacement': minimizedWindowPlacement.name,
+      'clipboardTrayEdge': clipboardTrayEdge.name,
+      'clipboardTrayExtent': clipboardTrayExtent,
+    };
+  }
+
   @override
   bool operator ==(Object other) {
     return other is ShellLayoutSettings &&
@@ -654,12 +778,21 @@ class ShellOverlaySettings {
       height: 74,
       margin: 10,
     ),
+    this.openOverFullscreen = true,
   });
 
   final ShellPopupPlacement launcher;
   final ShellPopupPlacement dashboard;
   final ShellPopupPlacement notifications;
   final ShellPopupPlacement systemHud;
+
+  /// Whether the screen edges open the launcher and the dashboard while a
+  /// full-screen window shows on the output that holds them
+  /// (`overlays.openOverFullscreen`). Off, their hover and swipe strips
+  /// rest there until the window leaves full screen, so the pointer and the
+  /// fingers at the edge stay with the window. Shortcuts still open them. On
+  /// by default.
+  final bool openOverFullscreen;
 
   ShellPopupPlacement placementFor(ShellOverlaySurface surface) {
     return switch (surface) {
@@ -675,6 +808,7 @@ class ShellOverlaySettings {
     ShellPopupPlacement placement,
   ) {
     return ShellOverlaySettings(
+      openOverFullscreen: openOverFullscreen,
       launcher: surface == ShellOverlaySurface.launcher ? placement : launcher,
       dashboard: surface == ShellOverlaySurface.dashboard
           ? placement
@@ -688,18 +822,44 @@ class ShellOverlaySettings {
     );
   }
 
+  Map<String, Object> toJson() {
+    return <String, Object>{
+      'launcher': _placementToJson(launcher),
+      'dashboard': _placementToJson(dashboard),
+      'notifications': _placementToJson(notifications),
+      'systemHud': _placementToJson(systemHud),
+      'openOverFullscreen': openOverFullscreen,
+    };
+  }
+
+  ShellOverlaySettings copyWith({bool? openOverFullscreen}) {
+    return ShellOverlaySettings(
+      launcher: launcher,
+      dashboard: dashboard,
+      notifications: notifications,
+      systemHud: systemHud,
+      openOverFullscreen: openOverFullscreen ?? this.openOverFullscreen,
+    );
+  }
+
   @override
   bool operator ==(Object other) {
     return other is ShellOverlaySettings &&
         other.launcher == launcher &&
         other.dashboard == dashboard &&
         other.notifications == notifications &&
-        other.systemHud == systemHud;
+        other.systemHud == systemHud &&
+        other.openOverFullscreen == openOverFullscreen;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(launcher, dashboard, notifications, systemHud);
+  int get hashCode => Object.hash(
+    launcher,
+    dashboard,
+    notifications,
+    systemHud,
+    openOverFullscreen,
+  );
 }
 
 /// Which side of a tablet's landscape lock screen keeps the PIN pad.
@@ -795,6 +955,24 @@ class ShellLockScreenSettings {
       tabletClockY: tabletClockY ?? this.tabletClockY,
       tabletClockScale: tabletClockScale ?? this.tabletClockScale,
     );
+  }
+
+  Map<String, Object> toJson() {
+    return <String, Object>{
+      'useSystemWallpaper': useSystemWallpaper,
+      'wallpaper': wallpaper,
+      'dimAmount': dimAmount,
+      'blurRadius': blurRadius,
+      'clockStyle': clockStyle.name,
+      'clockScale': clockScale,
+      'showSystemStatus': showSystemStatus,
+      'fingerprintUnlock': fingerprintUnlock,
+      'callsApp': callsApp,
+      'tabletPadSide': tabletPadSide.name,
+      'tabletClockX': tabletClockX,
+      'tabletClockY': tabletClockY,
+      'tabletClockScale': tabletClockScale,
+    };
   }
 
   @override
@@ -937,6 +1115,24 @@ class ShellPowerSettings {
           screenOffLockDelaySeconds ?? this.screenOffLockDelaySeconds,
       stayAwake: stayAwake ?? this.stayAwake,
     );
+  }
+
+  Map<String, Object> toJson() {
+    return <String, Object>{
+      'powerButtonAction': powerButtonAction.name,
+      'powerButtonLongPressAction': powerButtonLongPressAction.name,
+      'idleLockEnabled': idleLockEnabled,
+      'idleLockTimeoutSeconds': idleLockTimeoutSeconds,
+      'idleDpmsEnabled': idleDpmsEnabled,
+      'idleDpmsTimeoutSeconds': idleDpmsTimeoutSeconds,
+      'idleSuspendEnabled': idleSuspendEnabled,
+      'idleSuspendAfterScreenOffSeconds': idleSuspendAfterScreenOffSeconds,
+      'suspendMode': suspendMode.name,
+      'idleSleep': idleSleep.name,
+      'onBattery': onBattery.toJson(),
+      'screenOffLockDelaySeconds': screenOffLockDelaySeconds,
+      'stayAwake': stayAwake,
+    };
   }
 
   @override
@@ -1355,10 +1551,15 @@ class ShellOskSettings {
     this.predictionLanguages = const <String>['en'],
     this.activePredictionLanguage,
     this.resizeApps = false,
+    this.split = true,
   });
 
   final bool autocorrect;
   final bool keyPopup;
+
+  /// A keyboard on a view wide enough for it parts in two halves, one under
+  /// each thumb. Off, it stays one board across the view.
+  final bool split;
 
   /// deniald resizes the phone app the keyboard types into to the space
   /// above it, once per keyboard motion, instead of the keyboard covering it.
@@ -1409,6 +1610,7 @@ class ShellOskSettings {
     String? activePredictionLanguage,
     bool clearActivePredictionLanguage = false,
     bool? resizeApps,
+    bool? split,
   }) {
     return ShellOskSettings(
       autocorrect: autocorrect ?? this.autocorrect,
@@ -1418,6 +1620,7 @@ class ShellOskSettings {
           ? null
           : activePredictionLanguage ?? this.activePredictionLanguage,
       resizeApps: resizeApps ?? this.resizeApps,
+      split: split ?? this.split,
     );
   }
 
@@ -1427,6 +1630,7 @@ class ShellOskSettings {
     'predictionLanguages': predictionLanguages,
     'activePredictionLanguage': activePredictionLanguage,
     'resizeApps': resizeApps,
+    'split': split,
   };
 
   factory ShellOskSettings.fromJson(Object? value) {
@@ -1469,6 +1673,7 @@ class ShellOskSettings {
       resizeApps: json['resizeApps'] is bool
           ? json['resizeApps'] as bool
           : defaults.resizeApps,
+      split: json['split'] is bool ? json['split'] as bool : defaults.split,
     );
   }
 
@@ -1479,7 +1684,8 @@ class ShellOskSettings {
         other.keyPopup == keyPopup &&
         listEquals(other.predictionLanguages, predictionLanguages) &&
         other.activePredictionLanguage == activePredictionLanguage &&
-        other.resizeApps == resizeApps;
+        other.resizeApps == resizeApps &&
+        other.split == split;
   }
 
   @override
@@ -1489,6 +1695,7 @@ class ShellOskSettings {
     Object.hashAll(predictionLanguages),
     activePredictionLanguage,
     resizeApps,
+    split,
   );
 }
 
@@ -1727,6 +1934,7 @@ class ShellSettings {
     this.applicationEnvironment = const ShellApplicationEnvironmentSettings(),
     this.phoneTriggers = const ShellPhoneTriggerSettings(),
     this.weather = const ShellWeatherSettings(),
+    this.display = const ShellDisplaySettings(),
     this.plugins = const ShellPluginSettings(),
   });
 
@@ -1749,6 +1957,7 @@ class ShellSettings {
   final ShellApplicationEnvironmentSettings applicationEnvironment;
   final ShellPhoneTriggerSettings phoneTriggers;
   final ShellWeatherSettings weather;
+  final ShellDisplaySettings display;
   final ShellPluginSettings plugins;
 
   ShellSettings copyWith({
@@ -1767,6 +1976,7 @@ class ShellSettings {
     ShellApplicationEnvironmentSettings? applicationEnvironment,
     ShellPhoneTriggerSettings? phoneTriggers,
     ShellWeatherSettings? weather,
+    ShellDisplaySettings? display,
     ShellPluginSettings? plugins,
   }) {
     return ShellSettings(
@@ -1786,6 +1996,7 @@ class ShellSettings {
           applicationEnvironment ?? this.applicationEnvironment,
       phoneTriggers: phoneTriggers ?? this.phoneTriggers,
       weather: weather ?? this.weather,
+      display: display ?? this.display,
       plugins: plugins ?? this.plugins,
     );
   }
@@ -1798,321 +2009,69 @@ class ShellSettings {
   /// event.
   Map<String, Object?> differenceFrom(ShellSettings previous) {
     final patch = <String, Object?>{};
+    void diffSection(
+      String key,
+      Map<String, Object?> next,
+      Map<String, Object?> before,
+    ) {
+      final section = _diffSectionMap(next, before);
+      if (section.isNotEmpty) {
+        patch[key] = section;
+      }
+    }
+
     if (inputDeck != previous.inputDeck) {
       patch['inputDeck'] = inputDeck.toJson();
     }
 
     if (localization != previous.localization) {
-      final section = <String, Object?>{};
-      if (localization.locale != previous.localization.locale) {
-        section['locale'] = localization.locale.name;
-      }
-      if (localization.twentyFourHourClock !=
-          previous.localization.twentyFourHourClock) {
-        section['twentyFourHourClock'] = localization.twentyFourHourClock;
-      }
-      if (localization.temperatureUnit !=
-          previous.localization.temperatureUnit) {
-        section['temperatureUnit'] = localization.temperatureUnit.name;
-      }
-      patch['localization'] = section;
+      diffSection(
+        'localization',
+        localization.toJson(),
+        previous.localization.toJson(),
+      );
     }
 
     if (appearance != previous.appearance) {
-      final before = previous.appearance;
-      final section = <String, Object?>{};
-      if (appearance.colorSchemePreference != before.colorSchemePreference) {
-        section['colorSchemePreference'] =
-            appearance.colorSchemePreference.name;
-      }
-      if (appearance.accentSource != before.accentSource) {
-        section['accentSource'] = appearance.accentSource.name;
-      }
-      if (appearance.customAccentColor != before.customAccentColor) {
-        section['customAccentColor'] = appearance.customAccentColor.toARGB32();
-      }
-      if (appearance.fontFamily != before.fontFamily) {
-        section['fontFamily'] = appearance.fontFamily;
-      }
-      if (appearance.windowCornerRadiusScale !=
-          before.windowCornerRadiusScale) {
-        section['windowCornerRadiusScale'] = appearance.windowCornerRadiusScale;
-      }
-      if (appearance.interfaceCornerRadiusScale !=
-          before.interfaceCornerRadiusScale) {
-        section['interfaceCornerRadiusScale'] =
-            appearance.interfaceCornerRadiusScale;
-      }
-      if (appearance.panelOpacity != before.panelOpacity) {
-        section['panelOpacity'] = appearance.panelOpacity;
-      }
-      if (appearance.cardOpacity != before.cardOpacity) {
-        section['cardOpacity'] = appearance.cardOpacity;
-      }
-      if (appearance.transparencyMode != before.transparencyMode) {
-        section['transparencyMode'] = appearance.transparencyMode.name;
-      }
-      if (appearance.backdropBlurLevel != before.backdropBlurLevel) {
-        section['backdropBlurLevel'] = appearance.backdropBlurLevel.name;
+      final section = _diffSectionMap(
+        appearance.toJson(),
+        previous.appearance.toJson(),
+      );
+      if (appearance.backdropBlurLevel !=
+          previous.appearance.backdropBlurLevel) {
         section['backdropBlurSigma'] = appearance.backdropBlurLevel.sigma;
       }
-      if (appearance.backdropBlurOpacityThreshold !=
-          before.backdropBlurOpacityThreshold) {
-        section['backdropBlurPixelOpacityThreshold'] =
-            appearance.backdropBlurOpacityThreshold;
+      if (section.isNotEmpty) {
+        patch['appearance'] = section;
       }
-      if (appearance.applicationThemingEnabled !=
-          before.applicationThemingEnabled) {
-        section['applicationThemingEnabled'] =
-            appearance.applicationThemingEnabled;
-      }
-      if (appearance.liquidAnimations != before.liquidAnimations) {
-        section['liquidAnimations'] = appearance.liquidAnimations;
-      }
-      if (appearance.hideGesturePills != before.hideGesturePills) {
-        section['hideGesturePills'] = appearance.hideGesturePills;
-      }
-      if (appearance.appsRealGlass != before.appsRealGlass) {
-        section['appsRealGlass'] = appearance.appsRealGlass;
-      }
-      if (appearance.windowTransparencyAccepted !=
-          before.windowTransparencyAccepted) {
-        section['windowTransparencyAccepted'] =
-            appearance.windowTransparencyAccepted;
-      }
-      if (appearance.homeLabelSize != before.homeLabelSize) {
-        section['homeLabelSize'] = appearance.homeLabelSize;
-      }
-      if (appearance.glass != before.glass) {
-        section['glass'] = appearance.glass.toJson();
-      }
-      if (appearance.focusedWindowBorderEnabled !=
-          before.focusedWindowBorderEnabled) {
-        section['focusedWindowBorderEnabled'] =
-            appearance.focusedWindowBorderEnabled;
-      }
-      if (appearance.focusedWindowOpacity != before.focusedWindowOpacity) {
-        section['focusedWindowOpacity'] = appearance.focusedWindowOpacity;
-      }
-      if (appearance.unfocusedWindowOpacity != before.unfocusedWindowOpacity) {
-        section['unfocusedWindowOpacity'] = appearance.unfocusedWindowOpacity;
-      }
-      if (appearance.roundedWindowFrame != before.roundedWindowFrame) {
-        section['roundedWindowFrame'] = appearance.roundedWindowFrame;
-      }
-      if (appearance.cursorSize != before.cursorSize) {
-        section['cursorSize'] = appearance.cursorSize;
-      }
-      if (appearance.cursorThemeId != before.cursorThemeId) {
-        section['cursorThemeId'] = appearance.cursorThemeId;
-      }
-      if (appearance.allowClientCursorSurfaces !=
-          before.allowClientCursorSurfaces) {
-        section['allowClientCursorSurfaces'] =
-            appearance.allowClientCursorSurfaces;
-      }
-      if (!mapEquals(appearance.shellScales, before.shellScales)) {
-        section['shellScales'] = appearance.shellScales;
-      }
-      patch['appearance'] = section;
     }
 
     if (layout != previous.layout) {
-      final before = previous.layout;
-      final section = <String, Object?>{};
-      if (layout.keyboardResizeStep != before.keyboardResizeStep) {
-        section['keyboardResizeStep'] = layout.keyboardResizeStep;
-      }
-      if (layout.windowLayout != before.windowLayout) {
-        section['windowLayout'] = layout.windowLayout.name;
-      }
-      if (layout.windowFrames != before.windowFrames) {
-        section['windowFrames'] = layout.windowFrames;
-      }
-      if (layout.scrollingLayoutPreserveSwapSizes !=
-          before.scrollingLayoutPreserveSwapSizes) {
-        section['scrollingLayoutPreserveSwapSizes'] =
-            layout.scrollingLayoutPreserveSwapSizes;
-      }
-      if (layout.scrollingLayoutWheelSpeed !=
-          before.scrollingLayoutWheelSpeed) {
-        section['scrollingLayoutWheelSpeed'] = layout.scrollingLayoutWheelSpeed;
-      }
-      if (layout.scrollingLayoutWheelUpDirection !=
-          before.scrollingLayoutWheelUpDirection) {
-        section['scrollingLayoutWheelUpDirection'] =
-            layout.scrollingLayoutWheelUpDirection.name;
-      }
-      if (layout.workspacesEnabled != before.workspacesEnabled) {
-        section['workspacesEnabled'] = layout.workspacesEnabled;
-      }
-      if (layout.workspaceCount != before.workspaceCount) {
-        section['workspaceCount'] = layout.workspaceCount;
-      }
-      if (layout.workspaceSwitchingOrientation !=
-          before.workspaceSwitchingOrientation) {
-        section['workspaceSwitchingOrientation'] =
-            layout.workspaceSwitchingOrientation.name;
-      }
-      if (layout.systemBarSide != before.systemBarSide) {
-        section['systemBarSide'] = layout.systemBarSide?.name;
-      }
-      if (!listEquals(
-        layout.systemBarOutputNames,
-        before.systemBarOutputNames,
-      )) {
-        section['systemBarOutputs'] = layout.systemBarOutputNames;
-      }
-      if (layout.systemBarThickness != before.systemBarThickness) {
-        section['systemBarThickness'] = layout.systemBarThickness;
-      }
-      if (layout.maximizePadding != before.maximizePadding) {
-        section['maximizePadding'] = layout.maximizePadding;
-      }
-      if (layout.minimizedWindowPlacement != before.minimizedWindowPlacement) {
-        section['minimizedWindowPlacement'] =
-            layout.minimizedWindowPlacement.name;
-      }
-      if (layout.clipboardTrayEdge != before.clipboardTrayEdge) {
-        section['clipboardTrayEdge'] = layout.clipboardTrayEdge.name;
-      }
-      if (layout.clipboardTrayExtent != before.clipboardTrayExtent) {
-        section['clipboardTrayExtent'] = layout.clipboardTrayExtent;
-      }
-      patch['layout'] = section;
+      diffSection('layout', layout.toJson(), previous.layout.toJson());
     }
 
     if (overlays != previous.overlays) {
-      final before = previous.overlays;
-      final section = <String, Object?>{};
-      if (overlays.launcher != before.launcher) {
-        section['launcher'] = _placementToJson(overlays.launcher);
-      }
-      if (overlays.dashboard != before.dashboard) {
-        section['dashboard'] = _placementToJson(overlays.dashboard);
-      }
-      if (overlays.notifications != before.notifications) {
-        section['notifications'] = _placementToJson(overlays.notifications);
-      }
-      if (overlays.systemHud != before.systemHud) {
-        section['systemHud'] = _placementToJson(overlays.systemHud);
-      }
-      patch['overlays'] = section;
+      diffSection('overlays', overlays.toJson(), previous.overlays.toJson());
     }
 
     if (animations != previous.animations) {
-      final before = previous.animations;
-      final section = <String, Object?>{};
-      if (animations.windowCloseEffect != before.windowCloseEffect) {
-        section['windowCloseEffect'] = animations.windowCloseEffect.name;
-      }
-      if (animations.durationScale != before.durationScale) {
-        section['durationScale'] = animations.durationScale;
-      }
-      if (animations.panelTravel != before.panelTravel) {
-        section['panelTravel'] = animations.panelTravel;
-      }
-      if (animations.animateLockScreen != before.animateLockScreen) {
-        section['animateLockScreen'] = animations.animateLockScreen;
-      }
-      if (animations.shadeStyle != before.shadeStyle) {
-        section['shadeStyle'] = animations.shadeStyle.name;
-      }
-      patch['animations'] = section;
+      diffSection(
+        'animations',
+        animations.toJson(),
+        previous.animations.toJson(),
+      );
     }
 
     if (lockScreen != previous.lockScreen) {
-      final before = previous.lockScreen;
-      final section = <String, Object?>{};
-      if (lockScreen.useSystemWallpaper != before.useSystemWallpaper) {
-        section['useSystemWallpaper'] = lockScreen.useSystemWallpaper;
-      }
-      if (lockScreen.wallpaper != before.wallpaper) {
-        section['wallpaper'] = lockScreen.wallpaper;
-      }
-      if (lockScreen.dimAmount != before.dimAmount) {
-        section['dimAmount'] = lockScreen.dimAmount;
-      }
-      if (lockScreen.blurRadius != before.blurRadius) {
-        section['blurRadius'] = lockScreen.blurRadius;
-      }
-      if (lockScreen.clockStyle != before.clockStyle) {
-        section['clockStyle'] = lockScreen.clockStyle.name;
-      }
-      if (lockScreen.clockScale != before.clockScale) {
-        section['clockScale'] = lockScreen.clockScale;
-      }
-      if (lockScreen.showSystemStatus != before.showSystemStatus) {
-        section['showSystemStatus'] = lockScreen.showSystemStatus;
-      }
-      if (lockScreen.fingerprintUnlock != before.fingerprintUnlock) {
-        section['fingerprintUnlock'] = lockScreen.fingerprintUnlock;
-      }
-      if (lockScreen.callsApp != before.callsApp) {
-        section['callsApp'] = lockScreen.callsApp;
-      }
-      if (lockScreen.tabletPadSide != before.tabletPadSide) {
-        section['tabletPadSide'] = lockScreen.tabletPadSide.name;
-      }
-      if (lockScreen.tabletClockX != before.tabletClockX) {
-        section['tabletClockX'] = lockScreen.tabletClockX;
-      }
-      if (lockScreen.tabletClockY != before.tabletClockY) {
-        section['tabletClockY'] = lockScreen.tabletClockY;
-      }
-      if (lockScreen.tabletClockScale != before.tabletClockScale) {
-        section['tabletClockScale'] = lockScreen.tabletClockScale;
-      }
-      patch['lockScreen'] = section;
+      diffSection(
+        'lockScreen',
+        lockScreen.toJson(),
+        previous.lockScreen.toJson(),
+      );
     }
 
     if (power != previous.power) {
-      final before = previous.power;
-      final section = <String, Object?>{};
-      if (power.powerButtonAction != before.powerButtonAction) {
-        section['powerButtonAction'] = power.powerButtonAction.name;
-      }
-      if (power.powerButtonLongPressAction !=
-          before.powerButtonLongPressAction) {
-        section['powerButtonLongPressAction'] =
-            power.powerButtonLongPressAction.name;
-      }
-      if (power.idleLockEnabled != before.idleLockEnabled) {
-        section['idleLockEnabled'] = power.idleLockEnabled;
-      }
-      if (power.idleLockTimeoutSeconds != before.idleLockTimeoutSeconds) {
-        section['idleLockTimeoutSeconds'] = power.idleLockTimeoutSeconds;
-      }
-      if (power.idleDpmsEnabled != before.idleDpmsEnabled) {
-        section['idleDpmsEnabled'] = power.idleDpmsEnabled;
-      }
-      if (power.idleDpmsTimeoutSeconds != before.idleDpmsTimeoutSeconds) {
-        section['idleDpmsTimeoutSeconds'] = power.idleDpmsTimeoutSeconds;
-      }
-      if (power.idleSuspendEnabled != before.idleSuspendEnabled) {
-        section['idleSuspendEnabled'] = power.idleSuspendEnabled;
-      }
-      if (power.idleSuspendAfterScreenOffSeconds !=
-          before.idleSuspendAfterScreenOffSeconds) {
-        section['idleSuspendAfterScreenOffSeconds'] =
-            power.idleSuspendAfterScreenOffSeconds;
-      }
-      if (power.suspendMode != before.suspendMode) {
-        section['suspendMode'] = power.suspendMode.name;
-      }
-      if (power.idleSleep != before.idleSleep) {
-        section['idleSleep'] = power.idleSleep.name;
-      }
-      if (power.onBattery != before.onBattery) {
-        section['onBattery'] = power.onBattery.toJson();
-      }
-      if (power.screenOffLockDelaySeconds != before.screenOffLockDelaySeconds) {
-        section['screenOffLockDelaySeconds'] = power.screenOffLockDelaySeconds;
-      }
-      if (power.stayAwake != before.stayAwake) {
-        section['stayAwake'] = power.stayAwake;
-      }
-      patch['power'] = section;
+      diffSection('power', power.toJson(), previous.power.toJson());
     }
 
     if (notifications != previous.notifications) {
@@ -2137,27 +2096,7 @@ class ShellSettings {
     }
 
     if (osk != previous.osk) {
-      final section = <String, Object?>{};
-      if (osk.autocorrect != previous.osk.autocorrect) {
-        section['autocorrect'] = osk.autocorrect;
-      }
-      if (osk.keyPopup != previous.osk.keyPopup) {
-        section['keyPopup'] = osk.keyPopup;
-      }
-      if (!listEquals(
-        osk.predictionLanguages,
-        previous.osk.predictionLanguages,
-      )) {
-        section['predictionLanguages'] = osk.predictionLanguages;
-      }
-      if (osk.activePredictionLanguage !=
-          previous.osk.activePredictionLanguage) {
-        section['activePredictionLanguage'] = osk.activePredictionLanguage;
-      }
-      if (osk.resizeApps != previous.osk.resizeApps) {
-        section['resizeApps'] = osk.resizeApps;
-      }
-      patch['osk'] = section;
+      diffSection('osk', osk.toJson(), previous.osk.toJson());
     }
 
     if (applicationEnvironment != previous.applicationEnvironment) {
@@ -2174,6 +2113,10 @@ class ShellSettings {
       patch['weather'] = weather.toJson();
     }
 
+    if (display != previous.display) {
+      patch['display'] = display.toJson();
+    }
+
     if (plugins != previous.plugins) {
       patch['plugins'] = <String, Object>{
         for (final MapEntry(:key, :value) in plugins.values.entries)
@@ -2187,106 +2130,13 @@ class ShellSettings {
   Map<String, Object> toJson() {
     return <String, Object>{
       'version': schemaVersion,
-      'localization': <String, Object>{
-        'locale': localization.locale.name,
-        'twentyFourHourClock': localization.twentyFourHourClock,
-        'temperatureUnit': localization.temperatureUnit.name,
-      },
-      'appearance': <String, Object>{
-        'colorSchemePreference': appearance.colorSchemePreference.name,
-        'accentSource': appearance.accentSource.name,
-        'customAccentColor': appearance.customAccentColor.toARGB32(),
-        'fontFamily': appearance.fontFamily,
-        'windowCornerRadiusScale': appearance.windowCornerRadiusScale,
-        'interfaceCornerRadiusScale': appearance.interfaceCornerRadiusScale,
-        'panelOpacity': appearance.panelOpacity,
-        'cardOpacity': appearance.cardOpacity,
-        'transparencyMode': appearance.transparencyMode.name,
-        'backdropBlurLevel': appearance.backdropBlurLevel.name,
-        'backdropBlurSigma': appearance.backdropBlurLevel.sigma,
-        'backdropBlurPixelOpacityThreshold':
-            appearance.backdropBlurOpacityThreshold,
-        'glass': appearance.glass.toJson(),
-        'applicationThemingEnabled': appearance.applicationThemingEnabled,
-        'liquidAnimations': appearance.liquidAnimations,
-        'hideGesturePills': appearance.hideGesturePills,
-        'appsRealGlass': appearance.appsRealGlass,
-        'windowTransparencyAccepted': appearance.windowTransparencyAccepted,
-        'homeLabelSize': appearance.homeLabelSize,
-        'focusedWindowBorderEnabled': appearance.focusedWindowBorderEnabled,
-        'focusedWindowOpacity': appearance.focusedWindowOpacity,
-        'unfocusedWindowOpacity': appearance.unfocusedWindowOpacity,
-        'roundedWindowFrame': appearance.roundedWindowFrame,
-        'cursorSize': appearance.cursorSize,
-        'cursorThemeId': appearance.cursorThemeId,
-        'allowClientCursorSurfaces': appearance.allowClientCursorSurfaces,
-        'shellScales': appearance.shellScales,
-      },
-      'layout': <String, Object?>{
-        'windowLayout': layout.windowLayout.name,
-        'windowFrames': layout.windowFrames,
-        'keyboardResizeStep': layout.keyboardResizeStep,
-        'scrollingLayoutPreserveSwapSizes':
-            layout.scrollingLayoutPreserveSwapSizes,
-        'scrollingLayoutWheelSpeed': layout.scrollingLayoutWheelSpeed,
-        'scrollingLayoutWheelUpDirection':
-            layout.scrollingLayoutWheelUpDirection.name,
-        'workspacesEnabled': layout.workspacesEnabled,
-        'workspaceCount': layout.workspaceCount,
-        'workspaceSwitchingOrientation':
-            layout.workspaceSwitchingOrientation.name,
-        'systemBarSide': layout.systemBarSide?.name,
-        'systemBarOutputs': layout.systemBarOutputNames,
-        'systemBarThickness': layout.systemBarThickness,
-        'maximizePadding': layout.maximizePadding,
-        'minimizedWindowPlacement': layout.minimizedWindowPlacement.name,
-        'clipboardTrayEdge': layout.clipboardTrayEdge.name,
-        'clipboardTrayExtent': layout.clipboardTrayExtent,
-      },
-      'overlays': <String, Object>{
-        'launcher': _placementToJson(overlays.launcher),
-        'dashboard': _placementToJson(overlays.dashboard),
-        'notifications': _placementToJson(overlays.notifications),
-        'systemHud': _placementToJson(overlays.systemHud),
-      },
-      'animations': <String, Object>{
-        'windowCloseEffect': animations.windowCloseEffect.name,
-        'durationScale': animations.durationScale,
-        'panelTravel': animations.panelTravel,
-        'animateLockScreen': animations.animateLockScreen,
-        'shadeStyle': animations.shadeStyle.name,
-      },
-      'lockScreen': <String, Object>{
-        'useSystemWallpaper': lockScreen.useSystemWallpaper,
-        'wallpaper': lockScreen.wallpaper,
-        'dimAmount': lockScreen.dimAmount,
-        'blurRadius': lockScreen.blurRadius,
-        'clockStyle': lockScreen.clockStyle.name,
-        'clockScale': lockScreen.clockScale,
-        'showSystemStatus': lockScreen.showSystemStatus,
-        'fingerprintUnlock': lockScreen.fingerprintUnlock,
-        'callsApp': lockScreen.callsApp,
-        'tabletPadSide': lockScreen.tabletPadSide.name,
-        'tabletClockX': lockScreen.tabletClockX,
-        'tabletClockY': lockScreen.tabletClockY,
-        'tabletClockScale': lockScreen.tabletClockScale,
-      },
-      'power': <String, Object>{
-        'powerButtonAction': power.powerButtonAction.name,
-        'powerButtonLongPressAction': power.powerButtonLongPressAction.name,
-        'idleLockEnabled': power.idleLockEnabled,
-        'idleLockTimeoutSeconds': power.idleLockTimeoutSeconds,
-        'idleDpmsEnabled': power.idleDpmsEnabled,
-        'idleDpmsTimeoutSeconds': power.idleDpmsTimeoutSeconds,
-        'idleSuspendEnabled': power.idleSuspendEnabled,
-        'idleSuspendAfterScreenOffSeconds':
-            power.idleSuspendAfterScreenOffSeconds,
-        'suspendMode': power.suspendMode.name,
-        'idleSleep': power.idleSleep.name,
-        'onBattery': power.onBattery.toJson(),
-        'screenOffLockDelaySeconds': power.screenOffLockDelaySeconds,
-        'stayAwake': power.stayAwake,
-      },
+      'localization': localization.toJson(),
+      'appearance': appearance.toJson(),
+      'layout': layout.toJson(),
+      'overlays': overlays.toJson(),
+      'animations': animations.toJson(),
+      'lockScreen': lockScreen.toJson(),
+      'power': power.toJson(),
       'notifications': notifications.toJson(),
       'sound': sound.toJson(),
       'presentation': presentation.toJson(),
@@ -2295,7 +2145,8 @@ class ShellSettings {
       'applicationEnvironment': applicationEnvironment.toJson(),
       'phoneTriggers': phoneTriggers.toJson(),
       'weather': weather.toJson(),
-      'plugins': <String, Object>{...plugins.values},
+      'display': display.toJson(),
+      'plugins': plugins.toJson(),
     };
   }
 
@@ -2460,6 +2311,12 @@ class ShellSettings {
             appearanceJson['focusedWindowBorderEnabled'] is bool
             ? appearanceJson['focusedWindowBorderEnabled'] as bool
             : defaults.appearance.focusedWindowBorderEnabled,
+        focusedWindowBorderWidth: _number(
+          appearanceJson['focusedWindowBorderWidth'],
+          defaults.appearance.focusedWindowBorderWidth,
+          ShellAppearanceSettings.minFocusedWindowBorderWidth,
+          ShellAppearanceSettings.maxFocusedWindowBorderWidth,
+        ),
         focusedWindowOpacity: _number(
           appearanceJson['focusedWindowOpacity'],
           defaults.appearance.focusedWindowOpacity,
@@ -2595,6 +2452,9 @@ class ShellSettings {
           minWidth: 220,
           minHeight: 64,
         ),
+        openOverFullscreen: overlaysJson['openOverFullscreen'] is bool
+            ? overlaysJson['openOverFullscreen'] as bool
+            : defaults.overlays.openOverFullscreen,
       ),
       animations: ShellAnimationSettings(
         windowCloseEffect: _enumValue(
@@ -2742,6 +2602,7 @@ class ShellSettings {
       ),
       phoneTriggers: ShellPhoneTriggerSettings.fromJson(json['phoneTriggers']),
       weather: ShellWeatherSettings.fromJson(json['weather']),
+      display: ShellDisplaySettings.fromJson(json['display']),
       plugins: ShellPluginSettings.fromJson(json['plugins']),
     );
   }
@@ -2764,6 +2625,7 @@ class ShellSettings {
         other.applicationEnvironment == applicationEnvironment &&
         other.phoneTriggers == phoneTriggers &&
         other.weather == weather &&
+        other.display == display &&
         other.plugins == plugins;
   }
 
@@ -2784,6 +2646,7 @@ class ShellSettings {
     applicationEnvironment,
     phoneTriggers,
     weather,
+    display,
     plugins,
   );
 }
@@ -2794,6 +2657,8 @@ class ShellPluginSettings {
   const ShellPluginSettings({this.values = const {}});
 
   final Map<String, Object> values;
+
+  Map<String, Object> toJson() => <String, Object>{...values};
 
   factory ShellPluginSettings.fromJson(Object? json) {
     if (json is! Map) return const ShellPluginSettings();
@@ -2906,6 +2771,30 @@ class ShellTriggerPoints {
 
   @override
   int get hashCode => Object.hash(left, right);
+}
+
+const DeepCollectionEquality _settingsCollectionEquality =
+    DeepCollectionEquality();
+
+Map<String, Object?> _diffSectionMap(
+  Map<String, Object?> next,
+  Map<String, Object?> previous,
+) {
+  final section = <String, Object?>{};
+  for (final MapEntry(:key, :value) in next.entries) {
+    if (previous.containsKey(key)) {
+      final previousValue = previous[key];
+      if (value == previousValue) {
+        continue;
+      }
+      if ((value is Map || value is Iterable) &&
+          _settingsCollectionEquality.equals(value, previousValue)) {
+        continue;
+      }
+    }
+    section[key] = value;
+  }
+  return section;
 }
 
 String _fontFamily(Object? value, String fallback) {

@@ -45,6 +45,7 @@ void main() {
           oppositeLightStrength: 0.4,
         ),
         focusedWindowBorderEnabled: false,
+        focusedWindowBorderWidth: 3,
         focusedWindowOpacity: 0.96,
         unfocusedWindowOpacity: 0.72,
         roundedWindowFrame: true,
@@ -74,6 +75,7 @@ void main() {
           margin: 20,
           hoverTriggerEnabled: false,
         ),
+        openOverFullscreen: false,
       ),
       animations: ShellAnimationSettings(
         durationScale: 0.75,
@@ -146,6 +148,36 @@ void main() {
     expect(
       ShellSettings.fromJson(<String, dynamic>{}).power.powerButtonAction,
       PowerButtonAction.dpms,
+    );
+  });
+
+  test('overlays keep the full-screen edge switch and patch it alone', () {
+    const previous = ShellSettings();
+    final next = previous.copyWith(
+      overlays: previous.overlays.copyWith(openOverFullscreen: false),
+    );
+
+    expect(previous.overlays.openOverFullscreen, isTrue);
+    expect(
+      ShellSettings.fromJson(next.toJson()).overlays.openOverFullscreen,
+      isFalse,
+    );
+    expect(next.differenceFrom(previous), <String, Object?>{
+      'overlays': <String, Object?>{'openOverFullscreen': false},
+    });
+    expect(
+      next.overlays
+          .withPlacement(
+            ShellOverlaySurface.launcher,
+            const ShellPopupPlacement(
+              anchor: ShellPopupAnchor.centerLeft,
+              width: 600,
+              height: 400,
+              margin: 8,
+            ),
+          )
+          .openOverFullscreen,
+      isFalse,
     );
   });
 

@@ -9,7 +9,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'dart:ui' show ImageFilter, TileMode;
 
-import 'package:flutter/material.dart' show Icons;
+import 'package:material_ui/material_ui.dart' show Icons;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart'
     show
@@ -69,6 +69,7 @@ import '../notification_banner.dart';
 import 'package:denial_flutter_sdk/effects.dart' show ShellBackdropBlur;
 import 'package:denial_flutter_sdk/rendering.dart';
 
+import '../shade/plugin_status_marks.dart';
 import '../shade/status_glyphs.dart';
 
 import 'sim_pin_lock.dart';
@@ -147,16 +148,16 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
   /// 1 while the panel keeps only the always-on picture lit: the wallpaper
   /// darkens under the face, and the face keeps the time, the date, the
   /// wallpaper's subject and the fingerprint mark.
-  late final AnimationController _ambient = AnimationController(
+  late final AnimationController _ambient = MotionController(
     vsync: this,
-    duration: const Duration(milliseconds: 420),
+    duration: Motion.scaled(const Duration(milliseconds: 420)),
   )..addStatusListener(_ambientStatusChanged);
 
   /// The [LockScreenLayer.ambientOnly] picture's fade over the phone, and
   /// the lock screen's own when it comes up already dark.
-  late final AnimationController _reveal = AnimationController(
+  late final AnimationController _reveal = MotionController(
     vsync: this,
-    duration: const Duration(milliseconds: 420),
+    duration: Motion.scaled(const Duration(milliseconds: 420)),
     value: widget.ambientOnly ? 0.0 : 1.0,
   )..addStatusListener(_revealStatusChanged);
 
@@ -189,9 +190,9 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
       ),
       _ambientFrameChanged,
     );
-    _entrance = AnimationController(
+    _entrance = MotionController(
       vsync: this,
-      duration: const Duration(milliseconds: 360),
+      duration: Motion.scaled(const Duration(milliseconds: 360)),
     );
     if (widget.animateDesktopEntrance) {
       _entrance.forward();

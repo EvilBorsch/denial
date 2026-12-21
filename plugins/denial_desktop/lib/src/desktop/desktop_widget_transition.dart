@@ -1,5 +1,5 @@
 import 'package:denial_flutter_sdk/motion.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class DesktopWidgetVerticalTransition extends StatefulWidget {
   const DesktopWidgetVerticalTransition({
@@ -29,7 +29,7 @@ class _DesktopWidgetVerticalTransitionState
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
+    _controller = MotionController(
       duration: widget.duration,
       value: widget.entering ? 0.0 : 1.0,
       vsync: this,

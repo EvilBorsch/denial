@@ -5,6 +5,10 @@
 mod ambient_display;
 #[path = "deniald/application_theming.rs"]
 mod application_theming;
+#[path = "deniald/backdrop_sample.rs"]
+mod backdrop_sample;
+#[path = "deniald/atomic_file.rs"]
+mod atomic_file;
 use denial_authentication as authentication;
 use denial_platform::bus;
 use denial_kms::client_release;
@@ -126,6 +130,8 @@ mod sleep_transition;
 mod startup;
 #[path = "deniald/shell_gestures.rs"]
 mod shell_gestures;
+#[path = "deniald/sync_file_deadline.rs"]
+mod sync_file_deadline;
 use denial_stagecraft::surface_feedback;
 use denial_system_controls as system_controls;
 #[path = "deniald/text_prediction.rs"]
@@ -223,8 +229,9 @@ use flutter_scene_sync::{
     synchronize_wayland_cursor, try_synchronize_flutter_buffers,
 };
 use flutter_service_sync::{
-    publish_software_keyboard_state, synchronize_authentication_boundary, synchronize_clipboard,
-    synchronize_fingerprint_display_wake, synchronize_notification_events,
+    publish_software_keyboard_state, read_unlocked_home, synchronize_activation_tokens,
+    synchronize_authentication_boundary,
+    synchronize_clipboard, synchronize_fingerprint_display_wake, synchronize_notification_events,
     synchronize_shell_keyboard, synchronize_system_control_events, synchronize_xembed_tray,
 };
 use flutter_session::{
@@ -405,14 +412,23 @@ fn main() {
     }
 
     let result = denial_main();
-    let result = result.and_then(|()| gpu_transfer::finish_process_workers().map_err(Into::into));
-    if let Err(error) = result {
-        // Returning Result::Err from main becomes status 1, which display
-        // managers can mistake for an orderly session exit. Preserve the
-        // abnormal-termination distinction (and a usable core dump) for the
-        // failures which cannot be recovered inside the compositor.
+    let teardown = gpu_transfer::finish_process_workers();
+    if let Err(error) = teardown {
+        if let Err(main_error) = result {
+            eprintln!("deniald: fatal error: {main_error}");
+        }
+        // A detached GPU transfer worker is still alive or panicked; aborting
+        // avoids running Mesa/LLVM C atexit destructors under it and keeps a
+        // core dump of the hung worker.
         eprintln!("deniald: fatal error: {error}");
         std::process::abort();
+    }
+    if let Err(error) = result {
+        // Exit cleanly instead of aborting: handled errors have already
+        // unwound and logged their reason, so a core dump adds nothing.
+        // `denial-session` maps status 1 to 2 for SDDM.
+        eprintln!("deniald: fatal error: {error}");
+        std::process::exit(1);
     }
     if lifecycle::restart_requested() {
         std::process::exit(lifecycle::RESTART_EXIT_STATUS);

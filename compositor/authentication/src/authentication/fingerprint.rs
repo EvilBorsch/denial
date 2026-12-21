@@ -22,6 +22,9 @@ const DEVICE_INTERFACE: &str = "net.reactivated.Fprint.Device";
 #[cfg(test)]
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_UNAVAILABLE_RETRY: Duration = Duration::from_secs(30);
+/// fprintd lists no reader: ask again after this, or at the next lock.
+/// Each ask activates fprintd, so a host without a reader is not polled.
+const NO_READER_RETRY: Duration = Duration::from_secs(300);
 const WAKE_SETTLE_DELAY: Duration = Duration::ZERO;
 /// A reader that listened this long before failing worked; it was the scan.
 const HEALTHY_ARMED: Duration = Duration::from_millis(500);
@@ -39,9 +42,8 @@ pub(super) enum Verification {
     NoMatch,
     Cancelled,
     Unavailable,
-    /// fprintd answered `GetDevices` with an empty list: this host currently
-    /// has no fingerprint reader, so stop polling until the next lock cycle.
-    NoDevices,
+    /// fprintd lists no reader at all.
+    NoReader,
 }
 
 pub(super) trait FingerprintBackend {
@@ -144,7 +146,7 @@ fn verify_connection(
         .build()?;
     let devices: Vec<OwnedObjectPath> = manager.call("GetDevices", &())?;
     if devices.is_empty() {
-        return Ok((Verification::NoDevices, None));
+        return Ok((Verification::NoReader, None));
     }
     for path in devices {
         if cancelled() {
@@ -394,18 +396,9 @@ pub(super) fn run_worker(
                 unavailable_attempts = 0;
                 continue;
             }
-            Verification::NoDevices => {
-                let mut state = lock_unpoisoned(&shared.state);
-                while !state.stopping
-                    && state.lock_epoch == epoch
-                    && shared.locked.load(Ordering::Acquire)
-                {
-                    state = shared
-                        .condition
-                        .wait(state)
-                        .unwrap_or_else(|error| error.into_inner());
-                }
-                continue;
+            Verification::NoReader => {
+                unavailable_attempts = 0;
+                NO_READER_RETRY
             }
             _ if healthy => {
                 unavailable_attempts = 0;
@@ -453,7 +446,7 @@ fn finish_app_scan(
             AppFingerprintEvent::Rejected
         }
         Verification::Match => AppFingerprintEvent::Done(AppFingerprintResult::Match),
-        Verification::NoDevices => AppFingerprintEvent::Done(AppFingerprintResult::Unavailable),
+        Verification::NoReader => AppFingerprintEvent::Done(AppFingerprintResult::Unavailable),
         Verification::Unavailable if !healthy => {
             AppFingerprintEvent::Done(AppFingerprintResult::Unavailable)
         }

@@ -29,6 +29,7 @@ import '../widgets/input_layout_publisher.dart';
 import '../widgets/mobile_screenshot_flash.dart';
 import '../widgets/mobile_volume_hud.dart';
 import '../widgets/low_battery_notification_binding.dart';
+import '../widgets/network_sign_in_binding.dart';
 
 import 'package:denial_flutter_sdk/rendering.dart';
 
@@ -105,6 +106,7 @@ class DenialShell extends ConsumerWidget {
       shellSettingsProvider.select(
         (settings) => (
           appearance: settings.appearance,
+          // Motion follows it; read here so the theme's own fade does too.
           animationDurationScale: settings.animations.durationScale,
           locale: settings.localization.localeOverride,
           twentyFourHourClock: settings.localization.twentyFourHourClock,
@@ -146,6 +148,7 @@ class DenialShell extends ConsumerWidget {
       backdropBlurOpacityThreshold: appearance.backdropBlurOpacityThreshold,
       glass: appearance.glass,
       focusedWindowBorderEnabled: appearance.focusedWindowBorderEnabled,
+      focusedWindowBorderWidth: appearance.focusedWindowBorderWidth,
       focusedWindowOpacity: opaqueWindows ? 1 : appearance.focusedWindowOpacity,
       unfocusedWindowOpacity: opaqueWindows
           ? 1
@@ -189,14 +192,16 @@ class DenialShell extends ConsumerWidget {
         size: appearance.cursorSize,
         // The tablet and the desktop presentations of one screen dissolve
         // into each other once the windows have their new sizes.
-        child: PresentationSwitchCover(
-          presentation: effectivePresentation,
-          coverTexture: presentationSwitch.coverTexture,
-          waiting: presentationSwitch.waiting,
-          onDrawn: ref.read(presentationSwitchProvider.notifier).drawn,
-          onReleased: ref.read(presentationSwitchProvider.notifier).release,
-          enabled: split == null && !forceDesktop,
-          child: ShellOverlayHost(child: scene),
+        child: ShellTextFieldKeyboard(
+          child: PresentationSwitchCover(
+            presentation: effectivePresentation,
+            coverTexture: presentationSwitch.coverTexture,
+            waiting: presentationSwitch.waiting,
+            onDrawn: ref.read(presentationSwitchProvider.notifier).drawn,
+            onReleased: ref.read(presentationSwitchProvider.notifier).release,
+            enabled: split == null && !forceDesktop,
+            child: ShellOverlayHost(child: scene),
+          ),
         ),
       ),
     );
@@ -213,25 +218,25 @@ class DenialShell extends ConsumerWidget {
       onLocked: onLocked,
       child: AnimatedShellTheme(
         data: theme,
-        duration: Duration(
-          milliseconds: (200 * presentation.animationDurationScale).round(),
-        ),
+        duration: Motion.scaled(const Duration(milliseconds: 200)),
         child: DenialLocalizationScope(
           locale: presentation.locale,
           twentyFourHourClock: presentation.twentyFourHourClock,
           child: LowBatteryNotificationBinding(
-            child: _ShellEnvironment(
-              profile: effectivePresentation,
-              child: ShellSettingsPagesBinding(
-                pages: settingsPages,
-                child: ShellWindowRulesBinding(
-                  rules: windowRules,
-                  child: DesktopBenchmarkBinding(
-                    // Over everything, the lock screen and cursor included,
-                    // while the session ends.
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [content, const SessionEndingScreen()],
+            child: NetworkSignInNotificationBinding(
+              child: _ShellEnvironment(
+                profile: effectivePresentation,
+                child: ShellSettingsPagesBinding(
+                  pages: settingsPages,
+                  child: ShellWindowRulesBinding(
+                    rules: windowRules,
+                    child: DesktopBenchmarkBinding(
+                      // Over everything, the lock screen and cursor included,
+                      // while the session ends.
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [content, const SessionEndingScreen()],
+                      ),
                     ),
                   ),
                 ),

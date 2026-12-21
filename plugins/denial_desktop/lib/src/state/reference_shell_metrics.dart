@@ -17,6 +17,9 @@ class ReferenceShellMetrics {
   /// Upward drag over which the home pill rises to its full lift.
   static const double gesturePillLiftTravel = 280.0;
   static const double edgePanelGestureWidth = 220.0;
+
+  /// The keyboard's pill, and the width of its swipe area under it.
+  static const double edgePanelPillWidth = 48.0;
   static const double edgePanelGestureHeight = 28.0;
 
   /// From the view's bottom edge to the middle of the home pill, whose line
@@ -73,26 +76,29 @@ class ReferenceShellMetrics {
     return Rect.fromLTWH(left, top, width, gestureKeyboardHitHeight);
   }
 
-  /// Where the keyboard's swipe starts: along the right of the bottom edge,
-  /// never over the home swipe's area. On a narrow view (a phone at a large
-  /// scale) the two would overlap, and a swipe meant for the app switcher
-  /// would open the keyboard.
+  /// Where the keyboard's swipe starts: right under its pill and as wide as
+  /// it. The pill sits in the middle of the bottom edge's right part, never
+  /// over the home swipe's area: on a narrow view (a phone at a large scale)
+  /// the two would overlap, and a swipe meant for the app switcher would
+  /// open the keyboard. A swipe beside the pill stays with the app.
   static Rect edgePanelGestureRect(Size viewSize) {
     final width = edgePanelGestureWidth.clamp(0.0, viewSize.width);
     final left = math.max(viewSize.width - width, gestureRect(viewSize).right);
+    final centre = (left + viewSize.width) / 2.0;
+    final pill = math.min(edgePanelPillWidth, viewSize.width - left);
     final top = viewSize.height - edgePanelGestureHeight - gestureBottomInset;
     return Rect.fromLTRB(
-      left,
+      centre - pill / 2.0,
       top,
-      viewSize.width,
+      centre + pill / 2.0,
       top + edgePanelGestureHeight,
     );
   }
 
   /// Where a swipe up brings back the gesture pills that stepped aside for a
   /// full-screen app: the pills' line along the bottom edge, from the home
-  /// pill's area to the right edge, as thin as the keyboard's swipe area so
-  /// the app keeps more of its bottom.
+  /// pill's area to the keyboard's pill, as thin as the keyboard's swipe area
+  /// so the app keeps more of its bottom.
   static Rect tuckedPillsRect(Size viewSize) {
     final home = gestureRect(viewSize);
     final keyboard = edgePanelGestureRect(viewSize);
@@ -104,22 +110,62 @@ class ReferenceShellMetrics {
     );
   }
 
-  /// A landscape keyboard has its shortcut keys at its sides.
-  static bool oskShortcutsAtSides(Size viewSize) =>
-      viewSize.width > viewSize.height;
+  /// From here on the keyboard splits in two halves, unless the user keeps
+  /// it whole (`osk.split`): two thumbs holding the view at its sides reach
+  /// about a third of this each, never the middle of one full-width board.
+  /// A function of the width alone, so a wide tablet in portrait splits too,
+  /// and a narrow phone in landscape not.
+  static const double oskSplitWidth = 720.0;
+
+  /// The split keyboard's keys on a phone, at most: four rows of 48 lp with
+  /// their gaps and padding. A phone tall enough for more gives the rest to
+  /// the app.
+  static const double oskSplitKeysMaxHeight = 250.0;
+
+  /// The keyboard is at least this share of the view's shorter side tall.
+  /// The caps above are a phone's: a tablet's keys grow with its screen,
+  /// the same in both orientations.
+  static const double oskShortestSideShare = 0.30;
+
+  /// [split]: the user lets a keyboard wide enough for it split
+  /// (`osk.split`). Without it every keyboard is one board.
+  static bool oskSplit(Size viewSize, {required bool split}) =>
+      split && viewSize.width >= oskSplitWidth;
+
+  /// A landscape keyboard that does not split has its shortcut keys at its
+  /// sides.
+  static bool oskShortcutsAtSides(Size viewSize, {required bool split}) =>
+      viewSize.width > viewSize.height && !oskSplit(viewSize, split: split);
 
   /// [shortcuts]: a portrait keyboard shows its row of shortcut keys.
-  static double edgePanelHeight(Size viewSize, {required bool shortcuts}) {
+  /// [split]: a wide keyboard splits, as in [oskSplit].
+  static double edgePanelHeight(
+    Size viewSize, {
+    required bool shortcuts,
+    required bool split,
+  }) {
     if (viewSize.height <= 0.0) {
       return 0.0;
     }
     // The keys take 30% of the view, 40% of a landscape one; the shortcut
-    // row, the suggestion strip and the handle add to that.
-    final landscape = oskShortcutsAtSides(viewSize);
+    // row, the suggestion strip and the handle add to that. A split
+    // keyboard has its strip and shortcut keys between its halves, so the
+    // strip's height goes to its keys.
+    final landscape = viewSize.width > viewSize.height;
     final share = landscape ? 0.40 : 0.30;
     final keys = (viewSize.height * share).clamp(0.0, edgePanelKeysMaxHeight);
-    final row = shortcuts && !landscape ? oskShortcutRowExtent : 0.0;
-    return (keys + row + oskSuggestionStripHeight + oskHandleHeight)
+    final double body;
+    if (oskSplit(viewSize, split: split)) {
+      body = math.min(keys + oskSuggestionStripHeight, oskSplitKeysMaxHeight);
+    } else {
+      final row = shortcuts && !landscape ? oskShortcutRowExtent : 0.0;
+      body = keys + row + oskSuggestionStripHeight;
+    }
+    return math
+        .max(
+          body + oskHandleHeight,
+          viewSize.shortestSide * oskShortestSideShare,
+        )
         .clamp(0.0, viewSize.height)
         .toDouble();
   }
@@ -128,9 +174,10 @@ class ReferenceShellMetrics {
     Size viewSize,
     double progress, {
     required bool shortcuts,
+    required bool split,
   }) {
     final height =
-        edgePanelHeight(viewSize, shortcuts: shortcuts) *
+        edgePanelHeight(viewSize, shortcuts: shortcuts, split: split) *
         progress.clamp(0.0, 1.0);
     return Rect.fromLTWH(0, viewSize.height - height, viewSize.width, height);
   }
@@ -138,9 +185,14 @@ class ReferenceShellMetrics {
   static Rect edgePanelScrollStripRect(
     Size viewSize, {
     required bool shortcuts,
+    required bool split,
   }) {
     final width = edgePanelScrollStripWidth.clamp(0.0, viewSize.width);
-    final panelHeight = edgePanelHeight(viewSize, shortcuts: shortcuts);
+    final panelHeight = edgePanelHeight(
+      viewSize,
+      shortcuts: shortcuts,
+      split: split,
+    );
     return Rect.fromLTWH(
       viewSize.width - width,
       0,
@@ -154,8 +206,14 @@ class ReferenceShellMetrics {
     required double progress,
     required bool scrollStripVisible,
     required bool shortcuts,
+    required bool split,
   }) {
-    final panel = edgePanelRect(viewSize, progress, shortcuts: shortcuts);
+    final panel = edgePanelRect(
+      viewSize,
+      progress,
+      shortcuts: shortcuts,
+      split: split,
+    );
     return <Rect>[
       // The opening swipe belongs to the keyboard too: keep the current
       // editor focused before any part of the keyboard is on screen.
@@ -163,7 +221,7 @@ class ReferenceShellMetrics {
         edgePanelGestureRect(viewSize).intersect(Offset.zero & viewSize),
       if (panel.height > 0.0) panel,
       if (scrollStripVisible)
-        edgePanelScrollStripRect(viewSize, shortcuts: shortcuts),
+        edgePanelScrollStripRect(viewSize, shortcuts: shortcuts, split: split),
     ];
   }
 
@@ -196,28 +254,41 @@ class ReferenceShellMetrics {
     );
   }
 
-  /// Where a system overlay of `surface`'s size sits on a phone: centred
-  /// across, and down the space between the status bar and the keyboard as
-  /// far as it is open.
+  /// Where a system overlay of `surface`'s size sits on a phone: a sheet
+  /// on the screen's bottom edge, or on the keyboard as far as it is open,
+  /// centred across, never above the status bar.
   static Rect systemOverlayRect(
     Size viewSize,
     Size surface,
     double keyboardProgress, {
     required bool shortcuts,
+    required bool split,
   }) {
     final bottom = edgePanelRect(
       viewSize,
       keyboardProgress,
       shortcuts: shortcuts,
+      split: split,
     ).top;
     final top = statusBarHeight.clamp(0.0, bottom).toDouble();
     return Rect.fromLTWH(
       (viewSize.width - surface.width) / 2.0,
-      (top + (bottom - top - surface.height) / 2.0)
-          .clamp(0.0, double.infinity)
-          .toDouble(),
+      (bottom - surface.height).clamp(top, double.infinity).toDouble(),
       surface.width,
       surface.height,
+    );
+  }
+
+  /// The part of a system overlay at `rect` that takes touches: all of it
+  /// but the home gesture's strip along the screen's bottom edge, which a
+  /// sheet there runs on under and which stays the shell's.
+  static Rect systemOverlayInputRect(Size viewSize, Rect rect) {
+    final home = gestureRect(viewSize).top;
+    return Rect.fromLTRB(
+      rect.left,
+      rect.top,
+      rect.right,
+      rect.bottom.clamp(rect.top, home).toDouble(),
     );
   }
 

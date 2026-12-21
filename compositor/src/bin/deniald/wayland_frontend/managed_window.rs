@@ -17,7 +17,8 @@ use smithay::reexports::wayland_server::protocol::wl_output;
 use smithay::utils::{Logical, Rectangle, Serial, Size};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{
-    SurfaceCachedState, ToplevelCachedState, ToplevelState, ToplevelSurface, XdgToplevelSurfaceData,
+    SurfaceCachedState, ToplevelCachedState, ToplevelConfigure, ToplevelState, ToplevelSurface,
+    XdgToplevelSurfaceData, XdgToplevelSurfaceRoleAttributes,
 };
 #[cfg(feature = "xwayland")]
 use smithay::xwayland::xwm::{MwmDecorationsHint, WmWindowType, X11Surface};
@@ -43,6 +44,62 @@ enum ResizeConfigureIntent {
     Throttled,
 }
 
+fn latest_configure<'a>(
+    pending_configures: &'a [ToplevelConfigure],
+    last_acked: Option<&'a ToplevelConfigure>,
+) -> Option<&'a ToplevelConfigure> {
+    pending_configures.last().or(last_acked)
+}
+
+fn toplevel_last_sent_configure(
+    role: &XdgToplevelSurfaceRoleAttributes,
+) -> Option<&ToplevelConfigure> {
+    latest_configure(role.pending_configures(), role.last_acked.as_ref())
+}
+
+fn toplevel_effective_server_state(
+    role: &XdgToplevelSurfaceRoleAttributes,
+) -> Option<&ToplevelState> {
+    role.server_pending
+        .as_ref()
+        .or_else(|| toplevel_last_sent_configure(role).map(|configure| &configure.state))
+}
+
+fn toplevel_client_window_state(role: &XdgToplevelSurfaceRoleAttributes) -> ClientWindowState {
+    toplevel_effective_server_state(role)
+        .map(|state| ClientWindowState {
+            fullscreen: state.states.contains(xdg_toplevel::State::Fullscreen),
+            maximized: state.states.contains(xdg_toplevel::State::Maximized),
+            resizing: state.states.contains(xdg_toplevel::State::Resizing),
+        })
+        .unwrap_or_default()
+}
+
+fn toplevel_state_differs_only_in_size(pending: &ToplevelState, sent: &ToplevelState) -> bool {
+    let ToplevelState {
+        size: pending_size,
+        bounds: pending_bounds,
+        states: pending_states,
+        fullscreen_output: pending_fullscreen_output,
+        decoration_mode: pending_decoration_mode,
+        capabilities: pending_capabilities,
+    } = pending;
+    let ToplevelState {
+        size: sent_size,
+        bounds: sent_bounds,
+        states: sent_states,
+        fullscreen_output: sent_fullscreen_output,
+        decoration_mode: sent_decoration_mode,
+        capabilities: sent_capabilities,
+    } = sent;
+    pending_size != sent_size
+        && pending_bounds == sent_bounds
+        && pending_states == sent_states
+        && pending_fullscreen_output == sent_fullscreen_output
+        && pending_decoration_mode == sent_decoration_mode
+        && pending_capabilities == sent_capabilities
+}
+
 fn resize_configure_intent(
     pending: Option<&ToplevelState>,
     sent: &ToplevelState,
@@ -50,8 +107,7 @@ fn resize_configure_intent(
     force: bool,
     configure_in_flight: bool,
 ) -> ResizeConfigureIntent {
-    let pending = pending.unwrap_or(sent);
-    if pending == sent {
+    let Some(pending) = pending.filter(|candidate| *candidate != sent) else {
         return if force {
             if configure_in_flight {
                 ResizeConfigureIntent::Throttled
@@ -61,13 +117,11 @@ fn resize_configure_intent(
         } else {
             ResizeConfigureIntent::NotNeeded
         };
-    }
-    let mut sent_with_pending_size = sent.clone();
-    sent_with_pending_size.size = pending.size;
+    };
     // Match niri: throttle only size-only changes. Activation, constraints and
     // the start/end of interactive resizing must remain immediately deliverable.
-    if *pending == sent_with_pending_size
-        && committed.is_some_and(|committed| committed.size != sent.size)
+    if committed.is_some_and(|committed| committed.size != sent.size)
+        && toplevel_state_differs_only_in_size(pending, sent)
     {
         ResizeConfigureIntent::Throttled
     } else {
@@ -75,61 +129,47 @@ fn resize_configure_intent(
     }
 }
 
-#[derive(Debug)]
-struct ResizeConfigureSnapshot {
-    pending: Option<ToplevelState>,
-    sent: ToplevelState,
-    committed: Option<ToplevelState>,
-    sent_serial: Option<Serial>,
-    committed_serial: Option<Serial>,
-}
-
-impl ResizeConfigureSnapshot {
-    fn read(toplevel: &ToplevelSurface) -> Self {
-        with_states(toplevel.wl_surface(), |states| {
-            let role = states.data_map.get::<XdgToplevelSurfaceData>().unwrap();
-            let role = role.lock().unwrap_or_else(|p| p.into_inner());
-            let committed = states
-                .cached_state
-                .get::<ToplevelCachedState>()
-                .current()
-                .last_acked
-                .clone();
-            Self {
-                pending: role.server_pending.clone(),
-                sent: role.current_server_state(),
-                committed: committed.as_ref().map(|configure| configure.state.clone()),
-                sent_serial: role
-                    .pending_configures()
-                    .last()
-                    .or(role.last_acked.as_ref())
-                    .map(|configure| configure.serial),
-                committed_serial: committed.map(|configure| configure.serial),
-            }
-        })
-    }
-
-    fn in_flight(&self) -> bool {
-        self.sent_serial.is_some_and(|sent| {
-            self.committed_serial
-                .is_none_or(|committed| committed < sent)
-        })
-    }
+fn configure_in_flight(sent_serial: Option<Serial>, committed_serial: Option<Serial>) -> bool {
+    sent_serial.is_some_and(|sent| committed_serial.is_none_or(|committed| committed < sent))
 }
 
 fn send_paced_resize_configure(toplevel: &ToplevelSurface, force: bool) {
-    if !toplevel.wl_surface().is_alive() || !toplevel.is_initial_configure_sent() {
+    if !toplevel.wl_surface().is_alive() {
         return;
     }
-    let snapshot = ResizeConfigureSnapshot::read(toplevel);
-    let intent = resize_configure_intent(
-        snapshot.pending.as_ref(),
-        &snapshot.sent,
-        snapshot.committed.as_ref(),
-        force,
-        snapshot.in_flight(),
-    );
-    if intent == ResizeConfigureIntent::Send {
+    let should_send = with_states(toplevel.wl_surface(), |states| {
+        let Some(role) = states.data_map.get::<XdgToplevelSurfaceData>() else {
+            return false;
+        };
+        let role = role.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !role.initial_configure_sent {
+            return false;
+        }
+        if !force && role.server_pending.is_none() {
+            return false;
+        }
+        let last_sent = toplevel_last_sent_configure(&role);
+        let default_sent;
+        let sent = if let Some(configure) = last_sent {
+            &configure.state
+        } else {
+            default_sent = ToplevelState::default();
+            &default_sent
+        };
+        let sent_serial = last_sent.map(|configure| configure.serial);
+        let mut cached = states.cached_state.get::<ToplevelCachedState>();
+        let committed = cached.current().last_acked.as_ref();
+        let committed_state = committed.map(|configure| &configure.state);
+        let committed_serial = committed.map(|configure| configure.serial);
+        resize_configure_intent(
+            role.server_pending.as_ref(),
+            sent,
+            committed_state,
+            force,
+            configure_in_flight(sent_serial, committed_serial),
+        ) == ResizeConfigureIntent::Send
+    });
+    if should_send {
         toplevel.send_configure();
     }
 }
@@ -199,6 +239,114 @@ fn motif_hides_title_bar(decorations: Option<MwmDecorationsHint>) -> bool {
     })
 }
 
+/// Whether a Motif decoration hint asks for neither border nor title bar:
+/// `decorations = 0`, as Electron's `frame: false` sets, or `ALL` minus
+/// both.
+#[cfg(feature = "xwayland")]
+fn motif_asks_frameless(decorations: Option<MwmDecorationsHint>) -> bool {
+    decorations.is_some_and(|decorations| {
+        let all = decorations.contains(MwmDecorationsHint::ALL);
+        all == decorations.contains(MwmDecorationsHint::TITLE)
+            && all == decorations.contains(MwmDecorationsHint::BORDER)
+    })
+}
+
+/// An X11 window that asks for no frame at all and draws with alpha draws
+/// its own shape (a transparent bar, a widget), so Denial's frame would
+/// outline its transparent area. An opaque one, as Steam's, keeps the frame
+/// without its title bar.
+#[cfg(feature = "xwayland")]
+#[derive(Default)]
+struct X11OwnShape {
+    asks_frameless: Cell<bool>,
+    alpha: Cell<bool>,
+}
+
+/// Reads the window's Motif hint and the buffer it shows again, after the
+/// hint changed or once its surface is known: the buffer may have come
+/// first.
+#[cfg(feature = "xwayland")]
+pub(super) fn refresh_x11_own_shape(surface: &X11Surface) {
+    let data = surface.user_data();
+    data.insert_if_missing(X11OwnShape::default);
+    let Some(shape) = data.get::<X11OwnShape>() else {
+        return;
+    };
+    let asks_frameless = motif_asks_frameless(surface.motif_hints().decorations);
+    shape.asks_frameless.set(asks_frameless);
+    let alpha = asks_frameless
+        && surface.wl_surface().is_some_and(|root| {
+            smithay::backend::renderer::utils::with_renderer_surface_state(&root, |state| {
+                state
+                    .buffer()
+                    .is_some_and(|buffer| buffer_has_alpha(buffer))
+            })
+            .unwrap_or(false)
+        });
+    shape.alpha.set(alpha);
+}
+
+/// Notes whether the buffer a frameless-asking X11 window just attached has
+/// alpha. True when that changed whether the window draws its own shape.
+#[cfg(feature = "xwayland")]
+pub(super) fn note_x11_buffer_alpha(
+    surface: &X11Surface,
+    buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
+) -> bool {
+    let Some(shape) = surface.user_data().get::<X11OwnShape>() else {
+        return false;
+    };
+    if !shape.asks_frameless.get() {
+        return false;
+    }
+    let alpha = buffer_has_alpha(buffer);
+    shape.alpha.replace(alpha) != alpha
+}
+
+#[cfg(feature = "xwayland")]
+fn buffer_has_alpha(
+    buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
+) -> bool {
+    use smithay::backend::allocator::{Buffer as _, Fourcc};
+    use smithay::reexports::wayland_server::protocol::wl_shm::Format;
+    if let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(buffer) {
+        return matches!(
+            dmabuf.format().code,
+            Fourcc::Argb8888
+                | Fourcc::Abgr8888
+                | Fourcc::Rgba8888
+                | Fourcc::Bgra8888
+                | Fourcc::Argb2101010
+                | Fourcc::Abgr2101010
+                | Fourcc::Rgba1010102
+                | Fourcc::Bgra1010102
+                | Fourcc::Abgr16161616f
+        );
+    }
+    smithay::wayland::shm::with_buffer_contents(buffer, |_, _, data| {
+        matches!(
+            data.format,
+            Format::Argb8888
+                | Format::Abgr8888
+                | Format::Rgba8888
+                | Format::Bgra8888
+                | Format::Argb2101010
+                | Format::Abgr2101010
+                | Format::Rgba1010102
+                | Format::Bgra1010102
+        )
+    })
+    .unwrap_or(false)
+}
+
+#[cfg(feature = "xwayland")]
+fn x11_draws_own_shape(surface: &X11Surface) -> bool {
+    surface
+        .user_data()
+        .get::<X11OwnShape>()
+        .is_some_and(|shape| shape.asks_frameless.get() && shape.alpha.get())
+}
+
 #[cfg(feature = "xwayland")]
 fn x11_click_through(surface: &X11Surface) -> bool {
     surface
@@ -247,19 +395,42 @@ impl<'a> ManagedWindow<'a> {
     pub(super) fn facts(&self) -> ManagedWindowFacts {
         match self.protocol {
             ManagedWindowProtocol::Xdg(toplevel) => {
-                let (minimum_size, maximum_size) = with_states(toplevel.wl_surface(), |states| {
-                    let mut cached = states.cached_state.get::<SurfaceCachedState>();
-                    let current = cached.current();
-                    (current.min_size, current.max_size)
-                });
+                let alive = toplevel.wl_surface().is_alive();
+                let (minimum_size, maximum_size, client_state, client_title_bar) =
+                    with_states(toplevel.wl_surface(), |states| {
+                        let (minimum_size, maximum_size) = {
+                            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+                            let current = cached.current();
+                            (current.min_size, current.max_size)
+                        };
+                        if !alive {
+                            return (
+                                minimum_size,
+                                maximum_size,
+                                ClientWindowState::default(),
+                                false,
+                            );
+                        }
+                        let client_state = states
+                            .data_map
+                            .get::<XdgToplevelSurfaceData>()
+                            .map(|attributes| {
+                                let attributes = attributes
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                toplevel_client_window_state(&attributes)
+                            })
+                            .unwrap_or_default();
+                        let client_title_bar = states
+                            .data_map
+                            .get::<ClientTitleBar>()
+                            .is_some_and(|draws| draws.0.load(Ordering::Relaxed));
+                        (minimum_size, maximum_size, client_state, client_title_bar)
+                    });
                 ManagedWindowFacts {
-                    client_state: ClientWindowState {
-                        fullscreen: toplevel_has_state(toplevel, xdg_toplevel::State::Fullscreen),
-                        maximized: toplevel_has_state(toplevel, xdg_toplevel::State::Maximized),
-                        resizing: toplevel_has_state(toplevel, xdg_toplevel::State::Resizing),
-                    },
+                    client_state,
                     server_side_decorated: true,
-                    client_title_bar: toplevel_draws_title_bar(toplevel),
+                    client_title_bar,
                     auxiliary: false,
                     override_redirect: false,
                     minimum_size,
@@ -291,15 +462,17 @@ impl<'a> ManagedWindow<'a> {
                         maximized: surface.is_maximized(),
                         resizing: false,
                     },
-                    // Motif hints do not take Denial's frame away, only its
-                    // title bar (`client_title_bar`). Protocol-level popups and override-redirect surfaces are
+                    // Motif hints take only Denial's title bar away
+                    // (`client_title_bar`), except from a window that draws
+                    // its own shape. Protocol-level popups and override-redirect surfaces are
                     // excluded from the managed toplevel frame, and so is a
                     // window that lets clicks through part of its rectangle:
                     // a frame around a desktop pet's transparent area would
                     // float on the screen.
                     server_side_decorated: !surface.is_override_redirect()
                         && !protocol_popup
-                        && !x11_click_through(surface),
+                        && !x11_click_through(surface)
+                        && !x11_draws_own_shape(surface),
                     client_title_bar: motif_hides_title_bar(surface.motif_hints().decorations),
                     auxiliary,
                     override_redirect: surface.is_override_redirect(),
@@ -588,9 +761,7 @@ impl<'a> ManagedWindow<'a> {
                     pending.size = Some(size);
                     changed
                 });
-                if toplevel.is_initial_configure_sent()
-                    && (state_changed || client_maximized != maximized || force_resize)
-                {
+                if state_changed || client_maximized != maximized || force_resize {
                     send_paced_resize_configure(toplevel, false);
                 }
             }
@@ -610,9 +781,7 @@ impl<'a> ManagedWindow<'a> {
             ManagedWindowProtocol::Xdg(toplevel) => {
                 let size = client_size(toplevel.wl_surface(), size);
                 toplevel.with_pending_state(|pending| pending.size = Some(size));
-                if toplevel.is_initial_configure_sent() {
-                    send_paced_resize_configure(toplevel, force);
-                }
+                send_paced_resize_configure(toplevel, force);
             }
             #[cfg(feature = "xwayland")]
             ManagedWindowProtocol::X11(_) => {}
@@ -690,9 +859,24 @@ impl<'a> ManagedWindow<'a> {
     /// reached a root-surface commit before a size mismatch merits reassertion.
     pub(super) fn geometry_configure_in_flight(&self) -> bool {
         match self.protocol {
-            ManagedWindowProtocol::Xdg(toplevel) => {
-                ResizeConfigureSnapshot::read(toplevel).in_flight()
-            }
+            ManagedWindowProtocol::Xdg(toplevel) => with_states(toplevel.wl_surface(), |states| {
+                let Some(role) = states.data_map.get::<XdgToplevelSurfaceData>() else {
+                    return false;
+                };
+                let role = role.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let sent_serial =
+                    toplevel_last_sent_configure(&role).map(|configure| configure.serial);
+                if sent_serial.is_none() {
+                    return false;
+                }
+                let mut cached = states.cached_state.get::<ToplevelCachedState>();
+                let committed_serial = cached
+                    .current()
+                    .last_acked
+                    .as_ref()
+                    .map(|configure| configure.serial);
+                configure_in_flight(sent_serial, committed_serial)
+            }),
             #[cfg(feature = "xwayland")]
             ManagedWindowProtocol::X11(_) => false,
         }
@@ -736,9 +920,7 @@ impl<'a> ManagedWindow<'a> {
                 toplevel.with_pending_state(|pending| {
                     prepare_geometry_reassertion(pending, size, exact);
                 });
-                if toplevel.is_initial_configure_sent() {
-                    send_paced_resize_configure(toplevel, true);
-                }
+                send_paced_resize_configure(toplevel, true);
             }
             #[cfg(feature = "xwayland")]
             ManagedWindowProtocol::X11(_) => self.prepare_geometry_target(target, true),
@@ -819,12 +1001,8 @@ pub(super) fn toplevel_has_state(
         let attributes = attributes
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        attributes
-            .server_pending
-            .clone()
-            .unwrap_or_else(|| attributes.current_server_state())
-            .states
-            .contains(xdg_state)
+        toplevel_effective_server_state(&attributes)
+            .is_some_and(|state| state.states.contains(xdg_state))
     })
 }
 
@@ -843,23 +1021,24 @@ pub(super) fn set_client_title_bar(surface: &ToplevelSurface, draws: bool) {
     });
 }
 
-fn toplevel_draws_title_bar(surface: &ToplevelSurface) -> bool {
-    if !surface.wl_surface().is_alive() {
-        return false;
-    }
-    with_states(surface.wl_surface(), |states| {
-        states
-            .data_map
-            .get::<ClientTitleBar>()
-            .is_some_and(|draws| draws.0.load(Ordering::Relaxed))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[cfg(feature = "xwayland")]
+    #[test]
+    fn only_a_hint_without_border_and_title_asks_for_no_frame() {
+        use MwmDecorationsHint as Hint;
+        assert!(!motif_asks_frameless(None));
+        assert!(motif_asks_frameless(Some(Hint::empty())));
+        assert!(motif_asks_frameless(Some(
+            Hint::ALL | Hint::TITLE | Hint::BORDER
+        )));
+        assert!(!motif_asks_frameless(Some(Hint::BORDER)));
+        assert!(!motif_asks_frameless(Some(Hint::ALL | Hint::TITLE)));
+        assert!(!motif_asks_frameless(Some(Hint::ALL)));
+    }
+
     #[test]
     fn a_motif_hint_without_the_title_bar_hides_only_the_title_bar() {
         use MwmDecorationsHint as Hint;
@@ -945,49 +1124,120 @@ mod tests {
 
     #[test]
     fn forced_reassertion_waits_for_commit_even_after_ack() {
-        let mut snapshot = ResizeConfigureSnapshot {
-            pending: None,
-            sent: sized(900),
-            committed: Some(sized(800)),
-            sent_serial: Some(Serial::from(20)),
-            committed_serial: Some(Serial::from(19)),
-        };
-        assert!(snapshot.in_flight());
+        let sent = sized(900);
+        let mut committed = Some(sized(800));
+        let sent_serial = Some(Serial::from(20));
+        let mut committed_serial = Some(Serial::from(19));
+        let in_flight = configure_in_flight(sent_serial, committed_serial);
+        assert!(in_flight);
         assert_eq!(
-            resize_configure_intent(
-                None,
-                &snapshot.sent,
-                snapshot.committed.as_ref(),
-                true,
-                snapshot.in_flight()
-            ),
+            resize_configure_intent(None, &sent, committed.as_ref(), true, in_flight),
             ResizeConfigureIntent::Throttled
         );
-        snapshot.committed_serial = snapshot.sent_serial;
-        snapshot.committed = Some(snapshot.sent.clone());
-        assert!(!snapshot.in_flight());
+        committed_serial = sent_serial;
+        committed = Some(sent.clone());
+        let in_flight = configure_in_flight(sent_serial, committed_serial);
+        assert!(!in_flight);
         assert_eq!(
-            resize_configure_intent(
-                None,
-                &snapshot.sent,
-                snapshot.committed.as_ref(),
-                true,
-                snapshot.in_flight()
-            ),
+            resize_configure_intent(None, &sent, committed.as_ref(), true, in_flight),
             ResizeConfigureIntent::Send
         );
     }
 
     #[test]
     fn resize_commit_serial_comparison_handles_wraparound() {
-        let snapshot = ResizeConfigureSnapshot {
-            pending: None,
-            sent: sized(900),
-            committed: Some(sized(800)),
-            sent_serial: Some(Serial::from(1)),
-            committed_serial: Some(Serial::from(u32::MAX)),
-        };
-        assert!(snapshot.in_flight());
+        assert!(configure_in_flight(
+            Some(Serial::from(1)),
+            Some(Serial::from(u32::MAX)),
+        ));
+        assert!(!configure_in_flight(None, None));
+        assert!(!configure_in_flight(None, Some(Serial::from(1))));
+        assert!(configure_in_flight(Some(Serial::from(1)), None));
+        assert!(!configure_in_flight(
+            Some(Serial::from(20)),
+            Some(Serial::from(20)),
+        ));
+    }
+
+    #[test]
+    fn non_size_bounds_changes_bypass_outstanding_size_request() {
+        let committed = sized(800);
+        let sent = sized(900);
+        let mut with_bounds = sent.clone();
+        with_bounds.size = Some(Size::from((930, 600)));
+        with_bounds.bounds = Some(Size::from((1920, 1080)));
+        assert_eq!(
+            resize_configure_intent(Some(&with_bounds), &sent, Some(&committed), false, true),
+            ResizeConfigureIntent::Send
+        );
+    }
+
+    #[test]
+    fn effective_server_state_borrows_pending_then_latest_configure_without_cloning() {
+        let mut role = XdgToplevelSurfaceRoleAttributes::default();
+        assert!(toplevel_effective_server_state(&role).is_none());
+        assert_eq!(toplevel_client_window_state(&role), ClientWindowState::default());
+
+        let mut acked_state = sized(800);
+        acked_state.states.set(xdg_toplevel::State::Maximized);
+        role.last_acked = Some(ToplevelConfigure {
+            state: acked_state,
+            serial: Serial::from(10),
+        });
+        let acked_ref = &role.last_acked.as_ref().unwrap().state;
+        assert!(std::ptr::eq(
+            toplevel_effective_server_state(&role).unwrap(),
+            acked_ref,
+        ));
+        assert_eq!(
+            toplevel_client_window_state(&role),
+            ClientWindowState {
+                fullscreen: false,
+                maximized: true,
+                resizing: false,
+            }
+        );
+
+        let mut pending_state = sized(900);
+        pending_state.states.set(xdg_toplevel::State::Fullscreen);
+        pending_state.states.set(xdg_toplevel::State::Resizing);
+        role.server_pending = Some(pending_state);
+        let pending_ref = role.server_pending.as_ref().unwrap();
+        assert!(std::ptr::eq(
+            toplevel_effective_server_state(&role).unwrap(),
+            pending_ref,
+        ));
+        assert_eq!(
+            toplevel_client_window_state(&role),
+            ClientWindowState {
+                fullscreen: true,
+                maximized: false,
+                resizing: true,
+            }
+        );
+        assert_eq!(
+            toplevel_last_sent_configure(&role).map(|configure| configure.serial),
+            Some(Serial::from(10)),
+        );
+
+        let unacked = [
+            ToplevelConfigure {
+                state: sized(910),
+                serial: Serial::from(11),
+            },
+            ToplevelConfigure {
+                state: sized(920),
+                serial: Serial::from(12),
+            },
+        ];
+        assert!(std::ptr::eq(
+            latest_configure(&unacked, role.last_acked.as_ref()).unwrap(),
+            &unacked[1],
+        ));
+        assert!(std::ptr::eq(
+            latest_configure(&[], role.last_acked.as_ref()).unwrap(),
+            role.last_acked.as_ref().unwrap(),
+        ));
     }
 
     #[test]

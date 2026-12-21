@@ -4,6 +4,8 @@ import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_flutter_sdk/actions.dart';
 import 'package:denial_flutter_sdk/applications.dart';
 import 'package:denial_flutter_sdk/environment.dart';
+import 'package:denial_flutter_sdk/input.dart'
+    show shellClientPointerPressesProvider;
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/motion.dart';
 import 'package:denial_flutter_sdk/platform.dart';
@@ -13,7 +15,7 @@ import 'package:denial_flutter_sdk/shell_theme.dart';
 import 'package:denial_flutter_sdk/system_services.dart';
 import 'package:denial_flutter_sdk/wallpaper.dart';
 import 'package:denial_flutter_sdk/window_frames.dart' show ShellWindowFrame;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/shell_plugin_services.dart';
@@ -41,7 +43,6 @@ import 'desktop_screens_overview_layout.dart';
 import 'desktop_shell_search.dart';
 import 'desktop_window_coordinator.dart';
 import 'desktop_workspace.dart';
-import 'system_tray_module.dart';
 import '../state/phone_desk.dart';
 
 class DesktopShell extends ConsumerStatefulWidget {
@@ -161,8 +162,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
   /// The window frame whose margins the metrics hold.
   ShellWindowFrame? _windowFrame;
 
-  /// Takes the margins of [frame], or of the desktop's own border without
-  /// one. Returns whether the frame changed.
+  /// Takes the margins of [frame], or the desktop's own frame's, which are
+  /// none, without one. Returns whether the frame changed.
   bool _useWindowFrame(ShellWindowFrame? frame) {
     if (identical(frame, _windowFrame) && _windowFrameApplied) {
       return false;
@@ -289,7 +290,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
         // The tablet lock screen editor belongs to the mobile shell.
         break;
       case DenialShellAction.clientPointerPressed:
-        dismissOpenSystemTrayMenu(ref);
+        ref.read(shellClientPointerPressesProvider.notifier).notePress();
       case DenialShellAction.wallpaper:
         unawaited(_showWallpaperSelector());
       case DenialShellAction.openSettings:
@@ -1489,7 +1490,6 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
             closeEffect: animations.windowCloseEffect,
             minimizedWindowPlacement: minimizedWindowPlacement,
             panelTravel: animations.panelTravel,
-            panelDurationScale: animations.durationScale,
             windowSwitcher: windowSwitcher,
             displayLayout: displayLayout,
             showFrameTimingOverlay: ref.watch(

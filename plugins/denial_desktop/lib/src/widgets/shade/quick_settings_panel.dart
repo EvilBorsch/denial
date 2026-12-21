@@ -4,7 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:denial_flutter_sdk/popups.dart';
-import 'package:flutter/material.dart' show Icons;
+import 'package:material_ui/material_ui.dart' show Icons;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -48,6 +48,7 @@ import 'package:denial_flutter_sdk/effects.dart';
 import '../liquid/water_reveal.dart';
 import '../mobile_ui_metrics.dart';
 import 'bypass_charging_tile.dart';
+import 'display_detail_surface.dart';
 import 'flashlight_detail_surface.dart';
 import 'liquid_range_bar.dart';
 import 'power_tiles.dart';
@@ -59,6 +60,7 @@ import 'mobile_notification_history.dart';
 import 'shade_backdrop_scene.dart';
 import 'shade_dismiss_gesture.dart';
 import 'shade_expansion_motion.dart';
+import 'shade_live_scope.dart';
 import 'shade_reference_geometry.dart';
 import 'status_bar.dart';
 import '../../state/phone_desk.dart';
@@ -79,7 +81,7 @@ final _blurFraction = Animatable<double>.fromCallback(
 /// ColorOS-style split notification and control-center shade. [progress] is
 /// `0` when hidden and `1` when open. The originating half of the status bar
 /// selects a page; a horizontal swipe switches pages once fully expanded.
-class QuickSettingsShade extends ConsumerWidget {
+class QuickSettingsShade extends ConsumerStatefulWidget {
   const QuickSettingsShade({
     super.key,
     required this.progress,
@@ -96,8 +98,9 @@ class QuickSettingsShade extends ConsumerWidget {
   final bool closed;
 
   /// True while the shade is visible or animating. When false (completely
-  /// closed and offstage), the shade drops live provider subscriptions and
-  /// returns an inert placeholder. Defaults to `active || !closed`, so a
+  /// closed and offstage), the shade drops live provider subscriptions via
+  /// [ShadeLiveScope] while retaining its built subtree so reopening does not
+  /// re-inflate every tile and slider. Defaults to `active || !closed`, so a
   /// non-interactive preview with `active: false, closed: false` still renders.
   final bool? live;
   final ShadePage page;
@@ -110,7 +113,14 @@ class QuickSettingsShade extends ConsumerWidget {
   final Animation<double>? sheet;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<QuickSettingsShade> createState() => _QuickSettingsShadeState();
+}
+
+class _QuickSettingsShadeState extends ConsumerState<QuickSettingsShade> {
+  Widget? _frozen;
+
+  @override
+  Widget build(BuildContext context) {
     ref.listen<bool>(
       referenceShellProvider.select(
         (state) =>
@@ -122,15 +132,23 @@ class QuickSettingsShade extends ConsumerWidget {
         }
       },
     );
-    final isLive = live ?? (active || !closed);
+    final isLive = widget.live ?? (widget.active || !widget.closed);
     if (!isLive) {
-      return const SizedBox.shrink();
+      return ShadeLiveScope(
+        live: false,
+        child: _frozen ?? const SizedBox.shrink(),
+      );
     }
     final editing = ref.watch(
       mobileQuickTileEditProvider.select((state) => state.editing),
     );
     final controller = ref.read(referenceShellProvider.notifier);
-    final sheet = this.sheet;
+    final sheet = widget.sheet;
+    final progress = widget.progress;
+    final active = widget.active;
+    final closed = widget.closed;
+    final page = widget.page;
+    final onPageChanged = widget.onPageChanged;
     final contents = sheet ?? progress;
 
     final shade = IgnorePointer(
@@ -216,14 +234,17 @@ class QuickSettingsShade extends ConsumerWidget {
         ),
       ),
     );
-    if (sheet == null) return shade;
-    // The sheet is real glass over the live scene, a moving wallpaper
-    // included: nothing in it draws the frost captured once.
-    return WindowBackdropCache(
-      backdrop: null,
-      motion: const AlwaysStoppedAnimation<double>(0),
-      child: shade,
-    );
+    final Widget built = sheet == null
+        ? shade
+        // The sheet is real glass over the live scene, a moving wallpaper
+        // included: nothing in it draws the frost captured once.
+        : WindowBackdropCache(
+            backdrop: null,
+            motion: const AlwaysStoppedAnimation<double>(0),
+            child: shade,
+          );
+    _frozen = built;
+    return ShadeLiveScope(live: true, child: built);
   }
 }
 
@@ -592,7 +613,7 @@ class _ShadePagerState extends State<_ShadePager>
   @override
   void initState() {
     super.initState();
-    _settle = AnimationController(vsync: this, duration: Motion.cardSettle)
+    _settle = MotionController(vsync: this, duration: Motion.cardSettle)
       ..addListener(() {
         final animation = _settleValue;
         if (animation != null) _setDragFraction(animation.value);
@@ -747,11 +768,12 @@ class _ShadePagerState extends State<_ShadePager>
         _currentIndex = currentIndex;
         _syncPages();
         final pixelRatio = MediaQuery.devicePixelRatioOf(context);
+        final outerLive = ShadeLiveScope.of(context);
         Widget buildPage(ShadePage page) {
           final index = _index(page, direction);
           final isCurrent = index == currentIndex;
           final offstage = !isCurrent && _dragFraction == 0;
-          final pageLive = !offstage;
+          final pageLive = outerLive && !offstage;
           return Positioned.fill(
             child: CompositedTranslation(
               translation: _pageTranslations[index],
@@ -765,17 +787,20 @@ class _ShadePagerState extends State<_ShadePager>
                   // its glass and lists off screen.
                   child: Offstage(
                     offstage: offstage,
-                    child: page == ShadePage.quickSettings
-                        ? _ControlCenterPage(
-                            progress: widget.progress,
-                            active: pageLive,
-                          )
-                        : _NotificationCenterPage(
-                            progress: widget.progress,
-                            closed: widget.closed,
-                            active: widget.active && isCurrent,
-                            live: pageLive,
-                          ),
+                    child: ShadeLiveScope(
+                      live: pageLive,
+                      child: page == ShadePage.quickSettings
+                          ? _ControlCenterPage(
+                              progress: widget.progress,
+                              active: pageLive,
+                            )
+                          : _NotificationCenterPage(
+                              progress: widget.progress,
+                              closed: widget.closed,
+                              active: widget.active && isCurrent,
+                              live: pageLive,
+                            ),
+                    ),
                   ),
                 ),
               ),
@@ -841,6 +866,7 @@ class _ControlCenterPageState extends ConsumerState<_ControlCenterPage> {
   final ScrollController _scrollController = ScrollController();
   List<String> _editAvailableIds = const <String>[];
   Set<String> _registeredIds = MobileQuickTileIds.all;
+  Widget? _frozen;
 
   @override
   void dispose() {
@@ -866,14 +892,14 @@ class _ControlCenterPageState extends ConsumerState<_ControlCenterPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.active) {
-      return const SizedBox.shrink();
+    if (!widget.active || !ShadeLiveScope.of(context)) {
+      return _frozen ?? const SizedBox.shrink();
     }
     final editing = ref.watch(
       mobileQuickTileEditProvider.select((state) => state.editing),
     );
     final padding = MediaQuery.paddingOf(context);
-    return ShadeDismissGesture(
+    return _frozen = ShadeDismissGesture(
       progress: widget.progress,
       enabled: !editing,
       child: Padding(
@@ -932,7 +958,7 @@ class _ControlCenterPageState extends ConsumerState<_ControlCenterPage> {
   }
 }
 
-class _NotificationCenterPage extends ConsumerWidget {
+class _NotificationCenterPage extends LiveGatedConsumerWidget {
   const _NotificationCenterPage({
     required this.progress,
     required this.closed,
@@ -946,10 +972,10 @@ class _NotificationCenterPage extends ConsumerWidget {
   final bool live;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (!live) {
-      return const SizedBox.shrink();
-    }
+  bool get isLive => live;
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
     final padding = MediaQuery.paddingOf(context);
     final empty =
         ref.watch(
@@ -994,7 +1020,7 @@ class _NotificationCenterPage extends ConsumerWidget {
   }
 }
 
-class _QuickSettingsTilesSection extends ConsumerWidget {
+class _QuickSettingsTilesSection extends LiveGatedConsumerWidget {
   const _QuickSettingsTilesSection({
     required this.progress,
     this.active = true,
@@ -1009,106 +1035,39 @@ class _QuickSettingsTilesSection extends ConsumerWidget {
   onTilesCataloged;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (!active) {
-      return const SizedBox.shrink();
-    }
+  bool get isLive => active;
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
     final editState = ref.watch(mobileQuickTileEditProvider);
     final editing = editState.editing;
     final savedLayout = ref.watch(mobileQuickTileSavedLayoutProvider);
-    final profile = ref.watch(
-      quickSettingsProvider.select((state) => state.profile),
+    final hasPowerProfile = ref.watch(
+      quickSettingsProvider.select((state) => state.profile != null),
     );
-    final quickSettingsController = ref.read(quickSettingsProvider.notifier);
-    final wifi = ref.watch(
-      networkConnectivityProvider.select((state) {
-        final snapshot = state.snapshot;
-        return (
-          initializing: state.initializing,
-          radioChanging: state.radioChanging,
-          serviceAvailable: snapshot.serviceAvailable,
-          wifiDeviceAvailable: snapshot.wifiDeviceAvailable,
-          wirelessHardwareEnabled: snapshot.wirelessHardwareEnabled,
-          wirelessEnabled: snapshot.wirelessEnabled,
-          radioPermission: snapshot.radioPermission,
-          status: snapshot.status,
-          connectedSsid: snapshot.connectedNetwork?.ssid,
-        );
-      }),
+    final rotationLockSupported = ref.watch(
+      rotationLockProvider.select((state) => state.supported),
     );
-    final networkController = ref.read(networkConnectivityProvider.notifier);
-    final bluetooth = ref.watch(
-      bluetoothProvider.select((state) {
-        var connectedCount = 0;
-        String? connectedName;
-        for (final device in state.devices) {
-          if (device.connected) {
-            connectedCount += 1;
-            connectedName ??= device.name;
-          }
-        }
-        return (
-          initializing: state.initializing,
-          serviceAvailable: state.serviceAvailable,
-          available: state.available,
-          powered: state.powered,
-          powerChanging: state.powerChanging,
-          discovering: state.discovering,
-          connectedCount: connectedCount,
-          connectedName: connectedName,
-        );
-      }),
+    final screenRecordingAvailable = ref.watch(
+      screenRecordingProvider.select((state) => state.available),
     );
-    final bluetoothController = ref.read(bluetoothProvider.notifier);
-    final notificationPolicy = (
-      doNotDisturb: ref.watch(
-        desktopNotificationsProvider.select((state) => state.doNotDisturb),
-      ),
-      loaded:
-          ref.watch(shellSettingsSyncStatusProvider).phase ==
-          ShellSettingsSyncPhase.ready,
+    final flashlightAvailable = ref.watch(
+      flashlightProvider.select((state) => state.available),
     );
-    final notificationController = ref.read(
-      desktopNotificationsProvider.notifier,
+    final singleOutput = ref.watch(
+      sceneDisplayLayoutProvider(ShellPart.of(context))
+          .select((layout) => (layout?.outputs.length ?? 0) <= 1),
     );
-    final l10n = context.l10n;
-    final wifiToggleEnabled =
-        !wifi.initializing &&
-        wifi.serviceAvailable &&
-        wifi.wifiDeviceAvailable &&
-        wifi.wirelessHardwareEnabled &&
-        wifi.radioPermission != NetworkPermission.denied &&
-        !wifi.radioChanging;
-    final bluetoothToggleEnabled =
-        !bluetooth.initializing &&
-        bluetooth.serviceAvailable &&
-        bluetooth.available &&
-        !bluetooth.powerChanging;
-    final rotationLock = ref.watch(rotationLockProvider);
-    final recording = ref.watch(screenRecordingProvider);
-    final flashlight = ref.watch(flashlightProvider);
-    final airplaneMode = ref.watch(airplaneModeProvider);
-    final presentation = ref.watch(referenceShellPresentationProvider);
-    final singleOutput =
-        (ref
-                .watch(sceneDisplayLayoutProvider(ShellPart.of(context)))
-                ?.outputs
-                .length ??
-            0) <=
-        1;
     final triggersSupported = ref.watch(phoneTriggersAvailableProvider);
     // The shoulder triggers touch in the app in front: its spots are
     // placed over it.
-    final (triggerAppId, triggerAppTitle) = triggersSupported
-        ? ref.watch(
-            referenceShellProvider.select(
-              (state) => (
-                state.foregroundWindow?.appId,
-                state.foregroundWindow?.title,
-              ),
-            ),
-          )
-        : (null, null);
+    final hasTriggerApp =
+        triggersSupported &&
+        ref.watch(
+          referenceShellProvider.select(
+            (state) => state.foregroundWindow?.appId != null,
+          ),
+        );
     final pluginTiles = ref.watch(quickTilesProvider);
 
     final registeredIds = <String>{
@@ -1131,164 +1090,77 @@ class _QuickSettingsTilesSection extends ConsumerWidget {
     }
 
     addItem(
-      QuickSettingsGridItem(
+      const QuickSettingsGridItem(
         id: MobileQuickTileIds.wifi,
         span: QuickTileSpan.wide,
-        child: QuickTile(
-          icon: Icons.wifi_rounded,
-          title: l10n.commonWifi,
-          subtitle: _wifiStatusLabel(wifi, l10n),
-          active: wifi.wirelessEnabled && wifi.wifiDeviceAvailable,
-          enabled: wifiToggleEnabled,
-          busy: wifi.radioChanging,
-          onTap: networkController.toggleWireless,
-          onLongPress: () => ConnectionSettingsPage.wifi.open(ref),
-          onDetails: () {
-            ref
-                .read(shellPopupControllerProvider.notifier)
-                .show(
-                  keyName: 'wifi-details',
-                  debugLabel: 'Wi-Fi details',
-                  builder: (_, handle) => WifiDetailSurface(
-                    onClose: handle.close,
-                    quickSettings: true,
-                  ),
-                );
-          },
-          wide: true,
-        ),
+        child: _WifiQuickTile(),
       ),
     );
     addItem(
-      QuickSettingsGridItem(
+      const QuickSettingsGridItem(
         id: MobileQuickTileIds.bluetooth,
         span: QuickTileSpan.wide,
-        child: QuickTile(
-          icon: Icons.bluetooth_rounded,
-          title: l10n.commonBluetooth,
-          subtitle: _bluetoothStatusLabel(bluetooth, l10n),
-          active: bluetooth.powered && bluetooth.available,
-          enabled: bluetoothToggleEnabled,
-          busy: bluetooth.powerChanging,
-          onTap: bluetoothController.togglePower,
-          onLongPress: () => ConnectionSettingsPage.bluetooth.open(ref),
-          onDetails: () {
-            ref
-                .read(shellPopupControllerProvider.notifier)
-                .show(
-                  keyName: 'bluetooth-details',
-                  debugLabel: 'Bluetooth details',
-                  builder: (_, handle) =>
-                      BluetoothDetailSurface(onClose: handle.close),
-                );
-          },
-          wide: true,
-        ),
+        child: _BluetoothQuickTile(),
       ),
     );
     addItem(
-      QuickSettingsGridItem(
+      const QuickSettingsGridItem(
         id: MobileQuickTileIds.brightness,
         span: QuickTileSpan.tall,
-        child: _BrightnessRangeBar(active: active),
+        child: _BrightnessRangeBar(active: true),
       ),
     );
     addItem(
-      QuickSettingsGridItem(
+      const QuickSettingsGridItem(
         id: MobileQuickTileIds.volume,
         span: QuickTileSpan.tall,
-        child: _VolumeRangeBar(active: active),
+        child: _VolumeRangeBar(active: true),
       ),
     );
     addItem(
-      QuickSettingsGridItem(
+      const QuickSettingsGridItem(
         id: MobileQuickTileIds.saturation,
         span: QuickTileSpan.tall,
-        child: _SaturationRangeBar(active: active),
+        child: _SaturationRangeBar(active: true),
       ),
     );
     addItem(
-      QuickSettingsGridItem(
+      const QuickSettingsGridItem(
         id: MobileQuickTileIds.mobileData,
         span: QuickTileSpan.wide,
-        child: MobileDataTile(active: active),
+        child: MobileDataTile(active: true),
       ),
     );
-    if (profile != null) {
+    if (hasPowerProfile) {
       addItem(
-        QuickSettingsGridItem(
+        const QuickSettingsGridItem(
           id: MobileQuickTileIds.powerProfile,
           span: QuickTileSpan.square,
-          child: QuickTile(
-            icon: quickSettingsProfileIcon(profile),
-            title: quickSettingsProfileLabel(profile, l10n),
-            active: profile != PowerProfile.balanced,
-            onTap: quickSettingsController.cycleProfile,
-          ),
+          child: _PowerProfileQuickTile(),
         ),
       );
     }
     addItem(
-      QuickSettingsGridItem(
+      const QuickSettingsGridItem(
         id: MobileQuickTileIds.dnd,
         span: QuickTileSpan.square,
-        child: QuickTile(
-          icon: Icons.notifications_off_rounded,
-          title: l10n.quickSettingsSilent,
-          subtitle: notificationPolicy.loaded
-              ? (notificationPolicy.doNotDisturb
-                    ? l10n.commonOn
-                    : l10n.quickSettingsNormal)
-              : l10n.commonLoading,
-          active: notificationPolicy.doNotDisturb,
-          enabled: notificationPolicy.loaded,
-          onTap: notificationController.toggleDoNotDisturb,
-        ),
+        child: _DndQuickTile(),
       ),
     );
-    final triggerItem = triggersSupported
-        ? QuickSettingsGridItem(
-            id: MobileQuickTileIds.triggerPoints,
-            span: QuickTileSpan.square,
-            child: QuickTile(
-              icon: Icons.gamepad_rounded,
-              title: l10n.triggerPointsTile,
-              subtitle: triggerAppTitle,
-              active: false,
-              onTap: () {
-                final appId = triggerAppId;
-                if (appId == null) return;
-                ref.read(referenceShellProvider.notifier).closeQuickSettings();
-                ref.read(triggerPointsEditorProvider.notifier).open(appId);
-              },
-            ),
-          )
-        : null;
-    if (profile == null && triggerItem != null) {
-      addItem(
-        triggerItem,
-        normalVisible: triggerAppId != null,
-        editVisible: true,
-      );
+    const triggerItem = QuickSettingsGridItem(
+      id: MobileQuickTileIds.triggerPoints,
+      span: QuickTileSpan.square,
+      child: _TriggerPointsQuickTile(),
+    );
+    if (!hasPowerProfile && triggersSupported) {
+      addItem(triggerItem, normalVisible: hasTriggerApp, editVisible: true);
     }
-    if (rotationLock.supported) {
+    if (rotationLockSupported) {
       addItem(
-        QuickSettingsGridItem(
+        const QuickSettingsGridItem(
           id: MobileQuickTileIds.autoRotate,
           span: QuickTileSpan.square,
-          child: QuickTile(
-            icon: rotationLock.locked
-                ? Icons.screen_lock_rotation_rounded
-                : Icons.screen_rotation_rounded,
-            title: l10n.quickSettingsAutoRotate,
-            subtitle: rotationLock.error != null
-                ? l10n.commonError
-                : (rotationLock.locked ? l10n.commonOff : l10n.commonOn),
-            active: !rotationLock.locked,
-            enabled: !rotationLock.busy,
-            busy: rotationLock.busy,
-            onTap: () => ref.read(rotationLockProvider.notifier).toggle(),
-          ),
+          child: _AutoRotateQuickTile(),
         ),
       );
     }
@@ -1322,92 +1194,37 @@ class _QuickSettingsTilesSection extends ConsumerWidget {
         child: sleepQuickTile(ref, l10n),
       ),
     );
-    if (recording.available) {
+    if (screenRecordingAvailable) {
       addItem(
-        QuickSettingsGridItem(
+        const QuickSettingsGridItem(
           id: MobileQuickTileIds.screenRecording,
           span: QuickTileSpan.square,
-          child: QuickTile(
-            icon: recording.recording
-                ? Icons.stop_circle_rounded
-                : Icons.radio_button_checked_rounded,
-            title: recording.recording
-                ? l10n.quickSettingsRecording
-                : l10n.quickSettingsScreenRecording,
-            active: recording.recording,
-            enabled: !recording.busy,
-            busy: recording.busy,
-            onTap: () => ref.read(screenRecordingProvider.notifier).toggle(),
-          ),
+          child: _ScreenRecordingQuickTile(),
         ),
       );
     }
     if (singleOutput) {
       addItem(
-        QuickSettingsGridItem(
+        const QuickSettingsGridItem(
           id: MobileQuickTileIds.desktopMode,
           span: QuickTileSpan.wide,
-          child: QuickTile(
-            icon: Icons.desktop_windows_rounded,
-            title: l10n.shellPresentationDesktop,
-            subtitle: presentation == ReferenceShellProfile.desktop
-                ? l10n.commonOn
-                : l10n.commonOff,
-            active: presentation == ReferenceShellProfile.desktop,
-            wide: true,
-            onTap: () {
-              ref.read(referenceShellProvider.notifier).closeQuickSettings();
-              ref.read(referenceShellPresentationProvider.notifier).toggle();
-            },
-          ),
+          child: _DesktopModeQuickTile(),
         ),
       );
     }
     addItem(
-      QuickSettingsGridItem(
+      const QuickSettingsGridItem(
         id: MobileQuickTileIds.airplaneMode,
         span: QuickTileSpan.square,
-        child: QuickTile(
-          icon: Icons.airplanemode_active_rounded,
-          title: 'Airplane mode',
-          subtitle: airplaneMode.enabled ? l10n.commonOn : l10n.commonOff,
-          active: airplaneMode.enabled,
-          enabled: !airplaneMode.busy,
-          busy: airplaneMode.busy,
-          onTap: () {
-            ref.read(hapticsServiceProvider).pulse();
-            unawaited(ref.read(airplaneModeProvider.notifier).toggle());
-          },
-        ),
+        child: _AirplaneModeQuickTile(),
       ),
     );
-    if (flashlight.available) {
+    if (flashlightAvailable) {
       addItem(
-        QuickSettingsGridItem(
+        const QuickSettingsGridItem(
           id: MobileQuickTileIds.flashlight,
           span: QuickTileSpan.square,
-          child: QuickTile(
-            icon: Icons.flashlight_on_rounded,
-            title: 'Flashlight',
-            subtitle: flashlight.on
-                ? '${(flashlight.level * 100).round().clamp(1, 100)}%'
-                : l10n.commonOff,
-            active: flashlight.on,
-            onTap: () {
-              ref.read(hapticsServiceProvider).pulse();
-              ref.read(flashlightProvider.notifier).toggle();
-            },
-            onLongPress: () {
-              ref.read(hapticsServiceProvider).heavyClick();
-              ref
-                  .read(shellPopupControllerProvider.notifier)
-                  .show(
-                    keyName: 'flashlight-details',
-                    debugLabel: 'Flashlight details',
-                    builder: (_, _) => const FlashlightDetailSurface(),
-                  );
-            },
-          ),
+          child: _FlashlightQuickTile(),
         ),
       );
     }
@@ -1431,18 +1248,14 @@ class _QuickSettingsTilesSection extends ConsumerWidget {
         );
       }
     }
-    if (profile != null && triggerItem != null) {
-      addItem(
-        triggerItem,
-        normalVisible: triggerAppId != null,
-        editVisible: true,
-      );
+    if (hasPowerProfile && triggersSupported) {
+      addItem(triggerItem, normalVisible: hasTriggerApp, editVisible: true);
     }
     addItem(
-      QuickSettingsGridItem(
+      const QuickSettingsGridItem(
         id: MobileQuickTileIds.media,
         span: QuickTileSpan.large,
-        child: QuickSettingsMediaTile(active: active),
+        child: QuickSettingsMediaTile(active: true),
       ),
     );
 
@@ -1487,6 +1300,338 @@ class _QuickSettingsTilesSection extends ConsumerWidget {
                   availableIds: editDefaultOrder,
                 )
           : null,
+    );
+  }
+}
+
+class _WifiQuickTile extends LiveGatedConsumerWidget {
+  const _WifiQuickTile();
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
+    final wifi = ref.watch(
+      networkConnectivityProvider.select((state) {
+        final snapshot = state.snapshot;
+        return (
+          initializing: state.initializing,
+          radioChanging: state.radioChanging,
+          serviceAvailable: snapshot.serviceAvailable,
+          wifiDeviceAvailable: snapshot.wifiDeviceAvailable,
+          wirelessHardwareEnabled: snapshot.wirelessHardwareEnabled,
+          wirelessEnabled: snapshot.wirelessEnabled,
+          radioPermission: snapshot.radioPermission,
+          status: snapshot.status,
+          connectedSsid: snapshot.connectedNetwork?.ssid,
+        );
+      }),
+    );
+    final networkController = ref.read(networkConnectivityProvider.notifier);
+    final l10n = context.l10n;
+    final wifiToggleEnabled =
+        !wifi.initializing &&
+        wifi.serviceAvailable &&
+        wifi.wifiDeviceAvailable &&
+        wifi.wirelessHardwareEnabled &&
+        wifi.radioPermission != NetworkPermission.denied &&
+        !wifi.radioChanging;
+    return QuickTile(
+      icon: Icons.wifi_rounded,
+      title: l10n.commonWifi,
+      subtitle: _wifiStatusLabel(wifi, l10n),
+      active: wifi.wirelessEnabled && wifi.wifiDeviceAvailable,
+      enabled: wifiToggleEnabled,
+      busy: wifi.radioChanging,
+      onTap: networkController.toggleWireless,
+      onLongPress: () => ConnectionSettingsPage.wifi.open(ref),
+      onDetails: () {
+        ref
+            .read(shellPopupControllerProvider.notifier)
+            .show(
+              keyName: 'wifi-details',
+              debugLabel: 'Wi-Fi details',
+              builder: (_, handle) =>
+                  WifiDetailSurface(onClose: handle.close, quickSettings: true),
+            );
+      },
+      wide: true,
+    );
+  }
+}
+
+class _BluetoothQuickTile extends LiveGatedConsumerWidget {
+  const _BluetoothQuickTile();
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
+    final bluetooth = ref.watch(
+      bluetoothProvider.select((state) {
+        var connectedCount = 0;
+        String? connectedName;
+        for (final device in state.devices) {
+          if (device.connected) {
+            connectedCount += 1;
+            connectedName ??= device.name;
+          }
+        }
+        return (
+          initializing: state.initializing,
+          serviceAvailable: state.serviceAvailable,
+          available: state.available,
+          powered: state.powered,
+          powerChanging: state.powerChanging,
+          discovering: state.discovering,
+          connectedCount: connectedCount,
+          connectedName: connectedName,
+        );
+      }),
+    );
+    final bluetoothController = ref.read(bluetoothProvider.notifier);
+    final l10n = context.l10n;
+    final bluetoothToggleEnabled =
+        !bluetooth.initializing &&
+        bluetooth.serviceAvailable &&
+        bluetooth.available &&
+        !bluetooth.powerChanging;
+    return QuickTile(
+      icon: Icons.bluetooth_rounded,
+      title: l10n.commonBluetooth,
+      subtitle: _bluetoothStatusLabel(bluetooth, l10n),
+      active: bluetooth.powered && bluetooth.available,
+      enabled: bluetoothToggleEnabled,
+      busy: bluetooth.powerChanging,
+      onTap: bluetoothController.togglePower,
+      onLongPress: () => ConnectionSettingsPage.bluetooth.open(ref),
+      onDetails: () {
+        ref
+            .read(shellPopupControllerProvider.notifier)
+            .show(
+              keyName: 'bluetooth-details',
+              debugLabel: 'Bluetooth details',
+              builder: (_, handle) =>
+                  BluetoothDetailSurface(onClose: handle.close),
+            );
+      },
+      wide: true,
+    );
+  }
+}
+
+class _PowerProfileQuickTile extends LiveGatedConsumerWidget {
+  const _PowerProfileQuickTile();
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
+    final profile = ref.watch(
+      quickSettingsProvider.select((state) => state.profile),
+    );
+    if (profile == null) {
+      return const SizedBox.shrink();
+    }
+    final quickSettingsController = ref.read(quickSettingsProvider.notifier);
+    final l10n = context.l10n;
+    return QuickTile(
+      icon: quickSettingsProfileIcon(profile),
+      title: quickSettingsProfileLabel(profile, l10n),
+      active: profile != PowerProfile.balanced,
+      onTap: quickSettingsController.cycleProfile,
+    );
+  }
+}
+
+class _DndQuickTile extends LiveGatedConsumerWidget {
+  const _DndQuickTile();
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
+    final doNotDisturb = ref.watch(
+      desktopNotificationsProvider.select((state) => state.doNotDisturb),
+    );
+    final loaded = ref.watch(
+      shellSettingsSyncStatusProvider.select(
+        (status) => status.phase == ShellSettingsSyncPhase.ready,
+      ),
+    );
+    final notificationController = ref.read(
+      desktopNotificationsProvider.notifier,
+    );
+    final l10n = context.l10n;
+    return QuickTile(
+      icon: Icons.notifications_off_rounded,
+      title: l10n.quickSettingsSilent,
+      subtitle: loaded
+          ? (doNotDisturb ? l10n.commonOn : l10n.quickSettingsNormal)
+          : l10n.commonLoading,
+      active: doNotDisturb,
+      enabled: loaded,
+      onTap: notificationController.toggleDoNotDisturb,
+    );
+  }
+}
+
+class _TriggerPointsQuickTile extends LiveGatedConsumerWidget {
+  const _TriggerPointsQuickTile();
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
+    final triggerAppTitle = ref.watch(
+      referenceShellProvider.select((state) => state.foregroundWindow?.title),
+    );
+    return QuickTile(
+      icon: Icons.gamepad_rounded,
+      title: context.l10n.triggerPointsTile,
+      subtitle: triggerAppTitle,
+      active: false,
+      onTap: () {
+        final appId = ref.read(referenceShellProvider).foregroundWindow?.appId;
+        if (appId == null) return;
+        ref.read(referenceShellProvider.notifier).closeQuickSettings();
+        ref.read(triggerPointsEditorProvider.notifier).open(appId);
+      },
+    );
+  }
+}
+
+class _AutoRotateQuickTile extends LiveGatedConsumerWidget {
+  const _AutoRotateQuickTile();
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
+    final rotationLock = ref.watch(
+      rotationLockProvider.select(
+        (state) => (
+          locked: state.locked,
+          busy: state.busy,
+          hasError: state.error != null,
+        ),
+      ),
+    );
+    final l10n = context.l10n;
+    return QuickTile(
+      icon: rotationLock.locked
+          ? Icons.screen_lock_rotation_rounded
+          : Icons.screen_rotation_rounded,
+      title: l10n.quickSettingsAutoRotate,
+      subtitle: rotationLock.hasError
+          ? l10n.commonError
+          : (rotationLock.locked ? l10n.commonOff : l10n.commonOn),
+      active: !rotationLock.locked,
+      enabled: !rotationLock.busy,
+      busy: rotationLock.busy,
+      onTap: () => ref.read(rotationLockProvider.notifier).toggle(),
+    );
+  }
+}
+
+class _ScreenRecordingQuickTile extends LiveGatedConsumerWidget {
+  const _ScreenRecordingQuickTile();
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
+    final recording = ref.watch(
+      screenRecordingProvider.select(
+        (state) => (recording: state.recording, busy: state.busy),
+      ),
+    );
+    final l10n = context.l10n;
+    return QuickTile(
+      icon: recording.recording
+          ? Icons.stop_circle_rounded
+          : Icons.radio_button_checked_rounded,
+      title: recording.recording
+          ? l10n.quickSettingsRecording
+          : l10n.quickSettingsScreenRecording,
+      active: recording.recording,
+      enabled: !recording.busy,
+      busy: recording.busy,
+      onTap: () => ref.read(screenRecordingProvider.notifier).toggle(),
+    );
+  }
+}
+
+class _DesktopModeQuickTile extends LiveGatedConsumerWidget {
+  const _DesktopModeQuickTile();
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
+    final isDesktop = ref.watch(
+      referenceShellPresentationProvider.select(
+        (presentation) => presentation == ReferenceShellProfile.desktop,
+      ),
+    );
+    final l10n = context.l10n;
+    return QuickTile(
+      icon: Icons.desktop_windows_rounded,
+      title: l10n.shellPresentationDesktop,
+      subtitle: isDesktop ? l10n.commonOn : l10n.commonOff,
+      active: isDesktop,
+      wide: true,
+      onTap: () {
+        ref.read(referenceShellProvider.notifier).closeQuickSettings();
+        ref.read(referenceShellPresentationProvider.notifier).toggle();
+      },
+    );
+  }
+}
+
+class _AirplaneModeQuickTile extends LiveGatedConsumerWidget {
+  const _AirplaneModeQuickTile();
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
+    final airplaneMode = ref.watch(
+      airplaneModeProvider.select(
+        (state) => (enabled: state.enabled, busy: state.busy),
+      ),
+    );
+    final l10n = context.l10n;
+    return QuickTile(
+      icon: Icons.airplanemode_active_rounded,
+      title: 'Airplane mode',
+      subtitle: airplaneMode.enabled ? l10n.commonOn : l10n.commonOff,
+      active: airplaneMode.enabled,
+      enabled: !airplaneMode.busy,
+      busy: airplaneMode.busy,
+      onTap: () {
+        ref.read(hapticsServiceProvider).pulse();
+        unawaited(ref.read(airplaneModeProvider.notifier).toggle());
+      },
+    );
+  }
+}
+
+class _FlashlightQuickTile extends LiveGatedConsumerWidget {
+  const _FlashlightQuickTile();
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
+    final flashlight = ref.watch(
+      flashlightProvider.select(
+        (state) => (
+          on: state.on,
+          percent: state.on ? (state.level * 100).round().clamp(1, 100) : 0,
+        ),
+      ),
+    );
+    final l10n = context.l10n;
+    return QuickTile(
+      icon: Icons.flashlight_on_rounded,
+      title: 'Flashlight',
+      subtitle: flashlight.on ? '${flashlight.percent}%' : l10n.commonOff,
+      active: flashlight.on,
+      onTap: () {
+        ref.read(hapticsServiceProvider).pulse();
+        ref.read(flashlightProvider.notifier).toggle();
+      },
+      onLongPress: () {
+        ref.read(hapticsServiceProvider).heavyClick();
+        ref
+            .read(shellPopupControllerProvider.notifier)
+            .show(
+              keyName: 'flashlight-details',
+              debugLabel: 'Flashlight details',
+              builder: (_, _) => const FlashlightDetailSurface(),
+            );
+      },
     );
   }
 }
@@ -1579,19 +1724,19 @@ String _bluetoothStatusLabel(
   return l10n.commonOn;
 }
 
-class _BrightnessRangeBar extends ConsumerWidget {
+class _BrightnessRangeBar extends LiveGatedConsumerWidget {
   const _BrightnessRangeBar({this.active = true});
 
   final bool active;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (!active) {
-      return const SizedBox.shrink();
-    }
+  bool get isLive => active;
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
+    final part = ShellPart.of(context);
     final output = ref.watch(
-      sceneDisplayLayoutProvider(ShellPart.of(context))
-          .select((layout) => layout?.mainOutput),
+      sceneDisplayLayoutProvider(part).select((layout) => layout?.mainOutput),
     );
     final brightness = ref.watch(
       displayBrightnessProvider.select(
@@ -1600,6 +1745,17 @@ class _BrightnessRangeBar extends ConsumerWidget {
     );
     final controller = ref.read(displayBrightnessProvider.notifier);
     return LiquidRangeBar(
+      onLongPress: () {
+        ref.read(hapticsServiceProvider).heavyClick();
+        ref
+            .read(shellPopupControllerProvider.notifier)
+            .show(
+              keyName: 'display-details',
+              debugLabel: 'Display details',
+              builder: (_, handle) =>
+                  DisplayDetailSurface(part: part, onClose: handle.close),
+            );
+      },
       iconScale: ShadeReferenceGeometry.tileIconScaleOf(context),
       icon: Icons.brightness_6_rounded,
       value: brightness,
@@ -1614,16 +1770,16 @@ class _BrightnessRangeBar extends ConsumerWidget {
   }
 }
 
-class _VolumeRangeBar extends ConsumerWidget {
+class _VolumeRangeBar extends LiveGatedConsumerWidget {
   const _VolumeRangeBar({this.active = true});
 
   final bool active;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (!active) {
-      return const SizedBox.shrink();
-    }
+  bool get isLive => active;
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
     final volume = ref.watch(
       quickSettingsProvider.select((state) => state.volume),
     );
@@ -1643,16 +1799,16 @@ class _VolumeRangeBar extends ConsumerWidget {
 
 /// The desktop grade's saturation: grey at the bottom, unchanged in the
 /// middle, double at the top. It changes the grade Settings edits.
-class _SaturationRangeBar extends ConsumerWidget {
+class _SaturationRangeBar extends LiveGatedConsumerWidget {
   const _SaturationRangeBar({this.active = true});
 
   final bool active;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (!active) {
-      return const SizedBox.shrink();
-    }
+  bool get isLive => active;
+
+  @override
+  Widget buildLive(BuildContext context, WidgetRef ref) {
     final grade = ref.watch(desktopSaturationProvider);
     final controller = ref.read(desktopSaturationProvider.notifier);
     return LiquidRangeBar(

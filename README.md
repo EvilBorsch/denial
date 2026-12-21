@@ -116,7 +116,7 @@ Install the optional `denial-plugin-manager` package (or set `programs.denial.pl
 
 If an edit ever goes wrong, `denialctl ui restore` gets you back to the packaged shell, even when Settings cannot open.
 
-> **Note on live JIT hot reload:** the Flutter 3.47.5 generation currently ships only the release engine, so the optional `denial-ui-development` package (`denialctl ui setup`) is paused for this generation. Its source tooling stays in-tree for a future development engine refresh.
+> **Note on live JIT hot reload:** the Flutter 3.50.3 generation currently ships only the release engine, so the optional `denial-ui-development` package (`denialctl ui setup`) is paused for this generation. Its source tooling stays in-tree for a future development engine refresh.
 
 [Plugin development guide](docs/PLUGIN_DEVELOPMENT.md) ·
 [Official plugins](https://github.com/denialwm/denial-plugins) ·
@@ -186,10 +186,17 @@ Authorship is more than typing source code.
 [Screenshots and screen sharing](docs/SCREEN_CAPTURE.md)
 
 [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) ·
-[Security](SECURITY.md)
+[How Denial is run](https://manual.denialwm.org/docs/how-denial-is-run/) ·
+[Security](SECURITY.md) · [Trademarks](TRADEMARKS.md)
 
 ## License
 
 Denial's original source code is licensed under
 [GPL-3.0-or-later](LICENSE). Bundled third-party components and media retain
 their own licenses and attribution notices.
+
+## Trademarks
+
+Denial™ and the Denial logo are trademarks of Doctor Logix. The GPL covers
+the source code, not the name or the logo. [TRADEMARKS.md](TRADEMARKS.md)
+explains how to use them; most uses need no permission.

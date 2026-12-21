@@ -15,16 +15,16 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=tools/lib/denial-architecture.sh
 . "$ROOT/tools/lib/denial-architecture.sh"
 
-RELEASE=0.6.13
+RELEASE=0.7.6
 BASE_VERSION="$RELEASE-1"
 DEB="denial-flutter-engine_${BASE_VERSION}_arm64.deb"
 URL="https://github.com/denialwm/denial/releases/download/v$RELEASE/$DEB"
-# From the v0.6.13 SHA256SUMS signed by the Denial release key.
-SHA256=09d635819e29c55d762225852ab1717ade00f30a5e756f79d11bd697cbc7eadc
+# From the v0.7.6 SHA256SUMS signed by the Denial release key.
+SHA256=6a7e0fe9a67a65243fa4bf0bfdbbfac91e2071d5041a8cb6b48e223cddd755d2
 MAINTAINER='EvilBorsch <44337169+EvilBorsch@users.noreply.github.com>'
 # The Dart VM snapshot identity of the release engine: an AOT shell built for
 # the release loads only into an engine that carries it.
-SNAPSHOT=0451907c2eaa8467e848c0067bfe8ed4
+SNAPSHOT=6b959e9909a17b8e29b0663a6d99e646
 
 die() { printf 'eb-repack-engine-deb: %s\n' "$*" >&2; exit 1; }
 [[ "$VERSION" == "$BASE_VERSION"+* ]] || die "VERSION must be $BASE_VERSION+SUFFIX, newer than the release"

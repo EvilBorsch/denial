@@ -259,6 +259,9 @@ class AppLocalizationsRu extends AppLocalizations {
       'Запустите поиск и включите обнаружение на другом устройстве.';
 
   @override
+  String get bluetoothShowUnnamedDevices => 'Показывать устройства без имени';
+
+  @override
   String get bluetoothOff => 'Bluetooth выключен';
 
   @override
@@ -1410,6 +1413,18 @@ class AppLocalizationsRu extends AppLocalizations {
   String get quickSettingsMoreSettings => 'Другие настройки';
 
   @override
+  String get quickSettingsDisplay => 'Экран';
+
+  @override
+  String get quickSettingsColor => 'Насыщенность';
+
+  @override
+  String get quickSettingsExtraDim => 'Дополнительное затемнение';
+
+  @override
+  String get quickSettingsAutomaticBrightness => 'Автояркость';
+
+  @override
   String get quickSettingsSavedDevices => 'Сохранённые устройства Bluetooth';
 
   @override
@@ -1449,10 +1464,6 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get settingsAboutArchitecture =>
       'Flutter здесь — не надстройка поверх другого композитора. Это часть основы самого композитора.';
-
-  @override
-  String get settingsAboutBelief =>
-      'Происхождение не обязано определять предназначение.';
 
   @override
   String get settingsAboutCollaboration =>
@@ -4075,6 +4086,21 @@ class AppLocalizationsRu extends AppLocalizations {
   String get wifiSignInRequired => 'Требуется вход';
 
   @override
+  String get wifiSignIn => 'Войти';
+
+  @override
+  String get wifiSignInNotificationTitle => 'Войти в сеть';
+
+  @override
+  String wifiSignInNotificationBody(String network) {
+    return 'Сеть «$network» требует авторизации для доступа в интернет.';
+  }
+
+  @override
+  String get wifiSignInNotificationBodyUnnamed =>
+      'Эта сеть требует авторизации для доступа в интернет.';
+
+  @override
   String get wifiTurnOff => 'Выключить Wi-Fi';
 
   @override
@@ -5572,6 +5598,63 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
+  String get setupEncryptionTitle => 'Ваши данные не зашифрованы';
+
+  @override
+  String get setupEncryptionTrustZone =>
+      'TrustZone этого устройства (часть чипа, хранящая ключ шифрования), похоже, не работает. Продолжить без шифрования? Тогда любой, у кого окажется устройство, сможет прочитать ваши данные. В «Настройках» описано, как включить шифрование позже.';
+
+  @override
+  String get setupEncryptionFailed =>
+      'Не удалось зашифровать ваши данные. Продолжить без шифрования? Тогда любой, у кого окажется устройство, сможет прочитать ваши данные. В «Настройках» описано, как включить шифрование позже.';
+
+  @override
+  String get setupEncryptionNoTrustZoneTitle => 'Нет надёжного шифрования';
+
+  @override
+  String get setupEncryptionNoTrustZone =>
+      'На этом устройстве нет оборудования или драйвера для надёжного шифрования данных. Их можно зашифровать только вашим PIN-кодом, но при наличии доступа к устройству и времени такой ключ можно подобрать. Продолжить?';
+
+  @override
+  String get setupEncryptionContinue => 'Продолжить';
+
+  @override
+  String get setupEncryptionSkip => 'Без шифрования';
+
+  @override
+  String get setupEncryptionRetry => 'Повторить';
+
+  @override
+  String get setupRecoveryTitle => 'Ключ восстановления';
+
+  @override
+  String get setupRecoveryBody =>
+      'Если PIN-код когда-нибудь перестанет открывать ваши данные — например, после очистки TrustZone при обновлении Android или прошивки — ключ восстановления всё равно откроет их. Любой, у кого есть этот ключ, сможет получить доступ к данным; если пропустить шаг, ключ не создаётся.';
+
+  @override
+  String get setupRecoveryWriteDown =>
+      'Запишите эти 48 цифр и храните отдельно от устройства. Они показываются только сейчас, и устройство не сохраняет копию.';
+
+  @override
+  String get setupRecoverySkip => 'Без ключа восстановления';
+
+  @override
+  String get setupRecoveryCreate => 'Создать ключ';
+
+  @override
+  String get setupRecoveryDone => 'Я записал ключ';
+
+  @override
+  String setupEncryptionReason(String reason) {
+    return 'Что пошло не так: $reason';
+  }
+
+  @override
+  String setupRecoveryFailed(String reason) {
+    return 'Не удалось создать ключ восстановления: $reason';
+  }
+
+  @override
   String get userVerificationTitle => 'Подтвердите, что это вы';
 
   @override
@@ -5639,6 +5722,13 @@ class AppLocalizationsRu extends AppLocalizations {
       'Проведите вверх по главному экрану, чтобы увидеть все приложения';
 
   @override
+  String get homeEditorNewApps => 'Новые приложения на главном экране';
+
+  @override
+  String get homeEditorNewAppsDetail =>
+      'Если выключено, новые приложения появляются только в списке всех приложений';
+
+  @override
   String get homeEditorSharedRow => 'Закреплённый нижний ряд';
 
   @override
@@ -5677,6 +5767,15 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get shellSearchOpenWindowsHint => 'Поиск открытых окон';
+
+  @override
+  String get homeAppMenuAppInfo => 'О приложении';
+
+  @override
+  String get homeAppMenuRemoveFromHome => 'Убрать с главного экрана';
+
+  @override
+  String get homeAppMenuRemoveFromFolder => 'Убрать из папки';
 
   @override
   String get powerActionRestartDenial => 'Перезапустить Denial';
@@ -5810,4 +5909,34 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get weatherConditionStorm => 'Гроза';
+
+  @override
+  String get homeEditorWidgets => 'Виджеты';
+
+  @override
+  String get homeEditorWidgetsDetail => 'Добавить виджеты на главный экран';
+
+  @override
+  String get homeWidgetPickerTitle => 'Виджеты';
+
+  @override
+  String get homeWidgetPickerEmpty => 'Нет доступных виджетов';
+
+  @override
+  String get homeWidgetPickerRefresh => 'Обновить список виджетов';
+
+  @override
+  String get homeWidgetRemove => 'Удалить';
+
+  @override
+  String get homeWidgetConfigure => 'Настроить';
+
+  @override
+  String get homeWidgetTapToStart => 'Нажмите для запуска';
+
+  @override
+  String get homeWidgetUnavailable => 'Виджет недоступен';
+
+  @override
+  String get homeWidgetNeedsSetup => 'Нажмите для настройки';
 }

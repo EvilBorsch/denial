@@ -2,10 +2,9 @@ import 'dart:async';
 
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/motion.dart';
-import 'package:denial_flutter_sdk/settings.dart';
 import 'package:denial_flutter_sdk/state.dart';
 import 'package:denial_flutter_sdk/shell_theme.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -76,9 +75,9 @@ class _DesktopDashboardState extends ConsumerState<DesktopDashboard>
     skipTraversal: true,
   );
   bool _focusRequestScheduled = false;
-  late final AnimationController _expansion = AnimationController(
+  late final AnimationController _expansion = MotionController(
     vsync: this,
-    duration: const Duration(milliseconds: 250),
+    duration: Motion.scaled(const Duration(milliseconds: 250)),
   );
   _DashboardDetail? _detail;
   _DashboardDetail _displayedDetail = _DashboardDetail.power;
@@ -216,12 +215,9 @@ class _DesktopDashboardState extends ConsumerState<DesktopDashboard>
       return const SizedBox.shrink();
     }
     final theme = ShellTheme.of(context);
-    final scale = ref.watch(
-      shellSettingsProvider.select((s) => s.animations.durationScale),
-    );
     _expansion.duration = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
-        : Duration(milliseconds: (250 * scale).round());
+        : Motion.scaled(const Duration(milliseconds: 250));
     ref.listen(desktopWorkspaceProvider.select((s) => s.dashboardOpen), (
       _,
       open,

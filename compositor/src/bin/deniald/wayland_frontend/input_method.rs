@@ -7,7 +7,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use smithay::backend::input::{InputTime, KeyState, Keycode};
 use smithay::input::Seat;
@@ -40,8 +40,7 @@ use smithay::wayland::compositor::{get_role, give_role};
 use smithay::wayland::input_method::INPUT_POPUP_SURFACE_ROLE;
 use tracing::{debug, info, warn};
 
-use super::RuntimeState;
-use super::handlers::DenialClientState;
+use super::{RuntimeState, security_context};
 
 const MANAGER_VERSION: u32 = 1;
 const MAX_INPUT_METHOD_TEXT_BYTES: usize = 4000;
@@ -52,12 +51,6 @@ const MAX_VIRTUAL_KEYCODE: u32 = 0x2ff;
 const XKB_KEYCODE_OFFSET: u32 = 8;
 const PASSWORD_PURPOSE: u32 = 8;
 const PIN_PURPOSE: u32 = 9;
-
-fn is_public_session_client(client: &Client) -> bool {
-    // Connections accepted on Denial's public socket carry this state.
-    // Compositor-owned clients such as Xwayland use separate client data.
-    client.get_data::<DenialClientState>().is_some()
-}
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct InputMethodTransaction {
@@ -854,14 +847,20 @@ pub(super) struct InputMethodKeyboardUserData {
 #[derive(Debug)]
 pub(super) struct VirtualKeyboardUserData {
     accepted: bool,
+    /// A program's keyboard while the automation protocols are on, served
+    /// by `input/virtual_keyboard.rs`, rather than the input method's.
+    program: bool,
     keymap_ready: AtomicBool,
+    companion: Mutex<CompanionKeys>,
 }
 
 impl VirtualKeyboardUserData {
-    fn new(accepted: bool) -> Self {
+    fn new(accepted: bool, program: bool) -> Self {
         Self {
             accepted,
+            program,
             keymap_ready: AtomicBool::new(false),
+            companion: Mutex::default(),
         }
     }
 
@@ -916,6 +915,31 @@ fn forward_virtual_modifiers(
     }
 }
 
+/// The seat's modifiers with an X11 modifier mask's held as well.
+fn with_x11_mask(
+    keyboard: &KeyboardHandle<RuntimeState>,
+    state: &mut RuntimeState,
+    mask: u32,
+) -> SerializedMods {
+    const X11_MODIFIERS: [&str; 8] = [
+        "Shift", "Lock", "Control", "Mod1", "Mod2", "Mod3", "Mod4", "Mod5",
+    ];
+    let mut modifiers = keyboard.modifier_state().serialized;
+    modifiers.depressed |= keyboard.with_xkb_state(state, |context| {
+        let xkb = context.xkb().lock().unwrap();
+        // SAFETY: the keymap is borrowed only while the XKB mutex is held.
+        let keymap = unsafe { xkb.keymap() };
+        X11_MODIFIERS
+            .iter()
+            .enumerate()
+            .filter(|&(bit, _)| mask & (1 << bit) != 0)
+            .map(|(_, name)| keymap.mod_get_index(name))
+            .filter(|&index| index < 32)
+            .fold(0, |depressed, index| depressed | 1 << index)
+    });
+    modifiers
+}
+
 impl GlobalDispatch<ZwpVirtualKeyboardManagerV1, ()> for RuntimeState {
     fn bind(
         _state: &mut Self,
@@ -929,7 +953,7 @@ impl GlobalDispatch<ZwpVirtualKeyboardManagerV1, ()> for RuntimeState {
     }
 
     fn can_view(client: Client, _global_data: &()) -> bool {
-        is_public_session_client(&client)
+        security_context::is_public_session_client(&client)
     }
 }
 
@@ -945,22 +969,37 @@ impl Dispatch<ZwpVirtualKeyboardManagerV1, ()> for RuntimeState {
     ) {
         match request {
             zwp_virtual_keyboard_manager_v1::Request::CreateVirtualKeyboard { seat, id } => {
-                let accepted = state.wayland.as_ref().is_some_and(|frontend| {
-                    Seat::<RuntimeState>::from_resource(&seat)
-                        .is_some_and(|seat| seat == frontend.seat)
-                        && frontend
-                            .input_method
-                            .can_register_virtual_keyboard(&client.id())
-                });
-                let keyboard = data_init.init(id, VirtualKeyboardUserData::new(accepted));
-                if accepted {
+                let (on_seat, input_method) =
+                    state.wayland.as_ref().map_or((false, false), |frontend| {
+                        (
+                            Seat::<RuntimeState>::from_resource(&seat)
+                                .is_some_and(|seat| seat == frontend.seat),
+                            frontend
+                                .input_method
+                                .can_register_virtual_keyboard(&client.id()),
+                        )
+                    });
+                if on_seat && input_method {
+                    let keyboard = data_init.init(id, VirtualKeyboardUserData::new(true, false));
                     if let Some(frontend) = state.wayland.as_mut() {
                         frontend.input_method.register_virtual_keyboard(keyboard);
                     }
-                } else {
+                    return;
+                }
+                // Any other program, while the user allows automation.
+                let keyboard = data_init.init(id, VirtualKeyboardUserData::new(on_seat, true));
+                let admitted = on_seat
+                    && state.wayland.as_mut().is_some_and(|frontend| {
+                        let automation_on = frontend.settings.automation_protocols();
+                        frontend
+                            .virtual_keyboards
+                            .admit(automation_on, client, &keyboard)
+                    });
+                if !admitted {
                     resource.post_error(
                         zwp_virtual_keyboard_manager_v1::Error::Unauthorized,
-                        "virtual keyboard is restricted to Denial's active input method",
+                        "virtual keyboard is restricted to Denial's active input method, \
+                         and to programs while the automation protocols are on in Settings",
                     );
                 }
             }
@@ -980,6 +1019,10 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData> for RuntimeState {
         _data_init: &mut DataInit<'_, Self>,
     ) {
         if !data.accepted {
+            return;
+        }
+        if data.program {
+            super::input::virtual_keyboard::request(state, resource, request);
             return;
         }
         match request {
@@ -1028,13 +1071,37 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData> for RuntimeState {
                 }) else {
                     return;
                 };
-                forward_virtual_key(
-                    &keyboard,
-                    state,
-                    key,
-                    key_state,
-                    InputTime::from_millis(time),
-                );
+                let action = {
+                    let mut companion = data
+                        .companion
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    match key_state {
+                        KeyState::Pressed => {
+                            companion.press(key, state.fcitx_keyboard.handed_back(key))
+                        }
+                        KeyState::Released => companion.release(key),
+                    }
+                };
+                let CompanionKey::Forward { mask, restore } = action else {
+                    return;
+                };
+                // fcitx stamps the keys it hands back 0, which Android
+                // takes for a stale event.
+                let time = if time == 0 {
+                    InputTime::now()
+                } else {
+                    InputTime::from_millis(time)
+                };
+                if let Some(mask) = mask {
+                    let modifiers = with_x11_mask(&keyboard, state, mask);
+                    forward_virtual_modifiers(&keyboard, state, modifiers);
+                }
+                forward_virtual_key(&keyboard, state, key, key_state, time);
+                if restore {
+                    let modifiers = keyboard.modifier_state().serialized;
+                    forward_virtual_modifiers(&keyboard, state, modifiers);
+                }
             }
             zwp_virtual_keyboard_v1::Request::Modifiers {
                 mods_depressed,
@@ -1079,7 +1146,9 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData> for RuntimeState {
         resource: &ZwpVirtualKeyboardV1,
         data: &VirtualKeyboardUserData,
     ) {
-        if data.accepted
+        if data.program {
+            super::input::virtual_keyboard::destroyed(state, resource);
+        } else if data.accepted
             && let Some(frontend) = state.wayland.as_mut()
         {
             frontend.input_method.unregister_virtual_keyboard(resource);
@@ -1100,7 +1169,7 @@ impl GlobalDispatch<ZwpInputMethodManagerV2, ()> for RuntimeState {
     }
 
     fn can_view(client: Client, _global_data: &()) -> bool {
-        is_public_session_client(&client)
+        security_context::is_public_session_client(&client)
     }
 }
 
@@ -1371,6 +1440,11 @@ impl Dispatch<ZwpInputMethodKeyboardGrabV2, InputMethodKeyboardUserData> for Run
         }
     }
 }
+
+#[path = "input_method/companion_keys.rs"]
+mod companion_keys;
+
+use companion_keys::{CompanionKey, CompanionKeys};
 
 #[cfg(test)]
 mod tests {
