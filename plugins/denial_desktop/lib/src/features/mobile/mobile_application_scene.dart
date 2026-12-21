@@ -57,7 +57,7 @@ class _MobileApplicationSceneState
     extends ConsumerState<MobileApplicationScene> {
   final _overviewPresentationActive = ValueNotifier(false);
   final _overviewProgress = ValueNotifier(0.0);
-  late final _wallpaperGlass = ref.read(mobileWallpaperGlassProvider);
+  late final FrostedBackdropCapture _wallpaperGlass;
   late final _homeContentOpacity = Animation<double>.fromValueListenable(
     _overviewProgress,
     transformer: (progress) => 1.0 - progress,
@@ -66,6 +66,7 @@ class _MobileApplicationSceneState
   @override
   void initState() {
     super.initState();
+    _wallpaperGlass = ref.read(mobileWallpaperGlassProvider);
     // Nothing here animates a window's close, so a closed window's last frame
     // is released at once instead of staying leased until native's watchdog.
     ref.listenManual(referenceShellProvider.select((state) => state.windows), (
@@ -185,15 +186,22 @@ class _MobileSceneWallpaper extends ConsumerStatefulWidget {
 }
 
 class _MobileSceneWallpaperState extends ConsumerState<_MobileSceneWallpaper> {
-  late final ValueListenable<bool> _shadeCovers = ref.read(shadeCoversProvider);
+  late final ValueListenable<bool> _shadeCovers;
 
   /// Recents shows the wallpaper around its cards. The shade's frost fades
   /// out at the screen's edge, over the wallpaper once the app beneath it is
   /// hidden. Either signal changing can change that.
-  late final _exposure = SelectedListenable(
-    Listenable.merge([widget.overviewPresentationActive, _shadeCovers]),
-    () => widget.overviewPresentationActive.value || _shadeCovers.value,
-  );
+  late final SelectedListenable<bool> _exposure;
+
+  @override
+  void initState() {
+    super.initState();
+    _shadeCovers = ref.read(shadeCoversProvider);
+    _exposure = SelectedListenable(
+      Listenable.merge([widget.overviewPresentationActive, _shadeCovers]),
+      () => widget.overviewPresentationActive.value || _shadeCovers.value,
+    );
+  }
 
   @override
   void dispose() {

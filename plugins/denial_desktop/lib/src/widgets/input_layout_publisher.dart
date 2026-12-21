@@ -27,14 +27,12 @@ class _InputLayoutPublisherState extends ConsumerState<InputLayoutPublisher> {
   bool _scheduled = false;
   bool _forcePublish = true;
   Size _viewSize = Size.zero;
-  late final ValueListenable<bool> _appsMoving = ref
-      .read(referenceShellProvider.notifier)
-      .deck
-      .presenting;
+  late final ValueListenable<bool> _appsMoving;
 
   @override
   void initState() {
     super.initState();
+    _appsMoving = ref.read(referenceShellProvider.notifier).deck.presenting;
     _appsMoving.addListener(_appsMovingChanged);
   }
 

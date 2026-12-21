@@ -69,12 +69,10 @@ class _AppFlightLayerState extends ConsumerState<AppFlightLayer>
   static const _converter = RectCenterSizeConverter();
 
   final _flights = <_Flight>[];
-  late final ReferenceShellController _shell = ref.read(
-    referenceShellProvider.notifier,
-  );
-  late final HomeIconLocator _locator = ref.read(homeIconLocatorProvider);
-  late final _launchGrowth = ref.read(appLaunchGrowthProvider);
-  late final ValueListenable<Offset> _drag = _shell.gestureDrag;
+  late final ReferenceShellController _shell;
+  late final HomeIconLocator _locator;
+  late final ValueNotifier<double> _launchGrowth;
+  late final ValueListenable<Offset> _drag;
 
   AppLaunchRequest? _request;
   bool _started = false;
@@ -97,6 +95,10 @@ class _AppFlightLayerState extends ConsumerState<AppFlightLayer>
   @override
   void initState() {
     super.initState();
+    _shell = ref.read(referenceShellProvider.notifier);
+    _locator = ref.read(homeIconLocatorProvider);
+    _launchGrowth = ref.read(appLaunchGrowthProvider);
+    _drag = _shell.gestureDrag;
     _drag.addListener(_dragged);
     _shell.deck.recall.addListener(_recalled);
     _shell.deck.presenting.addListener(_deckMoved);

@@ -81,7 +81,7 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
   final _pages = PageController();
   final _viewportKey = GlobalKey();
   final _surfaceKey = GlobalKey();
-  late final HomeIconLocator _locator = ref.read(homeIconLocatorProvider);
+  late final HomeIconLocator _locator;
   late final _taps = _BackgroundTaps(onDoubleTap: _sleepFromDoubleTap);
 
   @override
@@ -139,13 +139,14 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
   /// A vertical drag on home: up it moves the drawer, down search.
   HomeSheetDrag? _sheetDrag;
 
-  late final HomeWidgetRegionsNotifier _widgetRegionsNotifier = ref.read(
-    homeWidgetRegionsProvider.notifier,
-  );
+  late final HomeWidgetRegionsNotifier _widgetRegionsNotifier;
 
   @override
   void initState() {
     super.initState();
+    // Читаем провайдеры сразу в initState, иначе ленивый late final сработает в dispose.
+    _locator = ref.read(homeIconLocatorProvider);
+    _widgetRegionsNotifier = ref.read(homeWidgetRegionsProvider.notifier);
     _locator.attach(_iconFor);
     drag.drag.addListener(_scheduleWidgetSync);
     resize.target.addListener(_scheduleWidgetSync);
