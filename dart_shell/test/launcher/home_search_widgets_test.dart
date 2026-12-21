@@ -11,7 +11,7 @@ import 'package:denial_flutter_sdk/state.dart' show denialBridgeProvider;
 import 'package:denial_flutter_sdk/platform.dart'
     show DenialBridge, DenialSettingsDocument;
 import 'package:denial_flutter_sdk/shell_theme.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 

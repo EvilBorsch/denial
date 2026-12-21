@@ -2,7 +2,7 @@ import 'package:denial_desktop/src/widgets/shade/quick_settings_tiles.dart';
 import 'package:denial_desktop/src/widgets/shade/stay_awake_tile.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/settings.dart';
-import 'package:flutter/material.dart' show Icons;
+import 'package:material_ui/material_ui.dart' show Icons;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
