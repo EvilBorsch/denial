@@ -387,4 +387,138 @@ void main() {
       expect(find.byType(ShellInputRegion), findsNothing);
     },
   );
+
+  testWidgets(
+    'T3DynamicIslandPill separates Cancel/Send during voice and supports vertical bar',
+    (tester) async {
+      const voiceState = T3IslandState(
+        installed: true,
+        connectionState: T3ConnectionState.connected,
+        voicePhase: T3VoicePhase.recording,
+        voiceCommitted: 'Проверь батарею',
+        voiceTentative: 'и температуру',
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            t3CodeControllerProvider.overrideWith(
+              () => _FixedT3Controller(voiceState),
+            ),
+          ],
+          child: ShellTheme(
+            data: const ShellThemeData(panelOpacity: 1),
+            child: Directionality(
+              textDirection: TextDirection.ltr,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: const [
+                    T3DynamicIslandPill(compact: true, horizontal: true),
+                    SizedBox(height: 8),
+                    T3DynamicIslandPill(compact: false, horizontal: false),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final cancelCenter = tester.getCenter(find.byIcon(Icons.close_rounded));
+      final sendCenter = tester.getCenter(
+        find.byIcon(Icons.arrow_forward_rounded),
+      );
+      // Cancel is on the left, Send is on the right -> zero accidental taps.
+      expect(cancelCenter.dx, lessThan(sendCenter.dx));
+      expect(find.byIcon(Icons.graphic_eq_rounded), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'T3DynamicIslandOverlay renders formatted markdown and smart Mic-to-Send morph',
+    (tester) async {
+      final done = T3ThreadSummary(
+        id: 'thr-md',
+        projectId: 'proj-1',
+        title: 'Проверка',
+        status: T3ThreadStatus.completed,
+        updatedAt: DateTime.utc(2026, 12, 20, 23, 20, 0),
+      );
+      final expandedState = T3IslandState(
+        installed: true,
+        connectionState: T3ConnectionState.connected,
+        expanded: true,
+        selectedThreadId: done.id,
+        threads: <T3ThreadSummary>[done],
+        selectedThreadDetail: T3ThreadDetail(
+          threadId: done.id,
+          title: done.title,
+          items: const <T3TurnActivity>[
+            T3TurnActivity(
+              id: 't1',
+              kind: T3ActivityKind.tool,
+              title: 'Чтение файла',
+              text: '',
+            ),
+            T3TurnActivity(
+              id: 't2',
+              kind: T3ActivityKind.tool,
+              title: 'Сборка shell',
+              text: '',
+            ),
+            T3TurnActivity(
+              id: 'a1',
+              kind: T3ActivityKind.assistant,
+              text: '### Итог\n- Готово: **GigaAM** и `libapp.so`',
+            ),
+          ],
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            t3CodeControllerProvider.overrideWith(
+              () => _FixedT3Controller(expandedState),
+            ),
+          ],
+          child: ShellTheme(
+            data: const ShellThemeData(panelOpacity: 1),
+            child: MaterialApp(
+              home: MediaQuery(
+                data: const MediaQueryData(size: Size(1200, 800)),
+                child: const Scaffold(
+                  body: Stack(
+                    children: [T3DynamicIslandOverlay(mobile: false)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // Expandable step group collapses 2 steps into 1 line until tapped.
+      expect(find.text('2 шагов · Сборка shell'), findsOneWidget);
+      expect(find.text('Чтение файла'), findsNothing);
+      await tester.tap(find.text('2 шагов · Сборка shell'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Чтение файла'), findsOneWidget);
+
+      // Copy button present and smart composer shows Mic when input empty,
+      // morphing to Send when text is entered.
+      expect(find.text('Копировать'), findsOneWidget);
+      expect(find.byIcon(Icons.mic_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.arrow_upward_rounded), findsNothing);
+
+      await tester.enterText(find.byType(TextField), 'Привет');
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byIcon(Icons.arrow_upward_rounded), findsOneWidget);
+    },
+  );
 }

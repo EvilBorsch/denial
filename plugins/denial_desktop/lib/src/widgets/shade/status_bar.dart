@@ -275,8 +275,8 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
                         ...geometry.collapsedForeground(foreground),
                         Positioned(
                           top: geometry.collapsedTop - 2,
-                          left: 96,
-                          right: 120,
+                          left: 92,
+                          right: 112,
                           height: _StatusGeometry.collapsedHeight + 4,
                           child: const Center(
                             child: RepaintBoundary(

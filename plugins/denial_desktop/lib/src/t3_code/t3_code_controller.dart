@@ -527,6 +527,19 @@ class T3CodeController extends Notifier<T3IslandState> {
     );
   }
 
+  /// Clears unread completion indicators and notices silently (e.g. via
+  /// long-press or right-click on the top-bar pill) without opening the sheet.
+  void clearUnread() {
+    _peekTimer?.cancel();
+    _noticeTimer?.cancel();
+    state = state.copyWith(
+      clearPeekThreadId: true,
+      unreadCompletedThreadIds: const <String>{},
+      clearStatusNotice: true,
+      clearErrorMessage: true,
+    );
+  }
+
   void selectThread(String threadId) {
     final unread = Set<String>.of(state.unreadCompletedThreadIds)
       ..remove(threadId);
