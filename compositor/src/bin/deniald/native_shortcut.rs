@@ -798,6 +798,7 @@ impl ShortcutManager {
                     path,
                     file,
                     persisted_bytes,
+                    preset: ShortcutPreset::default(),
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

@@ -1003,11 +1003,13 @@ fn the_files_bindings_replace_or_switch_off_the_presets() {
     assert_eq!(engine.observe(KEY_F, true), ShortcutDisposition::Forward);
 }
 
+static TEST_TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct TemporaryDirectory(PathBuf);
 
 impl TemporaryDirectory {
     fn new(label: &str) -> Self {
-        let sequence = SHORTCUT_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let sequence = TEST_TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
             "denial-shortcuts-{label}-{}-{sequence}",
             std::process::id()

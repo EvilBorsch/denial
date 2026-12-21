@@ -13,7 +13,6 @@ use super::window_management::{
     tiled_client_resize_allowed,
 };
 use super::*;
-use smithay::backend::allocator::dmabuf::{DmabufBlocker, DmabufSource};
 use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
 use smithay::reexports::calloop::EventSource;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -22,7 +21,7 @@ use smithay::wayland::xdg_activation::{
     XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
 };
 use std::collections::HashSet;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tracing::debug;
