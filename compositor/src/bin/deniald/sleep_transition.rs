@@ -41,6 +41,9 @@ impl SleepTransitionState {
             .collect()
     }
 
+    /// The outputs that were lit before the sleep. Whether they light again is
+    /// the idle policy's to say
+    /// ([`idle_policy::IdlePolicy::restore_after_resume`]).
     fn resume(&mut self) -> Vec<idle_policy::IdlePowerRequest> {
         self.preparing = false;
         self.delay_release_pending = false;
@@ -263,5 +266,40 @@ mod tests {
                 powered: true,
             }]
         );
+    }
+
+    #[test]
+    fn resume_without_display_restoration_clears_state_and_keeps_outputs_dark() {
+        let mut state = SleepTransitionState::default();
+        assert_eq!(
+            state.prepare([(output(1), true, None), (output(2), false, Some(true))]),
+            [
+                idle_policy::IdlePowerRequest {
+                    output: output(1),
+                    powered: false,
+                },
+                idle_policy::IdlePowerRequest {
+                    output: output(2),
+                    powered: false,
+                },
+            ]
+        );
+        // A wake nobody saw, such as an alarm's.
+        let mut policy = idle_policy::IdlePolicy::default();
+        policy.note_resume(true, Instant::now());
+        let dark = state.resume().into_iter().map(|lit| (lit.output, false));
+        assert!(policy.restore_after_resume(true, dark).is_empty());
+        assert!(!state.take_delay_release_if_blanked([(output(1), false), (output(2), false)]));
+        assert!(state.resume().is_empty());
+
+        // A subsequent sleep cycle prepares normally after dark resume.
+        assert_eq!(
+            state.prepare([(output(1), true, None)]),
+            [idle_policy::IdlePowerRequest {
+                output: output(1),
+                powered: false,
+            }]
+        );
+        assert!(state.take_delay_release_if_blanked([(output(1), false)]));
     }
 }

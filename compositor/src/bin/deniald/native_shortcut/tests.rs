@@ -1241,9 +1241,10 @@ fn preset_shortcuts_are_edited_through_the_file() {
     ));
 }
 
-/// What `deniald` up to eb17 (and eb16.tp1) accepts in the shortcut file:
-/// version 12, keys it can parse, and targets of its types. Its actions are
-/// these; any other `denialAction` makes it set the whole file aside.
+/// What a `deniald` of upstream's schema version 14 without the fork's own
+/// actions accepts in the shortcut file: keys it can parse, and targets of its
+/// types. Its actions are these; any other `denialAction` makes it set the
+/// whole file aside, as a release before 0.7.12 (version 13) does with this one.
 const OLDER_RELEASE_ACTIONS: &[&str] = &[
     "shutdown",
     "openApplications",
@@ -1308,11 +1309,13 @@ const OLDER_RELEASE_ACTIONS: &[&str] = &[
     "moveToWorkspace9",
     "focusNextMonitor",
     "focusPreviousMonitor",
+    "scrollLayoutUp",
+    "scrollLayoutDown",
 ];
 
 fn older_deniald_accepts(bytes: &[u8]) -> bool {
     let file: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-    file["version"] == 13
+    file["version"] == 14
         && file["shortcuts"].as_array().unwrap().iter().all(|binding| {
             let target = &binding["target"];
             let target_ok = match target["type"].as_str() {
@@ -1358,7 +1361,7 @@ fn an_older_release_still_reads_the_shortcut_file() {
     let bytes = fs::read(&path).unwrap();
     assert!(older_deniald_accepts(&bytes));
     let file: ShortcutFile = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(file.version, 13);
+    assert_eq!(file.version, 14);
     assert!(
         file.shortcuts
             .iter()

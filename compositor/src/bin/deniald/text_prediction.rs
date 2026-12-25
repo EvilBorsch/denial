@@ -610,7 +610,8 @@ mod tests {
         assert!(service.is_worker_running());
 
         let mut received = None;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // An unoptimized build under qemu loads the model for about 9 s.
+        let deadline = Instant::now() + Duration::from_secs(60);
         while received.is_none() && Instant::now() < deadline {
             event_loop
                 .dispatch(Duration::from_millis(50), &mut received)

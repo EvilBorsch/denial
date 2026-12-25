@@ -2694,47 +2694,57 @@ fn an_inhibition_that_lapses_is_looked_at_again_when_it_does() {
 }
 
 #[test]
-fn suspend_without_dpms_blanks_first_and_stays_dark_across_resume() {
+fn suspend_without_dpms_waits_for_a_dark_screen_and_stays_dark_across_resume() {
     let started = Instant::now();
     let suspend_timeout = Duration::from_secs(300);
     let mut policy = IdlePolicy::default();
     policy.configure(configuration(None, None, Some(suspend_timeout)), started);
-    assert_eq!(policy.next_deadline(), Some(started + suspend_timeout));
 
-    let blank = policy.evaluate(started + suspend_timeout, false, [(output(1), true)]);
-    assert!(!blank.suspend);
-    assert!(!blank.lock);
+    // Nothing turns the lit screen off, so nothing suspends under it.
     assert_eq!(
-        blank.power_requests,
+        policy.evaluate(started + suspend_timeout, false, [(output(1), true)]),
+        IdlePolicyActions::default()
+    );
+    assert_eq!(policy.next_deadline(), None);
+
+    let pressed = started + Duration::from_secs(400);
+    assert_eq!(
+        policy
+            .toggle_now([(output(1), true)], pressed)
+            .power_requests,
         [IdlePowerRequest {
             output: output(1),
             powered: false,
         }]
     );
-    assert_eq!(policy.next_deadline(), Some(started + suspend_timeout));
-
-    let suspend = policy.evaluate(started + suspend_timeout, false, [(output(1), false)]);
+    policy.note_outputs_dark(true, pressed);
+    assert_eq!(policy.next_deadline(), Some(pressed + suspend_timeout));
+    let suspend = policy.evaluate(pressed + suspend_timeout, false, [(output(1), false)]);
     assert!(suspend.suspend);
     assert!(suspend.power_requests.is_empty());
     assert_eq!(policy.next_deadline(), None);
 
     // An alarm wakes the SoC from s2idle without user input: the display stays
-    // dark and the next idle interval suspends immediately without re-blanking.
-    let resumed = started + Duration::from_secs(305);
-    policy.note_resume(resumed);
-    assert_eq!(policy.next_deadline(), Some(resumed + suspend_timeout));
-
-    let mid_wake = policy.evaluate(
-        resumed + Duration::from_secs(60),
+    // dark and the system suspends again after the short pause.
+    policy.note_sleep_preparing();
+    let resumed = pressed + Duration::from_secs(305);
+    policy.note_resume(true, resumed);
+    assert!(
+        policy
+            .restore_after_resume(true, [(output(1), false)])
+            .is_empty()
+    );
+    assert_eq!(
+        policy.next_deadline(),
+        Some(resumed + UNATTENDED_WAKE_SUSPEND)
+    );
+    let resleep = policy.evaluate(
+        resumed + UNATTENDED_WAKE_SUSPEND,
         false,
         [(output(1), false)],
     );
-    assert_eq!(mid_wake, IdlePolicyActions::default());
-
-    let resleep = policy.evaluate(resumed + suspend_timeout, false, [(output(1), false)]);
     assert!(resleep.suspend);
     assert!(resleep.power_requests.is_empty());
-    assert_eq!(policy.next_deadline(), None);
 
     // Real user activity wakes the output blanked before suspend.
     assert_eq!(
@@ -2750,48 +2760,35 @@ fn suspend_without_dpms_blanks_first_and_stays_dark_across_resume() {
 fn suspend_without_dpms_triggers_screen_off_lock_when_configured() {
     let started = Instant::now();
     let suspend_timeout = Duration::from_secs(60);
+    let darkened = |lock_after_screen_off| {
+        let mut policy = IdlePolicy::default();
+        policy.configure(
+            IdlePolicyConfiguration {
+                lock_after_screen_off: Some(lock_after_screen_off),
+                ..configuration(None, None, Some(suspend_timeout))
+            },
+            started,
+        );
+        let off = policy.toggle_now([(output(1), true)], started);
+        assert_eq!(off.power_requests.len(), 1);
+        policy.note_outputs_dark(true, started);
+        (policy, off.lock)
+    };
 
-    let mut immediate = IdlePolicy::default();
-    immediate.configure(
-        IdlePolicyConfiguration {
-            lock_after_screen_off: Some(Duration::ZERO),
-            ..configuration(None, None, Some(suspend_timeout))
-        },
-        started,
-    );
-    let blank = immediate.evaluate(started + suspend_timeout, false, [(output(1), true)]);
-    assert!(blank.lock);
-    assert!(!blank.suspend);
-    assert_eq!(
-        blank.power_requests,
-        [IdlePowerRequest {
-            output: output(1),
-            powered: false,
-        }]
-    );
+    let (mut immediate, locked) = darkened(Duration::ZERO);
+    assert!(locked);
     let suspend = immediate.evaluate(started + suspend_timeout, false, [(output(1), false)]);
     assert!(!suspend.lock);
     assert!(suspend.suspend);
 
-    let mut delayed = IdlePolicy::default();
-    delayed.configure(
-        IdlePolicyConfiguration {
-            lock_after_screen_off: Some(Duration::from_secs(5)),
-            ..configuration(None, None, Some(suspend_timeout))
-        },
-        started,
-    );
-    let blank = delayed.evaluate(started + suspend_timeout, false, [(output(1), true)]);
-    assert!(!blank.lock);
-    assert!(!blank.suspend);
-    assert_eq!(blank.power_requests.len(), 1);
+    let (mut delayed, locked) = darkened(Duration::from_secs(5));
+    assert!(!locked);
+    let lock_at = started + Duration::from_secs(5);
+    assert_eq!(delayed.next_deadline(), Some(lock_at));
+    let lock = delayed.evaluate(lock_at, false, [(output(1), false)]);
+    assert!(lock.lock);
+    assert!(!lock.suspend);
     assert_eq!(delayed.next_deadline(), Some(started + suspend_timeout));
-    let suspend = delayed.evaluate(started + suspend_timeout, false, [(output(1), false)]);
-    assert!(suspend.suspend);
-    assert_eq!(
-        delayed.next_deadline(),
-        Some(started + suspend_timeout + Duration::from_secs(5))
-    );
 }
 
 #[test]
@@ -2801,36 +2798,22 @@ fn suspend_without_dpms_resumes_after_suspend_inhibitor_releases() {
     let mut policy = IdlePolicy::default();
     policy.configure(configuration(None, None, Some(suspend_timeout)), started);
     policy.set_suspend_inhibited(true);
+    policy.toggle_now([(output(1), true)], started);
+    policy.note_outputs_dark(true, started);
 
     assert_eq!(policy.next_deadline(), None);
     assert_eq!(
         policy.evaluate(
             started + Duration::from_secs(30),
             false,
-            [(output(1), true)]
+            [(output(1), false)]
         ),
         IdlePolicyActions::default()
     );
 
-    // Releasing the sleep hold lets the overdue idle suspend blank first, then
-    // suspend on the next evaluation.
+    // Releasing the sleep hold lets the overdue suspend come at once.
     policy.set_suspend_inhibited(false);
     assert_eq!(policy.next_deadline(), Some(started + suspend_timeout));
-
-    let blank = policy.evaluate(
-        started + Duration::from_secs(31),
-        false,
-        [(output(1), true)],
-    );
-    assert!(!blank.suspend);
-    assert_eq!(
-        blank.power_requests,
-        [IdlePowerRequest {
-            output: output(1),
-            powered: false,
-        }]
-    );
-
     let suspend = policy.evaluate(
         started + Duration::from_secs(31),
         false,
@@ -2841,42 +2824,30 @@ fn suspend_without_dpms_resumes_after_suspend_inhibitor_releases() {
 }
 
 #[test]
-fn suspend_without_dpms_beside_a_desk_waits_for_phone_panel_then_blanks_desk() {
+fn suspend_without_dpms_beside_a_desk_waits_for_both_screens() {
     let started = Instant::now();
     let suspend_timeout = Duration::from_secs(600);
     let mut policy = IdlePolicy::default();
     policy.configure(configuration(None, None, Some(suspend_timeout)), started);
     assert!(!policy.set_phone_with_desk(Some(output(1)), started));
 
-    // While the phone panel is lit, neither blanking nor suspend happens.
-    let while_lit = policy.evaluate(
-        started + suspend_timeout,
-        false,
+    // Neither a lit phone panel nor a lit desk lets the system suspend.
+    let overdue = started + suspend_timeout;
+    for lit in [
         [(output(1), true), (output(2), true)],
-    );
-    assert_eq!(while_lit, IdlePolicyActions::default());
-
-    // Once the phone panel is off, the desk output blanks first and suspend
-    // follows on the next dispatch boundary.
-    let blank_desk = policy.evaluate(
-        started + suspend_timeout,
-        false,
         [(output(1), false), (output(2), true)],
-    );
-    assert!(!blank_desk.suspend);
-    assert_eq!(
-        blank_desk.power_requests,
-        [IdlePowerRequest {
-            output: output(2),
-            powered: false,
-        }]
-    );
+    ] {
+        assert_eq!(
+            policy.evaluate(overdue, false, lit),
+            IdlePolicyActions::default()
+        );
+        assert_eq!(policy.next_deadline(), None);
+    }
 
-    let suspend = policy.evaluate(
-        started + suspend_timeout,
-        false,
-        [(output(1), false), (output(2), false)],
-    );
+    let dark = [(output(1), false), (output(2), false)];
+    policy.note_outputs_dark(true, overdue);
+    assert!(!policy.evaluate(overdue, false, dark).suspend);
+    let suspend = policy.evaluate(overdue + suspend_timeout, false, dark);
     assert!(suspend.suspend);
     assert!(suspend.power_requests.is_empty());
 }

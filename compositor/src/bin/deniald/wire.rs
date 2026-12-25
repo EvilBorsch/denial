@@ -4,7 +4,11 @@
 //! bounded and verified before it is inspected; generated unchecked accessors
 //! never see bytes supplied directly by Flutter.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use denial_stagecraft::fast_map::{
+    FastHashMap as HashMap, FastHashSet as HashSet, set_with_capacity,
+};
 use std::error::Error;
 use std::ffi::CStr;
 use std::fmt;
@@ -366,6 +370,14 @@ pub enum KeyboardCommand {
     },
     /// The XKB layouts the software keyboard's letter pages are made for.
     TypingLayouts(Vec<String>),
+    /// Copies the focused client or shell editor's current selection.
+    Copy,
+    /// Cuts the focused editor's current selection.
+    Cut,
+    /// Pastes the active clipboard contents into the focused editor or client.
+    Paste,
+    /// Selects all text in the focused editor or client.
+    SelectAll,
 }
 
 /// Pointer settings the shell edits, and whether a device of each kind exists.
@@ -1399,10 +1411,10 @@ impl WireBridge {
             outbound_builder: FlatBufferBuilder::with_capacity(1024),
             pending_input_layout: None,
             input_layout_scratch: InputLayoutSnapshot::default(),
-            input_layout_identities_scratch: HashSet::new(),
-            window_surface_ids_scratch: HashSet::new(),
-            snapshot_surface_ids_scratch: HashSet::new(),
-            previous_window_index_scratch: HashMap::new(),
+            input_layout_identities_scratch: HashSet::default(),
+            window_surface_ids_scratch: HashSet::default(),
+            snapshot_surface_ids_scratch: HashSet::default(),
+            previous_window_index_scratch: HashMap::default(),
             changed_window_indices_scratch: Vec::new(),
             window_order_scratch: Vec::new(),
             restored_window_ids_scratch: Vec::new(),
@@ -1557,8 +1569,8 @@ fn validate_windows(windows: &[WindowDescription]) -> Result<(), WireError> {
     }
 
     let mut surface_count = 0usize;
-    let mut snapshot_surface_ids = HashSet::new();
-    let mut window_surface_ids = HashSet::new();
+    let mut snapshot_surface_ids = HashSet::default();
+    let mut window_surface_ids = HashSet::default();
     for window in windows {
         surface_count = surface_count
             .checked_add(window.surfaces.len())
