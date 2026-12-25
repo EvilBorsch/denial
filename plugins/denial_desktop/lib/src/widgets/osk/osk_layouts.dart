@@ -36,6 +36,9 @@ class OskLetterLayout {
   bool get hasCapitals =>
       rows.any((row) => row.toUpperCase() != row.toLowerCase());
 
+  /// Есть ли на клавишах латинские буквы.
+  bool get isLatin => rows.any((row) => row.contains(RegExp('[a-z]')));
+
   /// The character the key [column] of [row] types with Shift, where that is
   /// not its letter's `toUpperCase`.
   String? shiftOf(int row, int column) => shifted.isEmpty

@@ -22,6 +22,7 @@ import 'deck_order.dart';
 import 'reference_shell_state.dart';
 import 'input_deck.dart';
 import 'left_app.dart';
+import 'lock_screen_layout.dart';
 import 'osk_shape.dart';
 import 'over_lock_window.dart';
 import 'phone_desk.dart';
@@ -233,6 +234,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     ref.listen<ShellState>(shellControllerProvider, (_, next) {
       if (isBuildGenerationActive(generation)) _synchronizePlatform(next);
     });
+    ref.listen(lockScreenLayoutProvider, (_, _) {});
     ref.listen<PhoneDeskLayout?>(phoneDeskProvider, (_, _) {
       if (isBuildGenerationActive(generation)) {
         _inputLayoutCoordinator.invalidate();
