@@ -38,12 +38,10 @@ final _cardApplication = Provider.autoDispose.family<_CardApplication, String>((
 });
 
 /// The app icon and name above a card, aligned to its start edge.
-/// Supports composite multi-app labels for mobile split cards.
 class OverviewCardLabel extends ConsumerWidget {
   const OverviewCardLabel({
     super.key,
     required this.window,
-    this.splitWindows = const <DenialWindow>[],
     this.trailingSpace = 0,
     this.opacity,
     this.opacityMultiplier = 1.0,
@@ -55,51 +53,23 @@ class OverviewCardLabel extends ConsumerWidget {
 
   final DenialWindow window;
 
-  /// When containing 2+ windows, renders a composite split-group label.
-  final List<DenialWindow> splitWindows;
-
   /// Room kept free at the end of the row, for a button over it.
   final double trailingSpace;
 
-  /// Optional animated fade applied per element so overlapping split icons
-  /// and label chrome never trigger a `saveLayer-overlap` fallback.
+  /// Optional animated fade applied per element so the icon and the name never
+  /// trigger a `saveLayer-overlap` fallback.
   final Animation<double>? opacity;
 
-  /// Extra static fade multiplier (for example while a card is dimmed or
-  /// hidden behind a drop flight).
+  /// Extra static fade multiplier, for example while a card is dimmed.
   final double opacityMultiplier;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final baseColor = context.shellColors.textPrimary;
-    final split = splitWindows.length >= 2;
-    // Resolve all Riverpod subscriptions in ConsumerWidget.build rather than
+    // Resolve the Riverpod subscription in ConsumerWidget.build rather than
     // inside AnimatedBuilder.builder so animation ticks never re-subscribe.
-    final List<({String title, String? iconPath, IconData? icon})> items;
-    final String? overflowLabel;
-    if (split) {
-      final shown = splitWindows.take(3).toList(growable: false);
-      items = [
-        for (final member in shown)
-          _resolveItem(
-            context,
-            ref.watch(_cardApplication(member.appId)),
-            member,
-          ),
-      ];
-      overflowLabel = splitWindows.length > shown.length
-          ? '+${splitWindows.length - shown.length}'
-          : null;
-    } else {
-      items = [
-        _resolveItem(
-          context,
-          ref.watch(_cardApplication(window.appId)),
-          window,
-        ),
-      ];
-      overflowLabel = null;
-    }
+    final application = ref.watch(_cardApplication(window.appId));
+    final title = application.name ?? localizedWindowTitle(context, window);
 
     Widget buildLabel(double effectiveOpacity) {
       if (effectiveOpacity <= 0.0) {
@@ -108,28 +78,18 @@ class OverviewCardLabel extends ConsumerWidget {
       final textColor = effectiveOpacity >= 1.0
           ? baseColor
           : baseColor.withValues(alpha: baseColor.a * effectiveOpacity);
-      if (split) {
-        return _buildSplitLabel(
-          items: items,
-          overflowLabel: overflowLabel,
-          textColor: textColor,
-          symbolColor: baseColor,
-          effectiveOpacity: effectiveOpacity,
-        );
-      }
-      final item = items.single;
       return SizedBox(
         height: height,
         child: Row(
           children: [
             SizedBox.square(
               dimension: iconSize,
-              child: _icon(item, baseColor, effectiveOpacity),
+              child: _icon(application, baseColor, effectiveOpacity),
             ),
             const SizedBox(width: 12),
             Flexible(
               child: Text(
-                item.title,
+                title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -158,98 +118,24 @@ class OverviewCardLabel extends ConsumerWidget {
     );
   }
 
-  ({String title, String? iconPath, IconData? icon}) _resolveItem(
-    BuildContext context,
-    _CardApplication application,
-    DenialWindow target,
-  ) => (
-    title: application.name ?? localizedWindowTitle(context, target),
-    iconPath: application.iconPath,
-    icon: application.icon,
-  );
-
   /// The fade goes around the slot, so a theme's icon fades like Denial's.
   Widget _icon(
-    ({String title, String? iconPath, IconData? icon}) item,
+    _CardApplication application,
     Color symbolColor,
     double effectiveOpacity,
   ) {
     final image = AppIconSlot(
-      path: item.iconPath,
-      symbol: item.icon,
-      original: item.icon != null
-          ? FittedBox(child: Icon(item.icon, color: symbolColor))
-          : AppIconImage(iconPath: item.iconPath),
+      path: application.iconPath,
+      symbol: application.icon,
+      original: application.icon != null
+          ? FittedBox(child: Icon(application.icon, color: symbolColor))
+          : AppIconImage(iconPath: application.iconPath),
     );
     if (effectiveOpacity >= 1.0) {
       return image;
     }
-    // Each icon paints a single raster drawImageRect or glyph, so per-icon
-    // Opacity stays on Stagecraft direct-draw alpha pushdown even when split
-    // icons overlap in a Stack.
+    // The icon paints a single raster drawImageRect or glyph, so its Opacity
+    // stays on Stagecraft direct-draw alpha pushdown.
     return Opacity(opacity: effectiveOpacity, child: image);
-  }
-
-  Widget _buildSplitLabel({
-    required List<({String title, String? iconPath, IconData? icon})> items,
-    required String? overflowLabel,
-    required Color textColor,
-    required Color symbolColor,
-    required double effectiveOpacity,
-  }) {
-    const compactIcon = 30.0;
-    const overlap = 8.0;
-    final titles = <String>[
-      for (final item in items) item.title,
-      ?overflowLabel,
-    ];
-    final icons = <Widget>[
-      for (final item in items)
-        SizedBox.square(
-          dimension: compactIcon,
-          child: _icon(item, symbolColor, effectiveOpacity),
-        ),
-    ];
-    final iconClusterWidth =
-        compactIcon + (icons.length - 1) * (compactIcon - overlap);
-
-    return SizedBox(
-      height: height,
-      child: Row(
-        children: [
-          SizedBox(
-            width: iconClusterWidth,
-            height: compactIcon,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                for (var index = 0; index < icons.length; index++)
-                  Positioned(
-                    left: index * (compactIcon - overlap),
-                    top: 0,
-                    child: icons[index],
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Flexible(
-            child: Text(
-              titles.join(' + '),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: textColor,
-                fontSize: 16,
-                fontWeight: FontWeight.w400,
-                height: 1,
-                decoration: TextDecoration.none,
-              ),
-            ),
-          ),
-          if (trailingSpace > 0) SizedBox(width: trailingSpace),
-        ],
-      ),
-    );
   }
 }

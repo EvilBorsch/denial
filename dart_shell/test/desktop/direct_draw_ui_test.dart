@@ -260,31 +260,26 @@ void main() {
     );
 
     testWidgets(
-      'OverviewCardLabel fades split label without a shared outer Opacity',
+      'OverviewCardLabel fades its label without a shared outer Opacity',
       (tester) async {
         final controller = AnimationController(
           vsync: const TestVSync(),
           value: 0.5,
         );
         addTearDown(controller.dispose);
-        final first = _window(1, 'Terminal');
-        final second = _window(2, 'Files');
+        final window = _window(1, 'Terminal');
 
         await tester.pumpWidget(
           _shellTestHarness(
             SizedBox(
               width: 320,
               height: OverviewCardLabel.height,
-              child: OverviewCardLabel(
-                window: first,
-                splitWindows: <DenialWindow>[first, second],
-                opacity: controller,
-              ),
+              child: OverviewCardLabel(window: window, opacity: controller),
             ),
           ),
         );
 
-        // No Opacity or FadeTransition wraps the outer Stack or Row.
+        // No Opacity or FadeTransition wraps the outer Row.
         final outerRow = find.byType(Row);
         expect(outerRow, findsOneWidget);
         expect(
