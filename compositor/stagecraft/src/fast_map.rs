@@ -20,6 +20,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
+#[allow(
+    unused_imports,
+    reason = "a build for CPUs that have it needs no probe"
+)]
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const SEED_LO: u32 = 0x9e37_79b9;

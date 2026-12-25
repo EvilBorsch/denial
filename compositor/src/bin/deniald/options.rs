@@ -258,6 +258,7 @@ impl Options {
             transforms: configured.transforms,
             scrolling_layout_axes: configured.scrolling_layout_axes,
             vrr_outputs: configured.vrr_outputs,
+            vrr_stepped_outputs: configured.vrr_stepped_outputs,
             disabled_outputs: configured.disabled_outputs,
             ..Self::terminal()
         })

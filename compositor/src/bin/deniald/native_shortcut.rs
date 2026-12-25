@@ -2718,7 +2718,7 @@ impl ShortcutEngine {
     /// What pressing the key would do now, without pressing it.
     pub(super) fn peek(&self, evdev_keycode: u32) -> Option<ShortcutDisposition> {
         self.target_for_key(evdev_keycode)
-            .map(|(target, _)| target.into())
+            .map(|(target, ..)| target.into())
     }
 
     /// Adds `steps` to what the wheel turned for this chord and returns the

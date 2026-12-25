@@ -20,6 +20,10 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 use std::hash::Hasher;
+#[allow(
+    unused_imports,
+    reason = "a build for CPUs that have it needs no probe"
+)]
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const WY0: u64 = 0xa076_1d64_78bd_642f;

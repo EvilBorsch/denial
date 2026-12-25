@@ -24,9 +24,9 @@ fn monitor_covers(shown: &[&str]) -> PanelCover {
         monitors.record(name, MonitorFlip::Timed);
     }
     PanelCover {
-        lid_closed: false,
         monitor_covers: true,
         monitors,
+        ..PanelCover::default()
     }
 }
 
@@ -102,6 +102,27 @@ fn closing_the_lid_turns_off_the_panel_only_while_another_display_stays_on() {
 
     let external_disabled = select_outputs(["DP-1", "eDP-1"], &names(&["DP-1"]), &lid_closed());
     assert_eq!(external_disabled.lit, names(&["eDP-1"]));
+}
+
+#[test]
+fn stay_awake_lifts_the_lid_but_not_a_monitor_that_covers_the_panel() {
+    let cover = PanelCover {
+        lid_closed: true,
+        stay_awake: true,
+        ..monitor_covers(&["DP-1"])
+    };
+    let docked = select_outputs(["DP-1", "DSI-1"], &names(&[]), &cover);
+    assert_eq!(docked.lit, names(&["DP-1"]));
+    assert_eq!(
+        docked.policy,
+        OutputPolicy::Clamshell {
+            covered: vec!["DSI-1".to_owned()],
+            reason: CoverReason::Monitor,
+        }
+    );
+
+    let undocked = select_outputs(["DSI-1"], &names(&[]), &cover);
+    assert_eq!(undocked.lit, names(&["DSI-1"]));
 }
 
 #[test]
@@ -275,9 +296,9 @@ fn a_stall_fails_a_monitor_at_once() {
         Some(MonitorChange::Failed)
     );
     let cover = PanelCover {
-        lid_closed: false,
         monitor_covers: true,
         monitors: checks,
+        ..PanelCover::default()
     };
     let selection = select_outputs(["DP-1", "DSI-1"], &names(&[]), &cover);
     assert_eq!(selection.lit, names(&["DP-1", "DSI-1"]));

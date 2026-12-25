@@ -23,6 +23,9 @@ pub(super) fn is_internal_panel(name: &str) -> bool {
 #[derive(Clone, Debug, Default)]
 pub(super) struct PanelCover {
     pub(super) lid_closed: bool,
+    /// Stay awake keeps the built-in panels lit under the closed lid
+    /// ([`Self::lid_covers`]).
+    pub(super) stay_awake: bool,
     /// `power.phoneScreenWithMonitor` is off: a monitor that has shown a
     /// frame covers the panels.
     pub(super) monitor_covers: bool,
@@ -30,11 +33,18 @@ pub(super) struct PanelCover {
 }
 
 impl PanelCover {
+    /// Whether the closed lid covers the built-in panels. Under Stay awake
+    /// it does not: the panel stays lit beside another display, so that the
+    /// screen can still be seen and captured.
+    pub(super) fn lid_covers(&self) -> bool {
+        self.lid_closed && !self.stay_awake
+    }
+
     /// What covers the panels while the `lit` outputs stay lit, if anything.
     /// The lid comes first. A monitor covers them only while it is among
     /// the lit outputs and shows its frames.
     fn reason(&self, lit: &[&str]) -> Option<CoverReason> {
-        if self.lid_closed {
+        if self.lid_covers() {
             Some(CoverReason::Lid)
         } else if self.monitor_covers && lit.iter().any(|name| self.monitors.shown(name)) {
             Some(CoverReason::Monitor)
@@ -235,7 +245,7 @@ pub(super) fn select_outputs<'a>(
     let (lit, policy) = if preferred.is_empty() {
         let visible_panel = connected
             .iter()
-            .find(|name| is_internal_panel(name) && !cover.lid_closed);
+            .find(|name| is_internal_panel(name) && !cover.lid_covers());
         let external = connected.iter().find(|name| !is_internal_panel(name));
         match visible_panel.or(external) {
             Some(output) => (

@@ -203,14 +203,18 @@ fn next_achievable_submit_target(
     last_edge + Duration::from_nanos(u64::try_from(step_ns).unwrap_or(u64::MAX))
 }
 
-/// Minimum idle gap (in refresh periods since the last presentation) before a
-/// fixed-refresh output treats the next frame as waking from idle and submits
-/// immediately to KMS instead of waiting for a stale pre-idle vblank phase.
+/// Minimum idle gap (in refresh periods since the last presentation, and in
+/// time) before a fixed-refresh output treats the next frame as waking from
+/// idle and submits immediately to KMS instead of waiting for a stale pre-idle
+/// vblank phase.
 ///
 /// PSR and DRRS panels can shift their physical vblank phase across idle gaps
 /// (and take extra time to exit PSR/DRRS), so sleeping until an extrapolated
-/// pre-idle edge misses the real hardware vblank.
+/// pre-idle edge misses the real hardware vblank. Video is not idle: at 120 Hz
+/// a 30 fps or 24 fps frame comes 4 or 5 periods after the last, and has to
+/// stay on the edge its target names to keep its cadence.
 const WAKE_FROM_IDLE_PERIODS: u32 = 3;
+const WAKE_FROM_IDLE_GAP: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct SubmitSchedule {
@@ -223,7 +227,8 @@ struct SubmitSchedule {
 /// is in flight on the output.
 ///
 /// On fixed-refresh outputs waking from idle (no presentation for at least
-/// `WAKE_FROM_IDLE_PERIODS` refresh periods, or no presentation observed yet),
+/// `WAKE_FROM_IDLE_PERIODS` refresh periods and `WAKE_FROM_IDLE_GAP`, or no
+/// presentation observed yet),
 /// bypasses the stale pre-idle vblank phase wait so KMS latches the very next
 /// physical edge and re-anchors the output clock from its page-flip feedback.
 /// Steady-state fixed-refresh streams, seamless `MODE_ID` refresh switches,
@@ -247,7 +252,10 @@ fn resolve_submit_schedule(
     let step = effective_interval.max(Duration::from_millis(1));
     let wake_from_idle = !switching
         && last_presented_edge.is_none_or(|last_edge| {
-            now.saturating_duration_since(last_edge) >= step.saturating_mul(WAKE_FROM_IDLE_PERIODS)
+            now.saturating_duration_since(last_edge)
+                >= step
+                    .saturating_mul(WAKE_FROM_IDLE_PERIODS)
+                    .max(WAKE_FROM_IDLE_GAP)
         });
     if wake_from_idle {
         SubmitSchedule {
@@ -5278,8 +5286,8 @@ mod submit_lead_tests {
             }
         );
 
-        // Exact 3-period boundary triggers wake-from-idle immediate submission.
-        let at_threshold = t0 + period_60 * WAKE_FROM_IDLE_PERIODS;
+        // The exact boundary triggers wake-from-idle immediate submission.
+        let at_threshold = t0 + WAKE_FROM_IDLE_GAP;
         let threshold_target = at_threshold + Duration::from_millis(10);
         assert_eq!(
             resolve_submit_schedule(
@@ -5306,6 +5314,7 @@ mod submit_lead_tests {
             period_60 + Duration::from_millis(2),
             period_60 * 2 + Duration::from_millis(5),
             period_60 * WAKE_FROM_IDLE_PERIODS - Duration::from_micros(1),
+            WAKE_FROM_IDLE_GAP - Duration::from_micros(1),
         ] {
             let now = t0 + elapsed;
             let future_target = now + Duration::from_millis(10);
@@ -5398,6 +5407,40 @@ mod submit_lead_tests {
     }
 
     #[test]
+    fn video_on_a_stepped_120_hz_panel_keeps_its_cadence() {
+        // A stepped panel (`vrr_stepped`) is scheduled as a fixed 120 Hz one.
+        let period = Duration::from_nanos(8_333_333);
+        let lead = kms_submit_lead(Duration::from_micros(300), period);
+        for (fps, periods) in [(48, [2, 3]), (30, [4, 4]), (24, [5, 5]), (15, [8, 8])] {
+            let mut last_edge = Instant::now();
+            for periods in periods.into_iter().cycle().take(20) {
+                // Ready a refresh and a half before the edge it is for: submitted
+                // at once, it would show a refresh early.
+                let target = last_edge + period * periods;
+                let ready = target.checked_sub(period * 3 / 2).unwrap();
+                assert_eq!(
+                    resolve_submit_schedule(
+                        false,
+                        false,
+                        target,
+                        Some(last_edge),
+                        period,
+                        lead,
+                        ready,
+                    ),
+                    SubmitSchedule {
+                        submit_target: target,
+                        submit_lead: lead,
+                        wake_from_idle: false,
+                    },
+                    "{fps} fps"
+                );
+                last_edge = target;
+            }
+        }
+    }
+
+    #[test]
     fn adaptive_submit_lead_widens_only_after_repeated_gpu_ready_latch_misses() {
         let period = Duration::from_nanos(8_118_400);
         let blanking = Duration::from_micros(109);
@@ -5459,6 +5502,16 @@ mod submit_lead_tests {
             lead.effective(blanking, period),
             widened - ADAPTIVE_LATCH_DECAY_STEP
         );
+
+        // They bring it back to the base lead this panel needs, never below.
+        for _ in 0..ADAPTIVE_LATCH_DECAY_STREAK * 20 {
+            let current = lead.effective(blanking, period);
+            assert_eq!(
+                lead.observe(Duration::from_micros(1_100), period, base_lead, current),
+                None
+            );
+        }
+        assert_eq!(lead.effective(blanking, period), base_lead);
 
         // Further misses widen again, capped at half the physical period.
         for _ in 0..10 {
