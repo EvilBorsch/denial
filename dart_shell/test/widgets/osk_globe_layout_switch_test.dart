@@ -14,6 +14,7 @@ import 'package:denial_flutter_sdk/state.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Icons;
 
 class _TestSettingsController extends ShellSettingsController {
   _TestSettingsController(this._initial);
@@ -174,6 +175,54 @@ void main() {
       expect(find.text('й'), findsOneWidget);
       expect(find.text('ц'), findsOneWidget);
       expect(find.text('у'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
+
+  testWidgets(
+    'with several layouts and languages a tap on the language key switches '
+    'the layout and holding it cycles the language',
+    (tester) async {
+      final bridge = _FakeOskBridge(
+        const DenialKeyboardConfiguration(
+          revision: 1,
+          layouts: [
+            DenialKeyboardLayout(layout: 'us', displayName: 'English (US)'),
+            DenialKeyboardLayout(layout: 'ru', displayName: 'Russian'),
+          ],
+          options: [],
+          repeatDelayMs: 600,
+          repeatRateHz: 25,
+          activeLayout: 0,
+        ),
+      );
+      addTearDown(bridge.close);
+      final container = await mountOsk(
+        tester,
+        bridge,
+        initialSettings: const ShellSettings(
+          osk: ShellOskSettings(predictionLanguages: ['en', 'ru']),
+        ),
+      );
+      String? language() =>
+          container.read(shellSettingsProvider).osk.activePredictionLanguage;
+      final before = language();
+
+      await tester.tap(find.byIcon(Icons.language_rounded));
+      await tester.pumpAndSettle();
+      expect(bridge.nextKeyboardLayoutCalls, 1);
+      expect(find.text('й'), findsOneWidget);
+      expect(find.text('q'), findsNothing);
+      expect(language(), before);
+
+      await tester.longPress(find.byIcon(Icons.language_rounded));
+      await tester.pumpAndSettle();
+      expect(bridge.nextKeyboardLayoutCalls, 1);
+      expect(find.text('й'), findsOneWidget);
+      expect(language(), isNot(before));
 
       await tester.pumpWidget(const SizedBox.shrink());
       container.dispose();
