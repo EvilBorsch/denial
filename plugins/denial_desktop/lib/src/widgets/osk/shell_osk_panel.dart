@@ -814,19 +814,23 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     return _typed.substring(start);
   }
 
+  /// Поле скрывает то, что в нём набирают, например пароль.
+  bool get _secretField {
+    final input = _input;
+    return input != null &&
+        input.active &&
+        input.contentHint &
+                (_ContentType.hintHidden | _ContentType.hintSensitive) !=
+            0;
+  }
+
   /// Suggestions suit the editor, and no input method offers its own.
   bool get _predicts {
     final input = _input;
     if (widget.onPredict == null || input == null || !input.active) {
       return false;
     }
-    if (input.legacy ||
-        input.inputMethod ||
-        input.contentHint &
-                (_ContentType.hintHidden | _ContentType.hintSensitive) !=
-            0) {
-      return false;
-    }
+    if (input.legacy || input.inputMethod || _secretField) return false;
     return input.contentPurpose == _ContentType.purposeNormal ||
         input.contentPurpose == _ContentType.purposeAlpha ||
         input.contentPurpose == _ContentType.purposeName;
@@ -844,10 +848,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     }
     final input = _input;
     if (input == null || !input.active) return true;
-    return !input.inputMethod &&
-        input.contentHint &
-                (_ContentType.hintHidden | _ContentType.hintSensitive) ==
-            0;
+    return !input.inputMethod && !_secretField;
   }
 
   /// Corrections suit the editor: not names, and not an editor that
@@ -1919,7 +1920,8 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
                 shortcuts: shortcuts,
                 onShortcuts: _toggleShortcuts,
                 narrow: narrow,
-                clipboardPreview: widget.clipboardPreview,
+                // Скопированный текст не показывается над полем пароля.
+                clipboardPreview: _secretField ? null : widget.clipboardPreview,
                 onPasteClipboard: widget.onPasteClipboard,
               ),
             ),

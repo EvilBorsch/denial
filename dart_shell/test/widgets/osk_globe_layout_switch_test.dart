@@ -30,6 +30,38 @@ class _TestSettingsController extends ShellSettingsController {
   }
 }
 
+/// Буфер обмена, в котором только что скопирован адрес.
+class _CopiedAddress extends ClipboardHistoryController {
+  @override
+  ClipboardHistoryViewState build() => ClipboardHistoryViewState(
+    loading: false,
+    snapshot: ClipboardHistorySnapshot(
+      revision: 7,
+      totalBytes: 33,
+      activeId: 1,
+      paused: false,
+      locked: false,
+      entries: [
+        ClipboardHistoryEntry(
+          id: 1,
+          capturedAt: DateTime(2026, 12, 26, 12),
+          byteLength: 33,
+          width: 0,
+          height: 0,
+          origin: ClipboardHistoryOrigin.wayland,
+          kind: ClipboardHistoryContentKind.text,
+          pinned: false,
+          active: true,
+          preview: 'ул. Садовая, дом 12',
+          sourceAppId: 'app.zen_browser.zen',
+          sourceTitle: 'Zen Browser',
+          mimeTypes: const ['text/plain;charset=utf-8'],
+        ),
+      ],
+    ),
+  );
+}
+
 class _FakeOskBridge extends DenialBridge {
   _FakeOskBridge(this._keyboard);
 
@@ -109,6 +141,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         denialBridgeProvider.overrideWithValue(bridge),
+        clipboardHistoryProvider.overrideWith(_CopiedAddress.new),
         startupEnvironmentProvider.overrideWithValue(
           StartupEnvironment(const {'DENIAL_SHELL_PROFILE': 'mobile'}),
         ),
@@ -278,6 +311,50 @@ void main() {
       await tester.pumpAndSettle();
       await glide('й', 'з');
       expect(bridge.swipePredictions, 1);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
+
+  testWidgets(
+    'the copied text is offered over a text field and never over a password',
+    (tester) async {
+      final bridge = _FakeOskBridge(
+        const DenialKeyboardConfiguration.defaults(),
+      );
+      addTearDown(bridge.close);
+      final container = await mountOsk(
+        tester,
+        bridge,
+        initialSettings: const ShellSettings(
+          osk: ShellOskSettings(split: false),
+        ),
+      );
+      var serial = 0;
+      Future<void> focus({required int hint, required int purpose}) async {
+        bridge._editors.add(
+          DenialTextInputState(
+            active: true,
+            inputPanelVisible: true,
+            legacy: false,
+            contentHint: hint,
+            contentPurpose: purpose,
+            activationSerial: ++serial,
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await focus(hint: 0, purpose: 0);
+      expect(find.text('ул. Садовая, дом 12'), findsOneWidget);
+      // hidden_text | sensitive_data и purpose password, как у поля пароля в
+      // браузере (text-input-v3).
+      await focus(hint: 0x40 | 0x80, purpose: 8);
+      expect(find.text('ул. Садовая, дом 12'), findsNothing);
+      await focus(hint: 0, purpose: 0);
+      expect(find.text('ул. Садовая, дом 12'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       container.dispose();
