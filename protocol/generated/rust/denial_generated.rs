@@ -1398,16 +1398,20 @@ impl flatbuffers::SimpleToVerifyInSlice for ShellGesturePhase {}
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 pub const ENUM_MIN_KEYBOARD_COMMAND_KIND: u8 = 0;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
-pub const ENUM_MAX_KEYBOARD_COMMAND_KIND: u8 = 7;
+pub const ENUM_MAX_KEYBOARD_COMMAND_KIND: u8 = 65;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 #[allow(non_camel_case_types)]
-pub const ENUM_VALUES_KEYBOARD_COMMAND_KIND: [KeyboardCommandKind; 8] = [
+pub const ENUM_VALUES_KEYBOARD_COMMAND_KIND: [KeyboardCommandKind; 12] = [
   KeyboardCommandKind::Text,
   KeyboardCommandKind::Key,
   KeyboardCommandKind::DismissPanel,
   KeyboardCommandKind::PanelMotion,
   KeyboardCommandKind::Replace,
   KeyboardCommandKind::NextLayout,
+  KeyboardCommandKind::Copy,
+  KeyboardCommandKind::Cut,
+  KeyboardCommandKind::Paste,
+  KeyboardCommandKind::SelectAll,
   KeyboardCommandKind::SelectLayout,
   KeyboardCommandKind::TypingLayouts,
 ];
@@ -1423,11 +1427,15 @@ impl KeyboardCommandKind {
   pub const PanelMotion: Self = Self(3);
   pub const Replace: Self = Self(4);
   pub const NextLayout: Self = Self(5);
-  pub const SelectLayout: Self = Self(6);
-  pub const TypingLayouts: Self = Self(7);
+  pub const Copy: Self = Self(6);
+  pub const Cut: Self = Self(7);
+  pub const Paste: Self = Self(8);
+  pub const SelectAll: Self = Self(9);
+  pub const SelectLayout: Self = Self(64);
+  pub const TypingLayouts: Self = Self(65);
 
   pub const ENUM_MIN: u8 = 0;
-  pub const ENUM_MAX: u8 = 7;
+  pub const ENUM_MAX: u8 = 65;
   pub const ENUM_VALUES: &'static [Self] = &[
     Self::Text,
     Self::Key,
@@ -1435,6 +1443,10 @@ impl KeyboardCommandKind {
     Self::PanelMotion,
     Self::Replace,
     Self::NextLayout,
+    Self::Copy,
+    Self::Cut,
+    Self::Paste,
+    Self::SelectAll,
     Self::SelectLayout,
     Self::TypingLayouts,
   ];
@@ -1447,6 +1459,10 @@ impl KeyboardCommandKind {
       Self::PanelMotion => Some("PanelMotion"),
       Self::Replace => Some("Replace"),
       Self::NextLayout => Some("NextLayout"),
+      Self::Copy => Some("Copy"),
+      Self::Cut => Some("Cut"),
+      Self::Paste => Some("Paste"),
+      Self::SelectAll => Some("SelectAll"),
       Self::SelectLayout => Some("SelectLayout"),
       Self::TypingLayouts => Some("TypingLayouts"),
       _ => None,
@@ -1733,10 +1749,10 @@ impl flatbuffers::SimpleToVerifyInSlice for SettingsResponseKind {}
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 pub const ENUM_MIN_SHORTCUT_ACTION_KIND: u8 = 0;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
-pub const ENUM_MAX_SHORTCUT_ACTION_KIND: u8 = 62;
+pub const ENUM_MAX_SHORTCUT_ACTION_KIND: u8 = 64;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 #[allow(non_camel_case_types)]
-pub const ENUM_VALUES_SHORTCUT_ACTION_KIND: [ShortcutActionKind; 63] = [
+pub const ENUM_VALUES_SHORTCUT_ACTION_KIND: [ShortcutActionKind; 65] = [
   ShortcutActionKind::Shutdown,
   ShortcutActionKind::OpenApplications,
   ShortcutActionKind::OpenOverview,
@@ -1800,6 +1816,8 @@ pub const ENUM_VALUES_SHORTCUT_ACTION_KIND: [ShortcutActionKind; 63] = [
   ShortcutActionKind::CyclePresetWindowWidth,
   ShortcutActionKind::FocusNextMonitor,
   ShortcutActionKind::FocusPreviousMonitor,
+  ShortcutActionKind::ScrollLayoutUp,
+  ShortcutActionKind::ScrollLayoutDown,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -1870,9 +1888,11 @@ impl ShortcutActionKind {
   pub const CyclePresetWindowWidth: Self = Self(60);
   pub const FocusNextMonitor: Self = Self(61);
   pub const FocusPreviousMonitor: Self = Self(62);
+  pub const ScrollLayoutUp: Self = Self(63);
+  pub const ScrollLayoutDown: Self = Self(64);
 
   pub const ENUM_MIN: u8 = 0;
-  pub const ENUM_MAX: u8 = 62;
+  pub const ENUM_MAX: u8 = 64;
   pub const ENUM_VALUES: &'static [Self] = &[
     Self::Shutdown,
     Self::OpenApplications,
@@ -1937,6 +1957,8 @@ impl ShortcutActionKind {
     Self::CyclePresetWindowWidth,
     Self::FocusNextMonitor,
     Self::FocusPreviousMonitor,
+    Self::ScrollLayoutUp,
+    Self::ScrollLayoutDown,
   ];
   /// Returns the variant's name or "" if unknown.
   pub fn variant_name(self) -> Option<&'static str> {
@@ -2004,6 +2026,8 @@ impl ShortcutActionKind {
       Self::CyclePresetWindowWidth => Some("CyclePresetWindowWidth"),
       Self::FocusNextMonitor => Some("FocusNextMonitor"),
       Self::FocusPreviousMonitor => Some("FocusPreviousMonitor"),
+      Self::ScrollLayoutUp => Some("ScrollLayoutUp"),
+      Self::ScrollLayoutDown => Some("ScrollLayoutDown"),
       _ => None,
     }
   }
@@ -2062,12 +2086,13 @@ impl flatbuffers::SimpleToVerifyInSlice for ShortcutActionKind {}
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 pub const ENUM_MIN_SHORTCUT_INPUT_KIND: u8 = 0;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
-pub const ENUM_MAX_SHORTCUT_INPUT_KIND: u8 = 1;
+pub const ENUM_MAX_SHORTCUT_INPUT_KIND: u8 = 2;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 #[allow(non_camel_case_types)]
-pub const ENUM_VALUES_SHORTCUT_INPUT_KIND: [ShortcutInputKind; 2] = [
+pub const ENUM_VALUES_SHORTCUT_INPUT_KIND: [ShortcutInputKind; 3] = [
   ShortcutInputKind::Key,
   ShortcutInputKind::Gesture,
+  ShortcutInputKind::Pointer,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -2077,18 +2102,21 @@ pub struct ShortcutInputKind(pub u8);
 impl ShortcutInputKind {
   pub const Key: Self = Self(0);
   pub const Gesture: Self = Self(1);
+  pub const Pointer: Self = Self(2);
 
   pub const ENUM_MIN: u8 = 0;
-  pub const ENUM_MAX: u8 = 1;
+  pub const ENUM_MAX: u8 = 2;
   pub const ENUM_VALUES: &'static [Self] = &[
     Self::Key,
     Self::Gesture,
+    Self::Pointer,
   ];
   /// Returns the variant's name or "" if unknown.
   pub fn variant_name(self) -> Option<&'static str> {
     match self {
       Self::Key => Some("Key"),
       Self::Gesture => Some("Gesture"),
+      Self::Pointer => Some("Pointer"),
       _ => None,
     }
   }
@@ -2147,10 +2175,10 @@ impl flatbuffers::SimpleToVerifyInSlice for ShortcutInputKind {}
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 pub const ENUM_MIN_SHORTCUT_INPUT_CATEGORY: u8 = 0;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
-pub const ENUM_MAX_SHORTCUT_INPUT_CATEGORY: u8 = 8;
+pub const ENUM_MAX_SHORTCUT_INPUT_CATEGORY: u8 = 9;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 #[allow(non_camel_case_types)]
-pub const ENUM_VALUES_SHORTCUT_INPUT_CATEGORY: [ShortcutInputCategory; 9] = [
+pub const ENUM_VALUES_SHORTCUT_INPUT_CATEGORY: [ShortcutInputCategory; 10] = [
   ShortcutInputCategory::Modifier,
   ShortcutInputCategory::Navigation,
   ShortcutInputCategory::Editing,
@@ -2160,6 +2188,7 @@ pub const ENUM_VALUES_SHORTCUT_INPUT_CATEGORY: [ShortcutInputCategory; 9] = [
   ShortcutInputCategory::Hardware,
   ShortcutInputCategory::Special,
   ShortcutInputCategory::Gesture,
+  ShortcutInputCategory::Pointer,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -2176,9 +2205,10 @@ impl ShortcutInputCategory {
   pub const Hardware: Self = Self(6);
   pub const Special: Self = Self(7);
   pub const Gesture: Self = Self(8);
+  pub const Pointer: Self = Self(9);
 
   pub const ENUM_MIN: u8 = 0;
-  pub const ENUM_MAX: u8 = 8;
+  pub const ENUM_MAX: u8 = 9;
   pub const ENUM_VALUES: &'static [Self] = &[
     Self::Modifier,
     Self::Navigation,
@@ -2189,6 +2219,7 @@ impl ShortcutInputCategory {
     Self::Hardware,
     Self::Special,
     Self::Gesture,
+    Self::Pointer,
   ];
   /// Returns the variant's name or "" if unknown.
   pub fn variant_name(self) -> Option<&'static str> {
@@ -2202,6 +2233,7 @@ impl ShortcutInputCategory {
       Self::Hardware => Some("Hardware"),
       Self::Special => Some("Special"),
       Self::Gesture => Some("Gesture"),
+      Self::Pointer => Some("Pointer"),
       _ => None,
     }
   }
@@ -9474,6 +9506,13 @@ impl<'a> TextInputState<'a> {
   pub const VT_TEXT_BEFORE_CURSOR: flatbuffers::VOffsetT = 18;
   pub const VT_TEXT_BEFORE_CURSOR_AT_START: flatbuffers::VOffsetT = 20;
   pub const VT_ENTER_ACTION: flatbuffers::VOffsetT = 22;
+  pub const VT_SELECTION_SERIAL: flatbuffers::VOffsetT = 24;
+  pub const VT_SELECTION_EDITABLE: flatbuffers::VOffsetT = 26;
+  pub const VT_HAS_SELECTION_RECT: flatbuffers::VOffsetT = 28;
+  pub const VT_SELECTION_X: flatbuffers::VOffsetT = 30;
+  pub const VT_SELECTION_Y: flatbuffers::VOffsetT = 32;
+  pub const VT_SELECTION_WIDTH: flatbuffers::VOffsetT = 34;
+  pub const VT_SELECTION_HEIGHT: flatbuffers::VOffsetT = 36;
 
   #[inline]
   pub unsafe fn init_from_table(table: flatbuffers::Table<'a>) -> Self {
@@ -9485,10 +9524,17 @@ impl<'a> TextInputState<'a> {
     args: &'args TextInputStateArgs<'args>
   ) -> flatbuffers::WIPOffset<TextInputState<'bldr>> {
     let mut builder = TextInputStateBuilder::new(_fbb);
+    builder.add_selection_serial(args.selection_serial);
     builder.add_activation_serial(args.activation_serial);
+    builder.add_selection_height(args.selection_height);
+    builder.add_selection_width(args.selection_width);
+    builder.add_selection_y(args.selection_y);
+    builder.add_selection_x(args.selection_x);
     if let Some(x) = args.text_before_cursor { builder.add_text_before_cursor(x); }
     builder.add_content_purpose(args.content_purpose);
     builder.add_content_hint(args.content_hint);
+    builder.add_has_selection_rect(args.has_selection_rect);
+    builder.add_selection_editable(args.selection_editable);
     builder.add_enter_action(args.enter_action);
     builder.add_text_before_cursor_at_start(args.text_before_cursor_at_start);
     builder.add_input_method(args.input_method);
@@ -9569,6 +9615,55 @@ impl<'a> TextInputState<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<TextInputEnterAction>(TextInputState::VT_ENTER_ACTION, Some(TextInputEnterAction::Default)).unwrap()}
   }
+  #[inline]
+  pub fn selection_serial(&self) -> u64 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u64>(TextInputState::VT_SELECTION_SERIAL, Some(0)).unwrap()}
+  }
+  #[inline]
+  pub fn selection_editable(&self) -> bool {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<bool>(TextInputState::VT_SELECTION_EDITABLE, Some(false)).unwrap()}
+  }
+  #[inline]
+  pub fn has_selection_rect(&self) -> bool {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<bool>(TextInputState::VT_HAS_SELECTION_RECT, Some(false)).unwrap()}
+  }
+  #[inline]
+  pub fn selection_x(&self) -> i32 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<i32>(TextInputState::VT_SELECTION_X, Some(0)).unwrap()}
+  }
+  #[inline]
+  pub fn selection_y(&self) -> i32 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<i32>(TextInputState::VT_SELECTION_Y, Some(0)).unwrap()}
+  }
+  #[inline]
+  pub fn selection_width(&self) -> i32 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<i32>(TextInputState::VT_SELECTION_WIDTH, Some(0)).unwrap()}
+  }
+  #[inline]
+  pub fn selection_height(&self) -> i32 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<i32>(TextInputState::VT_SELECTION_HEIGHT, Some(0)).unwrap()}
+  }
 }
 
 impl flatbuffers::Verifiable for TextInputState<'_> {
@@ -9588,6 +9683,13 @@ impl flatbuffers::Verifiable for TextInputState<'_> {
      .visit_field::<flatbuffers::ForwardsUOffset<&str>>("text_before_cursor", Self::VT_TEXT_BEFORE_CURSOR, false)?
      .visit_field::<bool>("text_before_cursor_at_start", Self::VT_TEXT_BEFORE_CURSOR_AT_START, false)?
      .visit_field::<TextInputEnterAction>("enter_action", Self::VT_ENTER_ACTION, false)?
+     .visit_field::<u64>("selection_serial", Self::VT_SELECTION_SERIAL, false)?
+     .visit_field::<bool>("selection_editable", Self::VT_SELECTION_EDITABLE, false)?
+     .visit_field::<bool>("has_selection_rect", Self::VT_HAS_SELECTION_RECT, false)?
+     .visit_field::<i32>("selection_x", Self::VT_SELECTION_X, false)?
+     .visit_field::<i32>("selection_y", Self::VT_SELECTION_Y, false)?
+     .visit_field::<i32>("selection_width", Self::VT_SELECTION_WIDTH, false)?
+     .visit_field::<i32>("selection_height", Self::VT_SELECTION_HEIGHT, false)?
      .finish();
     Ok(())
   }
@@ -9603,6 +9705,13 @@ pub struct TextInputStateArgs<'a> {
     pub text_before_cursor: Option<flatbuffers::WIPOffset<&'a str>>,
     pub text_before_cursor_at_start: bool,
     pub enter_action: TextInputEnterAction,
+    pub selection_serial: u64,
+    pub selection_editable: bool,
+    pub has_selection_rect: bool,
+    pub selection_x: i32,
+    pub selection_y: i32,
+    pub selection_width: i32,
+    pub selection_height: i32,
 }
 impl<'a> Default for TextInputStateArgs<'a> {
   #[inline]
@@ -9618,6 +9727,13 @@ impl<'a> Default for TextInputStateArgs<'a> {
       text_before_cursor: None,
       text_before_cursor_at_start: false,
       enter_action: TextInputEnterAction::Default,
+      selection_serial: 0,
+      selection_editable: false,
+      has_selection_rect: false,
+      selection_x: 0,
+      selection_y: 0,
+      selection_width: 0,
+      selection_height: 0,
     }
   }
 }
@@ -9668,6 +9784,34 @@ impl<'a: 'b, 'b, A: flatbuffers::Allocator + 'a> TextInputStateBuilder<'a, 'b, A
     self.fbb_.push_slot::<TextInputEnterAction>(TextInputState::VT_ENTER_ACTION, enter_action, TextInputEnterAction::Default);
   }
   #[inline]
+  pub fn add_selection_serial(&mut self, selection_serial: u64) {
+    self.fbb_.push_slot::<u64>(TextInputState::VT_SELECTION_SERIAL, selection_serial, 0);
+  }
+  #[inline]
+  pub fn add_selection_editable(&mut self, selection_editable: bool) {
+    self.fbb_.push_slot::<bool>(TextInputState::VT_SELECTION_EDITABLE, selection_editable, false);
+  }
+  #[inline]
+  pub fn add_has_selection_rect(&mut self, has_selection_rect: bool) {
+    self.fbb_.push_slot::<bool>(TextInputState::VT_HAS_SELECTION_RECT, has_selection_rect, false);
+  }
+  #[inline]
+  pub fn add_selection_x(&mut self, selection_x: i32) {
+    self.fbb_.push_slot::<i32>(TextInputState::VT_SELECTION_X, selection_x, 0);
+  }
+  #[inline]
+  pub fn add_selection_y(&mut self, selection_y: i32) {
+    self.fbb_.push_slot::<i32>(TextInputState::VT_SELECTION_Y, selection_y, 0);
+  }
+  #[inline]
+  pub fn add_selection_width(&mut self, selection_width: i32) {
+    self.fbb_.push_slot::<i32>(TextInputState::VT_SELECTION_WIDTH, selection_width, 0);
+  }
+  #[inline]
+  pub fn add_selection_height(&mut self, selection_height: i32) {
+    self.fbb_.push_slot::<i32>(TextInputState::VT_SELECTION_HEIGHT, selection_height, 0);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut flatbuffers::FlatBufferBuilder<'a, A>) -> TextInputStateBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     TextInputStateBuilder {
@@ -9695,6 +9839,13 @@ impl core::fmt::Debug for TextInputState<'_> {
       ds.field("text_before_cursor", &self.text_before_cursor());
       ds.field("text_before_cursor_at_start", &self.text_before_cursor_at_start());
       ds.field("enter_action", &self.enter_action());
+      ds.field("selection_serial", &self.selection_serial());
+      ds.field("selection_editable", &self.selection_editable());
+      ds.field("has_selection_rect", &self.has_selection_rect());
+      ds.field("selection_x", &self.selection_x());
+      ds.field("selection_y", &self.selection_y());
+      ds.field("selection_width", &self.selection_width());
+      ds.field("selection_height", &self.selection_height());
       ds.finish()
   }
 }

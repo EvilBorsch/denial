@@ -27,6 +27,8 @@ test-portal: cargo test of denial-portal and of the shared library under
 EB_WORK (default ~/work-denial-deniald) holds the Cargo target directory,
 EB_JOBS (default 8) the job count. The binary reports eb.g<commit> as its
 build (deniald --version); EB_BUILD_IDENTITY overrides that.
+DENIAL_AARCH64_RUSTFLAGS (default -C target-feature=+lse,+aes,+crc) sets the
+instructions the build may use beyond ARMv8.0.
 USAGE
     exit 2
 }
@@ -47,6 +49,10 @@ command -v cargo >/dev/null || { printf 'cargo (rustup) is required\n' >&2; exit
 DENIAL_ARM64_SYSROOT="$SYSROOT"
 export DENIAL_ARM64_SYSROOT
 denial_arch_configure aarch64
+# These packages serve one tablet (Snapdragon SM8750), so the build may use
+# the atomics, AES and CRC instructions its cores have: Stagecraft picks its
+# AES and CRC hashers at compile time. DENIAL_AARCH64_RUSTFLAGS overrides it.
+export DENIAL_AARCH64_RUSTFLAGS="${DENIAL_AARCH64_RUSTFLAGS--C target-feature=+lse,+aes,+crc}"
 denial_cross_configure_rust
 export CARGO_TARGET_DIR="$WORK/target"
 mkdir -p "$CARGO_TARGET_DIR"

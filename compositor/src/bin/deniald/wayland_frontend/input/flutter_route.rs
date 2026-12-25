@@ -21,7 +21,10 @@ pub(super) fn apply_touch_gesture_update(
 /// ownership to Flutter, silently retiring their Smithay touch slots, and
 /// emitting per-instance `denial_widget_v1.cancel_touch` without client-wide
 /// `wl_touch.cancel`.
-pub(in super::super) fn claim_widget_touch(state: &mut RuntimeState, target_widget_id: u64) -> bool {
+pub(in super::super) fn claim_widget_touch(
+    state: &mut RuntimeState,
+    target_widget_id: u64,
+) -> bool {
     let (claimed, touch) = {
         let frontend = state.frontend_mut();
         let claimed: Vec<(i32, u64)> = frontend
@@ -103,7 +106,11 @@ pub(in super::super) fn cancel_captured_touch_routes(
             for &slot in &widget_slots {
                 frontend.client_touch_routes.remove(&slot);
                 frontend.edge_swipe_candidates.remove(&slot);
-                if frontend.flutter_observed_touch_slots.remove(&slot).is_some() {
+                if frontend
+                    .flutter_observed_touch_slots
+                    .remove(&slot)
+                    .is_some()
+                {
                     frontend.flutter_touch_slots.insert(slot);
                 }
             }
@@ -362,7 +369,7 @@ pub(super) fn process_flutter_input_event(
             let serial = SERIAL_COUNTER.next_serial();
             let slot = i32::from(touch_event.slot());
             state.frontend_mut().edge_swipe_candidates.remove(&slot);
-            let (position, scene_position, software_keyboard_touch, deck_touch) = {
+            let (position, scene_position, software_keyboard_touch, deck_origin) = {
                 let frontend = state.frontend_mut();
                 let position = {
                     let (bounds, transform) = touch_mapping
@@ -370,15 +377,20 @@ pub(super) fn process_flutter_input_event(
                     output_bound_absolute_position(touch_event, bounds, transform)
                 };
                 let scene_position = position - frontend.atlas_origin;
-                let deck_touch = frontend.input_deck_output.is_some_and(|id| {
-                    frontend.outputs.iter().any(|output| {
-                        output.id == id
-                            && output.logical_geometry.contains(Point::from((
-                                position.x.floor() as i32,
-                                position.y.floor() as i32,
-                            )))
-                    })
+                let deck_origin = frontend.input_deck_output.and_then(|id| {
+                    frontend
+                        .outputs
+                        .iter()
+                        .find(|output| {
+                            output.id == id
+                                && output.logical_geometry.contains(Point::from((
+                                    position.x.floor() as i32,
+                                    position.y.floor() as i32,
+                                )))
+                        })
+                        .map(|output| output.logical_geometry.loc.to_f64())
                 });
+                let deck_touch = deck_origin.is_some();
                 if !deck_touch {
                     frontend.set_pointer_cursor_visible(false);
                 }
@@ -390,9 +402,10 @@ pub(super) fn process_flutter_input_event(
                             frontend.input_layout.as_ref(),
                             scene_position,
                         ),
-                    deck_touch,
+                    deck_origin,
                 )
             };
+            let deck_touch = deck_origin.is_some();
             if !deck_touch
                 && !software_keyboard_touch
                 && !secure_locked
@@ -400,7 +413,11 @@ pub(super) fn process_flutter_input_event(
             {
                 return true;
             }
-            if deck_touch && !secure_locked {
+            let palm = deck_origin.is_some_and(|origin| {
+                let at = position - origin;
+                state.input_deck.on_palm_rest(at.x, at.y)
+            });
+            if deck_touch && !palm && !secure_locked {
                 let directions = swipe_tracking(state, None);
                 let update = state.input_deck.screen_gestures.down(
                     slot,
@@ -462,9 +479,7 @@ pub(super) fn process_flutter_input_event(
                 InputTarget::Flutter
             } else if secure_locked {
                 state.frontend_mut().locked_input_target(position)
-            } else if !flush_clients
-                && let Some(target) = precomputed_target
-            {
+            } else if !flush_clients && let Some(target) = precomputed_target {
                 target
             } else {
                 state.frontend_mut().input_target(position)
@@ -490,6 +505,17 @@ pub(super) fn process_flutter_input_event(
                     false
                 }
                 InputTarget::Client(mut route) => {
+                    if state
+                        .wayland
+                        .as_ref()
+                        .and_then(|frontend| frontend.input_layout.as_ref())
+                        .is_some_and(InputLayoutSnapshot::observes_client_pointer_presses)
+                    {
+                        state.queue_shell_action(
+                            super::super::super::wire::ShellAction::ClientPointerPressed,
+                            None,
+                        );
+                    }
                     let touch = state
                         .frontend()
                         .seat
@@ -582,7 +608,9 @@ pub(super) fn process_flutter_input_event(
                             frontend.edge_swipe_candidates.insert(slot, candidate);
                         }
                         if let Some(widget_id) = shared_widget_id {
-                            frontend.flutter_observed_touch_slots.insert(slot, widget_id);
+                            frontend
+                                .flutter_observed_touch_slots
+                                .insert(slot, widget_id);
                         }
                         frontend.atlas_scale
                     };
@@ -877,11 +905,7 @@ pub(super) fn process_flutter_input_event(
                                 retire_slots.push(Some(other_slot as u32).into());
                             }
                         }
-                        denial_core::touch_grab::retire_touch_slots(
-                            &touch,
-                            state,
-                            &retire_slots,
-                        );
+                        denial_core::touch_grab::retire_touch_slots(&touch, state, &retire_slots);
                         let frontend = state.frontend_mut();
                         if frontend.client_touch_routes.is_empty() {
                             frontend.client_touch_frame_pending = false;
@@ -1246,42 +1270,57 @@ pub(super) fn pointer_constraint_reactivation_suppressed(
         .is_some_and(|frontend| frontend.pointer_constraint_released_for_surface(surface))
 }
 
-fn route_super_scrolling_layout_wheel<B: InputBackend, E: PointerAxisEvent<B>>(
+/// A wheel turned with a chord a shortcut names. The layout scrolls by as
+/// much as the wheel turned; anything else happens once per step.
+fn route_wheel_shortcut<B: InputBackend, E: PointerAxisEvent<B>>(
     state: &mut RuntimeState,
     event: &E,
 ) -> bool {
-    if event.source() != AxisSource::Wheel
-        || state.secure_session_locked()
-        || !state.native_escape_shortcut.super_pressed()
-    {
+    if event.source() != AxisSource::Wheel || state.secure_session_locked() {
         return false;
     }
-    let shell_owns_scene = state
+    let steps = |axis| {
+        event
+            .amount_v120(axis)
+            .map(|v120| v120 / V120_UNITS_PER_WHEEL_STEP)
+            .or_else(|| event.amount(axis).map(|angle| angle / WHEEL_ANGLE_PER_STEP))
+            .unwrap_or(0.0)
+    };
+    let Some((wheel, steps)) = wheel_turn(steps(Axis::Horizontal), steps(Axis::Vertical)) else {
+        return false;
+    };
+    let recording = state
         .wayland
         .as_ref()
-        .and_then(|frontend| frontend.input_layout.as_ref())
-        .is_some_and(InputLayoutSnapshot::exclusive_shell);
-    if shell_owns_scene {
-        return false;
+        .is_some_and(|frontend| frontend.shortcut_recording.listening());
+    if recording {
+        let taken = intercept_pointer_shortcut(state, wheel, true);
+        return intercept_pointer_shortcut(state, wheel, false) || taken;
     }
-    let vertical_delta = logical_axis_scroll_delta(
-        AxisSource::Wheel,
-        event.amount(Axis::Vertical),
-        event.amount_v120(Axis::Vertical),
-        1.0,
-    );
-    if vertical_delta == 0.0
-        || !state
+    let Some(disposition) = state.native_escape_shortcut.peek(wheel) else {
+        return false;
+    };
+    if !disposition.survives_shortcuts_inhibit()
+        && state
             .wayland
             .as_ref()
-            .is_some_and(WaylandFrontend::can_scroll_layout_horizontally)
+            .is_some_and(|frontend| frontend.shortcuts_inhibit.active())
     {
         return false;
     }
-
+    if let ShortcutDisposition::RequestScrollLayout { up } = disposition {
+        let handled = scroll_layout_by_wheel_steps(state, up, steps);
+        if handled {
+            state.native_escape_shortcut.note_pointer_axis();
+        }
+        return handled;
+    }
+    // A chord with Super is one from its first movement on.
     state.native_escape_shortcut.note_pointer_axis();
-    update_mouse_wheel_layout_scroll(state, vertical_delta);
-    finish_horizontal_layout_scroll(state, false, None);
+    for _ in 0..state.native_escape_shortcut.turn_wheel(wheel, steps) {
+        intercept_pointer_shortcut(state, wheel, true);
+        intercept_pointer_shortcut(state, wheel, false);
+    }
     true
 }
 
@@ -1289,7 +1328,7 @@ pub(super) fn route_pointer_axis<B: InputBackend, E: PointerAxisEvent<B>>(
     state: &mut RuntimeState,
     event: &E,
 ) {
-    if route_super_scrolling_layout_wheel(state, event) {
+    if route_wheel_shortcut(state, event) {
         return;
     }
     let source = event.source();
@@ -1565,6 +1604,9 @@ pub(super) fn begin_local_super_pointer_grab(
     };
     if !super::super::window_management::activate_local_flutter_window(state, region.window_id) {
         return false;
+    }
+    if matches!(action, SuperPointerAction::Move) {
+        state.frontend_mut().queue_drag_position(position);
     }
     super::super::window_management::queue_local_flutter_window_placement(
         state,
@@ -1945,7 +1987,10 @@ pub(super) fn begin_super_pointer_grab(
     if route.region.geometry_locked() {
         return false;
     }
-    release_client_geometry_for_shell_grab(state, &window);
+    let layout_managed = state.frontend().window_is_layout_managed(&window);
+    if layout_managed || matches!(action, SuperPointerAction::Resize) {
+        release_client_geometry_for_shell_grab(state, &window);
+    }
     let layout_managed = state.frontend().window_is_layout_managed(&window);
     if layout_managed {
         let (position, geometry) = {
@@ -2025,16 +2070,26 @@ pub(super) fn begin_super_pointer_grab(
         .expect("seat has no pointer");
     match action {
         SuperPointerAction::Move => {
-            super::super::queue_window_placement(
-                state,
-                &window,
-                geometry,
-                WindowPlacementPhase::Begin,
-                WindowPlacementChange::Move,
-            );
+            let pending_restore =
+                super::super::window_management::deferred_move_restore(state.frontend(), &window);
+            if pending_restore.is_none() {
+                state.frontend_mut().queue_drag_position(position);
+                super::super::queue_window_placement(
+                    state,
+                    &window,
+                    geometry,
+                    WindowPlacementPhase::Begin,
+                    WindowPlacementChange::Move,
+                );
+            }
             pointer.set_grab(
                 state,
-                MoveSurfaceGrab::new_compositor(start_data, window, initial_location),
+                MoveSurfaceGrab::new_compositor(
+                    start_data,
+                    window,
+                    initial_location,
+                    pending_restore,
+                ),
                 serial,
                 Focus::Clear,
             );
@@ -2190,7 +2245,10 @@ pub(in super::super) fn begin_shell_window_grab(
                 return false;
             }
         }
-        release_client_geometry_for_shell_grab(state, &window);
+        let layout_managed = state.frontend().window_is_layout_managed(&window);
+        if layout_managed || edges.is_some() {
+            release_client_geometry_for_shell_grab(state, &window);
+        }
         let frontend = state.frontend();
         let geometry = frontend.window_geometry_target(&window);
         if frontend.window_is_layout_managed(&window) {
@@ -2243,6 +2301,9 @@ pub(in super::super) fn begin_shell_window_grab(
     }
     match target {
         Target::Local(geometry) => {
+            if edges.is_none() {
+                state.frontend_mut().queue_drag_position(press.location);
+            }
             super::super::window_management::queue_local_flutter_window_placement(
                 state,
                 window_id,
@@ -2291,21 +2352,42 @@ pub(in super::super) fn begin_shell_window_grab(
             state
                 .frontend_mut()
                 .set_compositor_pointer_grab_active(true);
-            super::super::queue_window_placement(
-                state,
-                &window,
-                geometry,
-                WindowPlacementPhase::Begin,
-                change,
-            );
             match edges {
-                None => pointer.set_grab(
-                    state,
-                    MoveSurfaceGrab::new_compositor(start_data, window, location),
-                    serial,
-                    Focus::Clear,
-                ),
+                None => {
+                    let pending_restore = super::super::window_management::deferred_move_restore(
+                        state.frontend(),
+                        &window,
+                    );
+                    if pending_restore.is_none() {
+                        state.frontend_mut().queue_drag_position(press.location);
+                        super::super::queue_window_placement(
+                            state,
+                            &window,
+                            geometry,
+                            WindowPlacementPhase::Begin,
+                            change,
+                        );
+                    }
+                    pointer.set_grab(
+                        state,
+                        MoveSurfaceGrab::new_compositor(
+                            start_data,
+                            window,
+                            location,
+                            pending_restore,
+                        ),
+                        serial,
+                        Focus::Clear,
+                    );
+                }
                 Some(edges) => {
+                    super::super::queue_window_placement(
+                        state,
+                        &window,
+                        geometry,
+                        WindowPlacementPhase::Begin,
+                        change,
+                    );
                     state.frontend().prepare_window_interactive_resize(
                         &window,
                         geometry.size,
@@ -2405,6 +2487,11 @@ pub(in super::super) fn route_pointer_button(
         button_code,
         button_state,
     ) {
+        return true;
+    }
+    if is_shortcut_button(button_code)
+        && intercept_pointer_shortcut(state, button_code, button_state == ButtonState::Pressed)
+    {
         return true;
     }
     let pointer = state
@@ -2606,9 +2693,11 @@ pub(in super::super) fn route_pointer_button(
             {
                 let frontend = state.frontend_mut();
                 if let Some(widget_id) = route.widget_id {
-                    frontend
-                        .widgets
-                        .note_input_serial(widget_id, serial, std::time::Instant::now());
+                    frontend.widgets.note_input_serial(
+                        widget_id,
+                        serial,
+                        std::time::Instant::now(),
+                    );
                 }
                 frontend.remember_client_pointer_press(route, serial, button_code);
                 if !pointer_grabbed {
@@ -2819,9 +2908,7 @@ mod tests {
                 .unwrap();
             let constraints = client
                 .create_resource::<ZwpPointerConstraintsV1, _, ConstraintTestState>(
-                    &handle,
-                    1,
-                    GlobalData,
+                    &handle, 1, GlobalData,
                 )
                 .unwrap();
 
@@ -2848,7 +2935,10 @@ mod tests {
             bind.push(3);
             send(&mut writer, &bind);
             // wl_compositor.create_surface(id=4)
-            send(&mut writer, &[compositor.id().protocol_id(), 12_u32 << 16, 4]);
+            send(
+                &mut writer,
+                &[compositor.id().protocol_id(), 12_u32 << 16, 4],
+            );
             // wl_seat(3).get_pointer(id=5)
             send(&mut writer, &[3, 12_u32 << 16, 5]);
             // zwp_pointer_constraints_v1.lock_pointer(id=6, surface=4, pointer=5, region=0, lifetime=2)
@@ -2873,7 +2963,10 @@ mod tests {
             let was_active = with_pointer_constraint(&surface, &pointer, |constraint| {
                 constraint.is_some_and(|c| c.is_active())
             });
-            assert!(was_active, "lock_pointer constraint must be created and active");
+            assert!(
+                was_active,
+                "lock_pointer constraint must be created and active"
+            );
             let focus = Some((surface.clone(), Point::from((0.0, 0.0))));
             pointer.motion(
                 &mut state,

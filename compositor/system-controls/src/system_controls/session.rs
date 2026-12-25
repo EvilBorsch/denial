@@ -748,4 +748,16 @@ mod tests {
         assert!(!marker.exists());
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn block_inhibited_tokens_match_sleep_exactly() {
+        let holds_sleep = |inhibited| LogindBlocks::parse(inhibited).sleep;
+        assert!(!holds_sleep(""));
+        assert!(!holds_sleep("handle-power-key"));
+        assert!(!holds_sleep("handle-suspend-key"));
+        assert!(!holds_sleep("shutdown:idle:sleep-mode"));
+        assert!(holds_sleep("sleep"));
+        assert!(holds_sleep("shutdown:sleep:idle"));
+        assert!(holds_sleep("handle-power-key:sleep"));
+    }
 }

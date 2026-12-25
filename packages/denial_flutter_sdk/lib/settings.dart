@@ -62,11 +62,15 @@ export 'src/settings/settings_store.dart'
         SettingsStore;
 export 'src/settings/shell_settings.dart'
     show
+        AlwaysOnContent,
         ClipboardTrayEdge,
         DesktopColorSchemePreference,
         DesktopWindowLayout,
         LockClockStyle,
+        LiveWallpaperPlaces,
         LockPadSide,
+        LockWallpaperPlacement,
+        LockShortcut,
         MinimizedWindowPlacement,
         MobileShadeStyle,
         ScrollingLayoutWheelUpDirection,
@@ -81,6 +85,8 @@ export 'src/settings/shell_settings.dart'
         ShellLocalePreference,
         ShellLocalizationSettings,
         ShellLockScreenSettings,
+        ShellNightLightSchedule,
+        ShellNightLightSettings,
         ShellOskSettings,
         ShellOverlaySettings,
         ShellOverlaySurface,
@@ -111,6 +117,12 @@ export 'src/settings/shell_settings.dart'
         scrollingLayoutWheelSpeedDefault,
         scrollingLayoutWheelSpeedMaximum,
         scrollingLayoutWheelSpeedMinimum,
+        alarmVolumeDefault,
+        alarmVolumeMinimum,
+        notificationVolumeDefault,
+        ringVolumeDefault,
+        ringVolumeMaximum,
+        ringVolumeMinimum,
         vibrationStrengthDefault,
         vibrationStrengthMaximum,
         vibrationStrengthMinimum;

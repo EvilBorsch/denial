@@ -79,6 +79,8 @@ const APPLICATION_ENVIRONMENT_REMOVALS: &[&str] = &[
     "SYSTEMD_EXEC_PID",
     "DENIAL_NO_RT",
     "DENIAL_NO_VULKAN",
+    "DENIAL_GPU_CACHE_DIR",
+    "DENIAL_INTERNAL_MESA_SHADER_CACHE",
     "DENIAL_LAUNCH_REQUEST_ID",
     "DENIA_LAUNCH_REQUEST_ID",
     "DENIAL_SOCKET",
@@ -430,6 +432,36 @@ impl SystemCommandHandler {
         self.dispatch_launch(launch, !shell, activation_token, "shortcut")
     }
 
+    /// Starts the camera that shows over the lock screen, from the system's
+    /// own desktop entry for `app` and no other. A refusal is reported too.
+    pub(super) fn start_lock_camera(
+        &self,
+        app: String,
+        report: crate::lock_camera::StartReport,
+    ) -> Result<(), DispatchError> {
+        let launcher = self.clone_launch_context();
+        dispatch_application_launch(move || {
+            let started = crate::lock_camera::command(&app).and_then(|arguments| {
+                let launch = PendingApplicationLaunch {
+                    arguments,
+                    desktop_file_id: Some(format!("{app}.desktop")),
+                    launch_request_id: None,
+                };
+                launcher
+                    .run_launch(launch, false, None, "lock screen camera")
+                    .map_err(|error| error.to_string())
+            });
+            match started {
+                Ok(pid) => report.started(pid),
+                Err(error) => {
+                    warn!(app, error, "the camera cannot show over the lock screen");
+                    report.failed();
+                }
+            }
+            crate::loop_wake::wake();
+        })
+    }
+
     fn dispatch_launch(
         &self,
         launch: PendingApplicationLaunch,
@@ -457,7 +489,7 @@ impl SystemCommandHandler {
         expand_home: bool,
         activation_token: Option<&str>,
         source: &'static str,
-    ) -> Result<(), DispatchError> {
+    ) -> Result<u32, DispatchError> {
         let session = self.session_environment()?;
         if expand_home {
             expand_shortcut_program_home(&mut launch.arguments[0]);
@@ -478,7 +510,7 @@ impl SystemCommandHandler {
             source,
             "launched application"
         );
-        Ok(())
+        Ok(pid)
     }
 
     fn clone_launch_context(&self) -> Self {
@@ -814,11 +846,15 @@ fn launch_application(
         .desktop_file_id
         .unwrap_or(&launch.arguments[0])
         .to_owned();
+    let strip_internal_mesa_shader_cache =
+        std::env::var_os("DENIAL_INTERNAL_MESA_SHADER_CACHE")
+            .is_some_and(|value| !value.is_empty() && value != "0");
     let mut command = application_command(
         launch,
         session,
         std::env::var_os("QT_QPA_PLATFORMTHEME").as_deref(),
         discovered_xmodifiers.as_deref().map(OsStr::new),
+        strip_internal_mesa_shader_cache,
     );
     let child = command.spawn().map_err(DispatchError::Spawn)?;
     let pid = child.id();
@@ -934,6 +970,7 @@ mod startup_launch_tests {
             &session,
             None,
             None,
+            false,
         );
         let output = command.stdout(Stdio::piped()).output();
         // SAFETY: restores this thread's own mask saved above.
@@ -977,6 +1014,7 @@ mod startup_launch_tests {
             &session,
             None,
             None,
+            false,
         );
         let child = match command.stdout(Stdio::piped()).spawn() {
             Ok(child) => child,
@@ -999,6 +1037,48 @@ mod startup_launch_tests {
         assert_eq!(fields[3], pid, "session");
         assert_eq!(fields[4], "0", "controlling terminal");
     }
+
+    #[test]
+    fn application_command_strips_denial_gpu_cache_and_internal_mesa_cache_only() {
+        let arguments = [String::from("true")];
+        let session = SessionEnvironment {
+            wayland_display: OsStr::new("wayland-test"),
+            x11_display: None,
+            output_control_socket: None,
+            cursor_size: 24,
+            application: Default::default(),
+        };
+        let launch = ApplicationLaunch {
+            arguments: &arguments,
+            desktop_file_id: None,
+            launch_request_id: None,
+            activation_token: None,
+        };
+
+        let internal = application_command(
+            ApplicationLaunch { ..launch },
+            &session,
+            None,
+            None,
+            true,
+        );
+        let internal_envs = internal
+            .get_envs()
+            .map(|(key, value)| (key.to_owned(), value.map(OsStr::to_owned)))
+            .collect::<Vec<_>>();
+        assert!(internal_envs.contains(&(OsString::from("DENIAL_GPU_CACHE_DIR"), None)));
+        assert!(internal_envs.contains(&(OsString::from("DENIAL_INTERNAL_MESA_SHADER_CACHE"), None)));
+        assert!(internal_envs.contains(&(OsString::from("MESA_SHADER_CACHE_DIR"), None)));
+
+        let explicit = application_command(launch, &session, None, None, false);
+        let explicit_envs = explicit
+            .get_envs()
+            .map(|(key, value)| (key.to_owned(), value.map(OsStr::to_owned)))
+            .collect::<Vec<_>>();
+        assert!(explicit_envs.contains(&(OsString::from("DENIAL_GPU_CACHE_DIR"), None)));
+        assert!(explicit_envs.contains(&(OsString::from("DENIAL_INTERNAL_MESA_SHADER_CACHE"), None)));
+        assert!(!explicit_envs.iter().any(|(key, _)| key == "MESA_SHADER_CACHE_DIR"));
+    }
 }
 
 fn application_command(
@@ -1006,6 +1086,7 @@ fn application_command(
     session: &SessionEnvironment<'_>,
     qt_platform_theme: Option<&OsStr>,
     discovered_xmodifiers: Option<&OsStr>,
+    strip_internal_mesa_shader_cache: bool,
 ) -> Command {
     let ApplicationLaunch {
         arguments,
@@ -1044,6 +1125,12 @@ fn application_command(
         .stderr(Stdio::null());
     for variable in APPLICATION_ENVIRONMENT_REMOVALS {
         command.env_remove(variable);
+    }
+    if strip_internal_mesa_shader_cache {
+        // denial-session redirected Mesa's shader cache to an unencrypted
+        // compositor cache directory for deniald. Keep launched user apps on
+        // their own encrypted $HOME/.cache after unlock.
+        command.env_remove("MESA_SHADER_CACHE_DIR");
     }
     if let Some(display) = x11_display {
         command.env("DISPLAY", display);
@@ -1327,7 +1414,8 @@ fn reap_children(receiver: Receiver<TrackedChild>, arrivals: &OwnedFd) {
     }
 }
 
-fn open_pidfd(pid: u32) -> Option<OwnedFd> {
+/// Turns readable when the child `pid`, not reaped yet, ends.
+pub(crate) fn open_pidfd(pid: u32) -> Option<OwnedFd> {
     // SAFETY: pidfd_open takes a PID and flags and returns a new descriptor
     // or -1. The child is not reaped yet, so its PID cannot have been reused.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
@@ -1335,7 +1423,7 @@ fn open_pidfd(pid: u32) -> Option<OwnedFd> {
         // SAFETY: a nonnegative result is a new descriptor owned only here.
         Ok(fd) if fd >= 0 => Some(unsafe { OwnedFd::from_raw_fd(fd) }),
         _ => {
-            warn!(pid, error = %io::Error::last_os_error(), "could not watch application process exit");
+            warn!(pid, error = %io::Error::last_os_error(), "could not watch a process exit");
             None
         }
     }

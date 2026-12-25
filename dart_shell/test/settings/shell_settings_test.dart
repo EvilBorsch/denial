@@ -52,6 +52,7 @@ void main() {
         windowTransparencyAccepted: true,
         cursorSize: 44,
         homeLabelSize: 16,
+        homeIconScale: 0.8,
         cursorThemeId: 'imported-theme-sha256',
         allowClientCursorSurfaces: false,
       ),
@@ -88,6 +89,7 @@ void main() {
         clockStyle: LockClockStyle.editorial,
         clockScale: 1.15,
         showSystemStatus: false,
+        showClockBattery: false,
       ),
       power: ShellPowerSettings(
         powerButtonAction: PowerButtonAction.hibernate,
@@ -356,6 +358,7 @@ void main() {
         'panelOpacity': 0.01,
         'cursorSize': 400,
         'homeLabelSize': 400,
+        'homeIconScale': 0.1,
         'cursorThemeId': '\u0000invalid',
         'allowClientCursorSurfaces': 'sometimes',
       },
@@ -390,6 +393,7 @@ void main() {
     expect(settings.appearance.panelOpacity, ShellOpacity.minimumPanel);
     expect(settings.appearance.cursorSize, shellCursorMaximumSize);
     expect(settings.appearance.homeLabelSize, 18);
+    expect(settings.appearance.homeIconScale, 0.7);
     expect(settings.appearance.cursorThemeId, 'bibata_modern_ice');
     expect(settings.appearance.allowClientCursorSurfaces, isTrue);
     expect(settings.layout.windowLayout, DesktopWindowLayout.stacking);
@@ -471,6 +475,9 @@ void main() {
         'swipeVibration': true,
         'vibration': false,
         'vibrationStrength': 9,
+        'ringVolume': 0.65,
+        'notificationVolume': 0.25,
+        'alarmVolume': 0,
       },
     });
 
@@ -486,7 +493,30 @@ void main() {
     expect(settings.sound.swipeVibration, isTrue);
     expect(settings.sound.vibration, isFalse);
     expect(settings.sound.vibrationStrength, vibrationStrengthMaximum);
+    expect(settings.sound.ringVolume, 0.65);
+    expect(settings.sound.notificationVolume, 0.25);
+    expect(settings.sound.alarmVolume, alarmVolumeMinimum);
     expect(ShellSettings.fromJson(settings.toJson()), settings);
+  });
+
+  test('the phone screen stays on beside a monitor until set off', () {
+    expect(
+      ShellSettings.fromJson(const {}).power.phoneScreenWithMonitor,
+      isTrue,
+    );
+    for (final invalid in <Object?>[null, 0, 'false']) {
+      expect(
+        ShellSettings.fromJson(<String, dynamic>{
+          'power': <String, dynamic>{'phoneScreenWithMonitor': invalid},
+        }).power.phoneScreenWithMonitor,
+        isTrue,
+      );
+    }
+    final off = ShellSettings.fromJson(<String, dynamic>{
+      'power': <String, dynamic>{'phoneScreenWithMonitor': false},
+    });
+    expect(off.power.phoneScreenWithMonitor, isFalse);
+    expect(ShellSettings.fromJson(off.toJson()), off);
   });
 
   test('windows and the interface have roundness of their own', () {

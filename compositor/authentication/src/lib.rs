@@ -25,6 +25,7 @@ use std::error::Error;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;
 use std::io::{self, BufRead};
+use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -47,6 +48,8 @@ const MAX_PENDING_EVENTS: usize = 64;
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 const BASE_COOLDOWN: Duration = Duration::from_millis(750);
 const MAX_COOLDOWN: Duration = Duration::from_secs(30);
+/// After this many wrong fingers only a typed PIN or password unlocks.
+const FINGERPRINT_LIMIT: u32 = 5;
 
 const KIND_SYNC: u8 = 1;
 const KIND_LOCK: u8 = 2;
@@ -329,6 +332,13 @@ trait AuthenticationBackend: Send {
         conversation: &mut dyn FnMut(PromptStyle, &str) -> Option<SecureString>,
         cancelled: &dyn Fn() -> bool,
     ) -> BackendResult;
+    /// Whether [`Self::pass_on_pin`] has anyone to pass a PIN to.
+    fn takes_pins(&self) -> bool {
+        false
+    }
+    /// Gives a PIN that unlocked the session to the PAM modules set up for
+    /// it, such as a keyring's. Their answer changes nothing here.
+    fn pass_on_pin(&self, _username: &str, _pin: &SecureString) {}
 }
 
 struct UnavailableBackend {
@@ -434,6 +444,12 @@ struct PamBackend {
     service: CString,
 }
 
+/// The PAM service that gets the PIN once it unlocked the session. PINs are
+/// checked outside PAM, so a module that opens the user's keyring with what
+/// they typed never sees one otherwise. Denial ships no such service: an
+/// administrator adds it.
+const PIN_SERVICE: &CStr = c"denial-pin";
+
 impl PamBackend {
     fn load() -> Result<Self, String> {
         let service = configured_pam_service();
@@ -441,6 +457,40 @@ impl PamBackend {
             api: PamApi::load()?,
             service: CString::new(service).expect("validated PAM service contains no NUL"),
         })
+    }
+
+    /// Runs `service`'s authentication, then its account policy if asked.
+    /// None where PAM could not start.
+    fn run_authentication(
+        &self,
+        service: &CStr,
+        username: &CStr,
+        account_policy: bool,
+        context: &mut PamConversationContext<'_>,
+    ) -> Option<c_int> {
+        let adapter = PamConversation {
+            conv: Some(pam_conversation),
+            appdata_ptr: (context as *mut PamConversationContext<'_>).cast(),
+        };
+        let mut handle = ptr::null_mut();
+        // SAFETY: service, username, adapter and handle out-pointer remain live for pam_start.
+        let mut result =
+            unsafe { (self.api.start)(service.as_ptr(), username.as_ptr(), &adapter, &mut handle) };
+        if result != PAM_SUCCESS || handle.is_null() {
+            return None;
+        }
+        // SAFETY: handle is live until pam_end, which balances the successful
+        // pam_start exactly once.
+        unsafe {
+            (self.api.fail_delay)(handle, 0);
+            (self.api.set_item)(handle, PAM_TTY, c"denial".as_ptr().cast());
+            result = (self.api.authenticate)(handle, PAM_DISALLOW_NULL_AUTHTOK);
+            if account_policy && result == PAM_SUCCESS {
+                result = (self.api.account_management)(handle, PAM_SILENT);
+            }
+            (self.api.end)(handle, result);
+        }
+        Some(result)
     }
 }
 
@@ -672,40 +722,15 @@ impl AuthenticationBackend for PamBackend {
             conversation,
             cancelled,
         };
-        let adapter = PamConversation {
-            conv: Some(pam_conversation),
-            appdata_ptr: (&mut context as *mut PamConversationContext<'_>).cast(),
-        };
-        let mut handle = ptr::null_mut();
-        // SAFETY: service, username, adapter and handle out-pointer remain live for pam_start.
-        let mut result = unsafe {
-            (self.api.start)(
-                self.service.as_ptr(),
-                username.as_ptr(),
-                &adapter,
-                &mut handle,
-            )
-        };
-        if result != PAM_SUCCESS || handle.is_null() {
-            return if cancelled() {
+        let result = self.run_authentication(&self.service, &username, true, &mut context);
+        let was_cancelled = cancelled();
+        let Some(result) = result else {
+            return if was_cancelled {
                 BackendResult::Cancelled
             } else {
                 BackendResult::Error
             };
-        }
-
-        // SAFETY: handle is live until the balanced pam_end below.
-        unsafe {
-            (self.api.fail_delay)(handle, 0);
-            (self.api.set_item)(handle, PAM_TTY, c"denial".as_ptr().cast());
-            result = (self.api.authenticate)(handle, PAM_DISALLOW_NULL_AUTHTOK);
-            if result == PAM_SUCCESS {
-                result = (self.api.account_management)(handle, PAM_SILENT);
-            }
-        }
-        let was_cancelled = cancelled();
-        // SAFETY: balances the successful pam_start exactly once.
-        unsafe { (self.api.end)(handle, result) };
+        };
 
         if was_cancelled {
             BackendResult::Cancelled
@@ -722,6 +747,34 @@ impl AuthenticationBackend for PamBackend {
             BackendResult::Failure
         } else {
             BackendResult::Error
+        }
+    }
+
+    fn takes_pins(&self) -> bool {
+        // PAM answers an unknown service with its `other` one.
+        ["/etc/pam.d", "/usr/lib/pam.d"].iter().any(|directory| {
+            Path::new(directory)
+                .join(PIN_SERVICE.to_str().expect("an ASCII name"))
+                .exists()
+        })
+    }
+
+    fn pass_on_pin(&self, username: &str, pin: &SecureString) {
+        let Ok(username) = CString::new(username) else {
+            return;
+        };
+        let mut conversation = |style: PromptStyle, _message: &str| match style {
+            PromptStyle::EchoOff => Some(SecureString::new(pin.as_bytes())),
+            PromptStyle::Info | PromptStyle::Error => Some(SecureString::new(&[])),
+            _ => None,
+        };
+        let mut context = PamConversationContext {
+            conversation: &mut conversation,
+            cancelled: &|| false,
+        };
+        let result = self.run_authentication(PIN_SERVICE, &username, false, &mut context);
+        if result != Some(PAM_SUCCESS) {
+            warn!(?result, "the denial-pin PAM service did not take the PIN");
         }
     }
 }
@@ -871,6 +924,9 @@ struct AuthenticationState {
     generation: u64,
     lock_epoch: u64,
     fingerprint_unlock: Option<fingerprint::PendingUnlock>,
+    /// Wrong fingers since the last unlock, on the lock screen and for
+    /// applications alike; locking again does not clear them.
+    fingerprint_rejections: u32,
     next_attempt_id: u64,
     active_attempt_id: u64,
     next_prompt_sequence: u32,
@@ -886,7 +942,8 @@ struct AuthenticationState {
     /// A finger is on the sensor and a verification is in progress.
     fingerprint_scanning: bool,
     /// The reader has armed since deniald started, so the lock screen keeps
-    /// marking the sensor while it re-arms between scans.
+    /// marking the sensor while it re-arms between scans, until fprintd
+    /// answers that no print is enrolled or no reader is left.
     fingerprint_known: bool,
     /// A verification has ended with an answer from the reader (armed or
     /// not) since deniald started; until then `fingerprint_known` is unknown
@@ -929,9 +986,20 @@ struct AuthenticationState {
 
 impl AuthenticationState {
     /// Fingerprints unlock only behind a PIN, the switch alone is not
-    /// enough, and only once a PIN or password unlocked since the start.
+    /// enough, only once a PIN or password unlocked since the start, and
+    /// not after too many wrong fingers.
     fn fingerprint_allowed(&self) -> bool {
+        self.fingerprint_configured() && self.fingerprint_rejections < FINGERPRINT_LIMIT
+    }
+
+    fn fingerprint_configured(&self) -> bool {
         self.fingerprint_enabled && self.pin_length > 0 && self.typed_since_start
+    }
+
+    /// Fingerprint unlock is on, but after too many wrong fingers it waits
+    /// for a typed unlock; until then any finger only opens the keypad.
+    fn fingerprint_exhausted(&self) -> bool {
+        self.fingerprint_configured() && self.fingerprint_rejections >= FINGERPRINT_LIMIT
     }
 
     /// Fingerprint unlock is on but waits for the first typed unlock.
@@ -944,8 +1012,12 @@ struct SharedAuthentication {
     haptics: std::sync::OnceLock<crate::haptics::HapticsClient>,
     locked: AtomicBool,
     security_gate_locked: AtomicBool,
+    /// logind took `LockedHint` as true: apps can read that it is locked.
+    locked_hint_published: AtomicBool,
     events_pending: AtomicBool,
     fingerprint_unlock_pending: AtomicBool,
+    /// A finger asked for the PIN: the screen has to light for the keypad.
+    fingerprint_pin_wake: AtomicBool,
     state: Mutex<AuthenticationState>,
     condition: Condvar,
     /// Wakes the logind worker when the lock state changes or it must stop.
@@ -1064,8 +1136,10 @@ impl AuthenticationController {
             haptics: std::sync::OnceLock::new(),
             locked: AtomicBool::new(start_locked),
             security_gate_locked: AtomicBool::new(start_locked),
+            locked_hint_published: AtomicBool::new(false),
             events_pending: AtomicBool::new(false),
             fingerprint_unlock_pending: AtomicBool::new(false),
+            fingerprint_pin_wake: AtomicBool::new(false),
             changed: denial_platform::wakeup::Wakeup::new()?,
             capability_stop: denial_platform::wakeup::Wakeup::new()?,
             fingerprint_changed: denial_platform::wakeup::Wakeup::new()?,
@@ -1076,6 +1150,7 @@ impl AuthenticationController {
                 generation: 0,
                 lock_epoch: 0,
                 fingerprint_unlock: None,
+                fingerprint_rejections: 0,
                 next_attempt_id: 1,
                 active_attempt_id: 0,
                 next_prompt_sequence: 1,
@@ -1163,8 +1238,24 @@ impl AuthenticationController {
             .load(Ordering::Acquire)
     }
 
+    /// Whether a finger asked for the PIN since the last call, after too many
+    /// wrong ones: the screen wakes to show the keypad.
+    pub fn take_fingerprint_pin_wake(&self) -> bool {
+        self.shared.fingerprint_pin_wake.load(Ordering::Relaxed)
+            && self
+                .shared
+                .fingerprint_pin_wake
+                .swap(false, Ordering::AcqRel)
+    }
+
     pub fn security_gate_locked(&self) -> bool {
         self.locked() || self.shared.security_gate_locked.load(Ordering::Acquire)
+    }
+
+    /// Whether logind tells every program that the session is locked. An app
+    /// that keeps to itself while it is must not start before.
+    pub fn locked_hint_published(&self) -> bool {
+        self.shared.locked_hint_published.load(Ordering::Acquire)
     }
 
     pub fn acknowledge_unlocked_boundary(&self) {
@@ -1264,7 +1355,7 @@ impl AuthenticationController {
     pub fn fingerprint_marked(&self) -> bool {
         let state = lock_unpoisoned(&self.shared.state);
         (state.fingerprint_known || !state.fingerprint_tried)
-            && state.fingerprint_allowed()
+            && state.fingerprint_configured()
             && state.fingerprint_sensor.is_some()
     }
 
@@ -1587,8 +1678,16 @@ fn run_authentication_worker(
         };
 
         let conversation_shared = Arc::clone(shared);
-        let mut conversation = move |style: PromptStyle, message: &str| {
-            converse(&conversation_shared, work, style, message)
+        let keeps_pin = !work.password_only && backend.takes_pins();
+        let mut typed_pin = None;
+        let mut conversation = |style: PromptStyle, message: &str| {
+            let response = converse(&conversation_shared, work, style, message);
+            if keeps_pin && style == PromptStyle::Pin {
+                typed_pin = response
+                    .as_ref()
+                    .map(|pin| SecureString::new(pin.as_bytes()));
+            }
+            response
         };
         let cancellation_shared = Arc::clone(shared);
         let cancelled = move || authentication_cancelled(&cancellation_shared, work.generation);
@@ -1614,7 +1713,7 @@ fn run_authentication_worker(
             }
         };
 
-        {
+        let success = {
             let mut state = lock_unpoisoned(&shared.state);
             let current = !state.stopping
                 && work.attempt_id == state.active_attempt_id
@@ -1627,8 +1726,10 @@ fn run_authentication_worker(
             state.prompt = None;
             state.response = None;
 
-            let first_typed = success && !state.typed_since_start;
+            let mut fingerprint_returns = success && !state.typed_since_start;
             if success {
+                fingerprint_returns |= state.fingerprint_exhausted();
+                state.fingerprint_rejections = 0;
                 state.typed_since_start = true;
                 // The record in the home is readable from now on.
                 state.credential_refresh = true;
@@ -1665,9 +1766,14 @@ fn run_authentication_worker(
                 state: snapshot_locked(shared, &state, Instant::now()),
                 message: String::new(),
             });
-            if first_typed {
+            if fingerprint_returns {
                 shared.push_event(credential_event(shared, &state));
             }
+            success
+        };
+        // Last: the session is open already, however long a keyring takes.
+        if let Some(pin) = typed_pin.filter(|_| success) {
+            backend.pass_on_pin(username, &pin);
         }
     }
 }
@@ -1761,11 +1867,12 @@ fn load_pin(
 /// What can unlock besides the password: the PIN length as the argument, and
 /// fingerprint readiness with the sensor location as a JSON payload, or
 /// `fingerprint_after_typed` while fingerprints wait for a typed unlock.
+/// `fingerprint_exhausted` says that too many wrong fingers ask for one.
 fn credential_event(
     shared: &SharedAuthentication,
     state: &AuthenticationState,
 ) -> AuthenticationEvent {
-    let message = if state.fingerprint_known && state.fingerprint_allowed() {
+    let message = if state.fingerprint_known && state.fingerprint_configured() {
         let sensor = state.fingerprint_sensor.map_or_else(
             || serde_json::json!({}),
             |[x, y, width, height]| {
@@ -1781,12 +1888,15 @@ fn credential_event(
                 "ready": state.fingerprint_ready,
                 "scanning": state.fingerprint_scanning,
                 "wanted": state.fingerprint_wanted,
-            }
+            },
+            "fingerprint_exhausted": state.fingerprint_exhausted(),
         })
         .to_string()
     } else if state.fingerprint_after_typed() {
         // The lock screen says why the fingerprint waits.
         serde_json::json!({ "fingerprint_after_typed": true }).to_string()
+    } else if state.fingerprint_exhausted() {
+        serde_json::json!({ "fingerprint_exhausted": true }).to_string()
     } else {
         String::new()
     };

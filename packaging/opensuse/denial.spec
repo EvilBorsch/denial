@@ -30,7 +30,6 @@ Requires:       xwayland
 Requires:       xdg-desktop-portal
 Requires:       xdg-desktop-portal-gtk
 Requires:       xdg-desktop-portal-wlr
-Requires:       zenity
 Recommends:     google-noto-coloremoji-fonts
 Recommends:     google-noto-sans-cjk-fonts
 Recommends:     libddcutil.so.5()(64bit)
@@ -61,6 +60,7 @@ License:        BSD-3-Clause
 Requires:       fontconfig
 Requires:       glibc >= %{glibc_baseline}
 Provides:       denial-flutter-engine-abi = %{flutter_engine_abi}
+Provides:       denial-flutter-dart = %{flutter_dart}
 Conflicts:      denial-flutter-engine-git
 
 %description -n denial-flutter-engine
@@ -156,7 +156,6 @@ fi
 /usr/share/icons/hicolor/512x512/apps/org.denialwm.Settings.png
 /usr/share/xdg-desktop-portal/denial-portals.conf
 /usr/share/xdg-desktop-portal/portals/denial.portal
-/usr/share/polkit-1/rules.d/50-denial-fingerprint.rules
 /usr/share/polkit-1/rules.d/50-denial-protect.rules
 %{?runtime_version_path:%{runtime_version_path}}
 

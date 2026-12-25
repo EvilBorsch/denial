@@ -47,8 +47,10 @@ use super::super::mac_keys;
 #[cfg(feature = "flutter")]
 use super::super::native_shortcut::AppSwitcherStep;
 use super::super::native_shortcut::{
-    ShortcutAction, ShortcutDisposition, ShortcutGesture, ShortcutTarget,
+    ShortcutAction, ShortcutDisposition, ShortcutGesture, ShortcutTarget, is_shortcut_button,
+    wheel_turn,
 };
+use super::super::output_policy::is_internal_panel;
 use super::super::settings::KeyboardSettings;
 use super::super::settings::{MouseSettings, TouchpadClickMethod, TouchpadSettings};
 use super::super::window_grab::{
@@ -59,7 +61,9 @@ use super::super::window_layout::{LayoutDirection, LayoutResizeEdges};
 use super::super::wire::{
     InputLayoutSnapshot, InputWindowRegion, WindowPlacementChange, WindowPlacementPhase,
 };
-use super::super::{RuntimeState, logical_axis_scroll_delta};
+use super::super::{
+    RuntimeState, V120_UNITS_PER_WHEEL_STEP, WHEEL_ANGLE_PER_STEP, logical_axis_scroll_delta,
+};
 use super::ClientSurface;
 use super::FastRectHit;
 use super::FlutterPointerPress;
@@ -216,6 +220,37 @@ fn resolve_touch_output_index(
         })
 }
 
+/// Whether `device` is the touchscreen of a built-in panel that the display
+/// policy keeps dark: covered by the lid or a monitor, or left off by
+/// `disabled=`. Its contacts do nothing, as on a panel that is asleep; they
+/// never land on another output where the user cannot see them.
+fn touchscreen_on_dark_panel(frontend: &WaylandFrontend, device: &LibinputDevice) -> bool {
+    !frontend.dark_panels.is_empty()
+        && touch_on_dark_panel(
+            device.output_name().as_deref(),
+            &frontend.dark_panels,
+            frontend
+                .outputs
+                .iter()
+                .map(|output| output.connector.as_str()),
+        )
+}
+
+/// The rule behind [`touchscreen_on_dark_panel`]. An output binding names
+/// the panel a touchscreen belongs to. Without one, a touchscreen belongs to
+/// the built-in panel, as [`resolve_touch_output_index`] maps it, and is dark
+/// while no built-in panel is `lit`.
+fn touch_on_dark_panel<'a>(
+    binding: Option<&str>,
+    dark_panels: &[String],
+    mut lit: impl Iterator<Item = &'a str>,
+) -> bool {
+    match binding {
+        Some(output) => dark_panels.iter().any(|panel| panel == output),
+        None => !dark_panels.is_empty() && !lit.any(is_internal_panel),
+    }
+}
+
 pub(super) fn touch_output_for_device<'a>(
     frontend: &'a WaylandFrontend,
     device: &LibinputDevice,
@@ -279,6 +314,36 @@ fn project_touch_position(
         (top + y * f64::from(bounds.size.h))
             .clamp(top, (top + f64::from(bounds.size.h)).next_down()),
     ))
+}
+
+#[cfg(test)]
+mod dark_panel_touch_tests {
+    use super::touch_on_dark_panel;
+
+    fn dark(binding: Option<&str>, dark_panels: &[&str], lit: &[&str]) -> bool {
+        let dark_panels = dark_panels
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>();
+        touch_on_dark_panel(binding, &dark_panels, lit.iter().copied())
+    }
+
+    #[test]
+    fn an_unbound_touchscreen_is_dark_while_no_built_in_panel_is_lit() {
+        assert!(dark(None, &["DSI-1"], &["DP-1"]));
+        assert!(!dark(None, &[], &["DP-1"]));
+        assert!(!dark(None, &[], &["DSI-1", "DP-1"]));
+        // A second panel still lit keeps the unbound touchscreen working.
+        assert!(!dark(None, &["DSI-1"], &["DSI-2", "DP-1"]));
+    }
+
+    #[test]
+    fn a_binding_names_the_panel_a_touchscreen_belongs_to() {
+        assert!(dark(Some("DSI-1"), &["DSI-1"], &["DSI-2"]));
+        assert!(!dark(Some("DSI-2"), &["DSI-1"], &["DSI-2"]));
+        // A touch monitor bound to its own output is never a panel's.
+        assert!(!dark(Some("DP-1"), &["DSI-1"], &["DP-1"]));
+    }
 }
 
 #[cfg(test)]
@@ -945,6 +1010,18 @@ pub(crate) fn dispatch_shell_keyboard(
         super::super::wire::KeyboardCommand::NextLayout => {
             cycle_keyboard_layout(state, true);
             true
+        }
+        super::super::wire::KeyboardCommand::Copy => {
+            super::clipboard_io::copy_focused_selection(state)
+        }
+        super::super::wire::KeyboardCommand::Cut => {
+            super::clipboard_io::cut_focused_selection(state)
+        }
+        super::super::wire::KeyboardCommand::Paste => {
+            super::clipboard_io::paste_into_focused_client(state)
+        }
+        super::super::wire::KeyboardCommand::SelectAll => {
+            super::clipboard_io::select_all_focused_client(state)
         }
         super::super::wire::KeyboardCommand::Text(text) => {
             let super_held = state.native_escape_shortcut.super_held();
@@ -2055,8 +2132,8 @@ impl WaylandFrontend {
             .map_or(InputTarget::Flutter, InputTarget::Client)
     }
 
-    /// While the phone is locked, only the calls app's window shown over the
-    /// lock screen takes input; everything else goes to the lock screen.
+    /// While the phone is locked, only the window shown over the lock screen
+    /// takes input; everything else goes to the lock screen.
     fn locked_input_target(&mut self, position: Point<f64, Logical>) -> InputTarget {
         match self.input_target(position) {
             InputTarget::Client(route)
@@ -2171,6 +2248,20 @@ pub(super) fn phone_panel_dark(state: &RuntimeState) -> bool {
                 .copied()
                 .unwrap_or(output.powered)
         })
+}
+
+/// Whether the mobile shell's phone panel is lit for its user: neither dark,
+/// nor on its way there, nor showing the always-on picture.
+pub(in super::super) fn phone_screen_on(state: &RuntimeState) -> bool {
+    !phone_panel_dark(state)
+        && state
+            .wayland
+            .as_ref()
+            .and_then(|frontend| frontend.phone_output())
+            .is_none_or(|output| {
+                !state.ambient_display.covers(output.id)
+                    && !state.ambient_display.turning_off(output.id)
+            })
 }
 
 /// A key from a keyboard: shortcuts first, then the Mac preset's
@@ -3214,6 +3305,25 @@ fn update_mouse_wheel_layout_scroll(state: &mut RuntimeState, vertical_delta: f6
     changed
 }
 
+/// Scrolls the scrolling layout as the wheel's direction and speed settings
+/// say. False where there is nothing to scroll.
+fn scroll_layout_by_wheel_steps(state: &mut RuntimeState, up: bool, steps: f64) -> bool {
+    let scrolls = state.wayland.as_ref().is_some_and(|frontend| {
+        frontend.can_scroll_layout_horizontally()
+            && !frontend
+                .input_layout
+                .as_ref()
+                .is_some_and(InputLayoutSnapshot::exclusive_shell)
+    });
+    if !scrolls {
+        return false;
+    }
+    let delta = steps * WHEEL_ANGLE_PER_STEP;
+    update_mouse_wheel_layout_scroll(state, if up { -delta } else { delta });
+    finish_horizontal_layout_scroll(state, false, None);
+    true
+}
+
 fn finish_horizontal_layout_scroll(
     state: &mut RuntimeState,
     cancelled: bool,
@@ -3484,13 +3594,16 @@ fn process_input_event(
                 .as_ref()
                 .map(|frontend| {
                     let output = touch_output_for_device(frontend, &device);
-                    let powered = output.is_none_or(|output| {
-                        state
-                            .output_power_requests
-                            .get(&output.id)
-                            .copied()
-                            .unwrap_or(output.powered)
-                    });
+                    // A dark panel's touchscreen is off with it, as a sleeping
+                    // panel's is, while another output stays lit.
+                    let powered = !touchscreen_on_dark_panel(frontend, &device)
+                        && output.is_none_or(|output| {
+                            state
+                                .output_power_requests
+                                .get(&output.id)
+                                .copied()
+                                .unwrap_or(output.powered)
+                        });
                     let mapping = output
                         .map(|output| (output.logical_geometry, output.transform))
                         .unwrap_or((frontend.touch_bounds, frontend.touch_transform));
@@ -3584,6 +3697,18 @@ fn process_input_event(
             _ => None,
         };
         frontend.note_press_output(output);
+        match &event {
+            InputEvent::TouchDown { .. } | InputEvent::TouchUp { .. } => {
+                frontend.note_phone_interaction(touch_output_id);
+            }
+            InputEvent::Keyboard { event, .. }
+                if event.state() == smithay::backend::input::KeyState::Pressed =>
+            {
+                let press_output = frontend.last_press_output;
+                frontend.note_phone_interaction(press_output);
+            }
+            _ => {}
+        }
         if matches!(&event, InputEvent::TouchDown { .. })
             && output.is_some_and(|output| state.idle_policy.phone_output() == Some(output))
         {
@@ -4265,12 +4390,49 @@ fn dispatch_system_control_repeat(state: &mut RuntimeState, xkb_keycode: u32) ->
     execute_shortcut_disposition(state, disposition)
 }
 
-fn adjust_locked_call(state: &RuntimeState, disposition: &ShortcutDisposition) -> bool {
+/// Changes the volume of the call or the alarm that rings. False when nothing
+/// rings.
+fn adjust_ringing_volume(state: &mut RuntimeState, up: bool) -> bool {
+    let Some(ringing) = state.ringing() else {
+        return false;
+    };
+    let Some(frontend) = state.wayland.as_mut() else {
+        return false;
+    };
+    const STEP: f64 = 0.05;
+    let delta = if up { STEP } else { -STEP };
+    let current = frontend.settings.ringing_volume(ringing);
+    match frontend
+        .settings
+        .set_ringing_volume(ringing, current + delta)
+    {
+        Ok((previous, applied)) => {
+            let previous_percent = (previous * 100.0).round().clamp(0.0, 100.0) as u8;
+            let applied_percent = (applied * 100.0).round().clamp(0.0, 100.0) as u8;
+            state.pending_ring_volume_events.push_back((
+                ringing,
+                previous_percent,
+                applied_percent,
+            ));
+            state.ring_settings_sync_pending = true;
+            denial_platform::loop_wake::wake();
+        }
+        Err(error) => {
+            warn!(%error, "could not adjust the volume of what rings");
+        }
+    }
+    true
+}
+
+fn adjust_locked_call(state: &mut RuntimeState, disposition: &ShortcutDisposition) -> bool {
     let up = match disposition {
         ShortcutDisposition::RequestVolumeUp => true,
         ShortcutDisposition::RequestVolumeDown => false,
         _ => return false,
     };
+    if adjust_ringing_volume(state, up) {
+        return true;
+    }
     if let Some(controls) = &state.system_controls {
         controls.adjust_locked_call(up);
     }
@@ -4372,6 +4534,42 @@ fn intercept_native_escape(
     handled
 }
 
+/// A mouse button, or a step of the wheel, that a shortcut may name. True
+/// when it goes nowhere else. Unlike a key, it does nothing in a locked
+/// session.
+fn intercept_pointer_shortcut(state: &mut RuntimeState, code: u32, pressed: bool) -> bool {
+    let locked = state.secure_session_locked();
+    if locked && pressed {
+        return false;
+    }
+    let disposition = state.native_escape_shortcut.observe(code, pressed);
+    if disposition != ShortcutDisposition::RequestShutdown
+        && let Some(frontend) = state.wayland.as_mut()
+        && frontend.shortcut_recording.take_key(
+            &state.native_escape_shortcut,
+            code,
+            pressed,
+            locked,
+        )
+    {
+        return true;
+    }
+    if locked {
+        return disposition != ShortcutDisposition::Forward;
+    }
+    let inhibited = pressed
+        && !disposition.survives_shortcuts_inhibit()
+        && state
+            .wayland
+            .as_ref()
+            .is_some_and(|frontend| frontend.shortcuts_inhibit.active());
+    let handled = !inhibited && execute_shortcut_disposition(state, disposition);
+    if pressed && !handled {
+        state.native_escape_shortcut.pass_through_key(code);
+    }
+    handled
+}
+
 pub(super) fn execute_shortcut_disposition(
     state: &mut RuntimeState,
     disposition: ShortcutDisposition,
@@ -4387,6 +4585,9 @@ fn execute_shortcut_disposition_at(
     match disposition {
         ShortcutDisposition::Forward => false,
         ShortcutDisposition::Consume => true,
+        ShortcutDisposition::RequestScrollLayout { up } => {
+            scroll_layout_by_wheel_steps(state, up, 1.0)
+        }
         ShortcutDisposition::RequestVtSwitch(vt) => {
             let result = if let Some(frontend) = state.wayland.as_mut() {
                 frontend
@@ -4696,13 +4897,17 @@ fn execute_shortcut_disposition_at(
             true
         }
         ShortcutDisposition::RequestVolumeUp => {
-            if let Some(controls) = state.system_controls.as_ref() {
+            if !adjust_ringing_volume(state, true)
+                && let Some(controls) = state.system_controls.as_ref()
+            {
                 controls.volume_up();
             }
             true
         }
         ShortcutDisposition::RequestVolumeDown => {
-            if let Some(controls) = state.system_controls.as_ref() {
+            if !adjust_ringing_volume(state, false)
+                && let Some(controls) = state.system_controls.as_ref()
+            {
                 controls.volume_down();
             }
             true

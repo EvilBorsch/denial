@@ -8,17 +8,38 @@
 //! frames are late, and an animation can run at the device's lowest useful
 //! frequency from its first frame to its last.
 //!
-//! The semantic hint worker knows when the user interacts before any frame
-//! work starts. For the same hold time as the CPU floors, the GPU's minimum
-//! frequency becomes its highest operating point, and afterwards Denial
-//! withdraws its minimum (writes 0, devfreq's "no minimum"). It restores no
-//! value read back: `min_freq` reads the effective minimum, which includes
-//! the GPU driver's own short boosts (`msm_devfreq_boost`), so a minimum read
-//! before raising and written back afterwards kept msm GPUs at twice an idle
-//! clock for good (684 MHz on SM8750 / Xiaomi 17, 922 MHz on RedMagic 11 Pro).
-//! The system grants the write to Denial alone, so no one else's minimum is
-//! lost; Denial also withdraws any minimum when it starts, such as one an
-//! earlier Denial left raised when it exited.
+//! The semantic hint worker knows when the user interacts or the shell moves
+//! before any frame work starts. For the same hold time as the CPU floors
+//! (and while the shell animates or is dragged, plus a short hold after), the
+//! GPU holds a minimum frequency, and afterwards Denial withdraws it (writes
+//! 0, devfreq's "no minimum"):
+//!
+//! - On drivers that honor frame fence deadlines (Adreno, panfrost), the floor
+//!   is the lowest operating point of at least half the highest. The deadlines
+//!   Denial sets on frame fences raise the clock from there for any frame that
+//!   needs more. The shell's own motion has a level of its own,
+//!   [`SHELL_MOTION_CLOCK`].
+//! - On drivers that ignore fence deadlines (panthor), nothing would raise the
+//!   clock from the lower level, so the floor stays at the highest operating
+//!   point.
+//!
+//! Identical swipes on a Motorola Edge 70 at 120 Hz (Adreno, 259 to 1150 MHz,
+//! 2026-12-24), as frames dropped and battery power:
+//!
+//! | minimum | scrolling an app | the shade (before) | the shade (after) |
+//! |---|---|---|---|
+//! | none | 2.2 %, 1.53 W | 2.7 %, 1.58 W | |
+//! | 645 MHz | 1.6 %, 1.57 W | 1.8 %, 1.62 W | 0.0-0.3 % |
+//! | 1150 MHz | 1.5 %, 2.02 W | 0.2 %, 1.86 W | 0.0-0.2 % |
+//!
+//! Withdrawing restores no value read back: `min_freq` reads the effective
+//! minimum, which includes the GPU driver's own short boosts
+//! (`msm_devfreq_boost`), so a minimum read before raising and written back
+//! afterwards kept msm GPUs at twice an idle clock for good (684 MHz on
+//! SM8750 / Xiaomi 17, 922 MHz on RedMagic 11 Pro). The system grants the
+//! write to Denial alone, so no one else's minimum is lost; Denial also
+//! withdraws any minimum when it starts, such as one an earlier Denial left
+//! raised when it exited.
 //!
 //! Denial raises no floor while something caps the GPU below its highest
 //! operating point: a power-saver profile, a thermal limit. devfreq clamps a
@@ -43,6 +64,32 @@ const DEVFREQ: &str = "/sys/class/devfreq";
 /// Adreno GPU as "adreno"; ARM Mali GPUs bind as "panfrost" (Midgard, Bifrost
 /// and Valhall JM) or "panthor" (Valhall and 5th-generation CSF).
 const GPU_DRIVERS: &[&str] = &["adreno", "panfrost", "panthor"];
+/// Those among them that ignore fence deadlines.
+const WITHOUT_DEADLINES: &[&str] = &["panthor"];
+
+/// The clock the GPU holds while the shell itself moves, under a finger or in
+/// an animation. Input alone, such as scrolling an application, holds half.
+const SHELL_MOTION_CLOCK: Clock = Clock::Half;
+
+/// A minimum frequency on a GPU whose driver honors fence deadlines; without
+/// them every floor is the highest operating point.
+#[derive(Clone, Copy)]
+#[allow(dead_code, reason = "SHELL_MOTION_CLOCK names one of them")]
+enum Clock {
+    /// The lowest operating point of at least half the highest.
+    Half,
+    /// The highest operating point.
+    Top,
+}
+
+/// Why the GPU has a floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Level {
+    /// The user interacts with something, such as an application.
+    Input,
+    /// The shell itself moves.
+    Shell,
+}
 
 /// A devfreq device's frequency attributes. A write to `min_freq` replaces
 /// the minimum this attribute requests (0 withdraws it); a read returns the
@@ -83,8 +130,12 @@ impl DevfreqAccess for SysfsDevfreq {
 pub(super) struct GpuFloor<D: DevfreqAccess = SysfsDevfreq> {
     device: PathBuf,
     devfreq: D,
-    /// The highest operating point, the minimum during an uncapped interaction.
-    boost: u64,
+    /// The minimum frequency held for [`Level::Input`].
+    input: u64,
+    /// The minimum frequency held for [`Level::Shell`].
+    shell: u64,
+    /// The highest operating point, used to detect external frequency caps.
+    top: u64,
     state: State,
     /// Whether the last interaction found the GPU capped, to log changes only.
     capped: bool,
@@ -94,9 +145,10 @@ pub(super) struct GpuFloor<D: DevfreqAccess = SysfsDevfreq> {
 enum State {
     /// No minimum from Denial.
     Withdrawn,
-    /// The minimum is the boost until the interaction ends.
-    Raised,
-    /// This interaction raises nothing: the GPU is capped below its boost.
+    /// The minimum is this frequency until the level changes or the
+    /// interaction ends.
+    Raised(u64),
+    /// This interaction raises nothing: the GPU is capped.
     Declined,
 }
 
@@ -137,10 +189,10 @@ impl GpuFloor {
             let Ok(frequencies) = fs::read_to_string(device.join("available_frequencies")) else {
                 continue;
             };
+            let deadlines = !WITHOUT_DEADLINES.iter().any(|known| driver == *known);
             let max_freq = File::open(device.join("max_freq")).ok();
-            if let Some(floor) =
-                Self::new(device, SysfsDevfreq { min_freq, max_freq }, &frequencies)
-            {
+            let devfreq = SysfsDevfreq { min_freq, max_freq };
+            if let Some(floor) = Self::new(device, devfreq, &frequencies, deadlines) {
                 return Some(floor);
             }
         }
@@ -150,13 +202,20 @@ impl GpuFloor {
 
 impl<D: DevfreqAccess> GpuFloor<D> {
     /// Takes over the device's minimum and withdraws any floor left behind
-    /// when an earlier Denial exited.
-    fn new(device: PathBuf, devfreq: D, frequencies: &str) -> Option<Self> {
-        let boost = highest_frequency(frequencies)?;
+    /// when an earlier Denial exited. `deadlines`: the driver honors fence
+    /// deadlines.
+    fn new(device: PathBuf, devfreq: D, frequencies: &str, deadlines: bool) -> Option<Self> {
+        let (half, top) = half_and_highest(frequencies)?;
+        let hz = |clock| match clock {
+            Clock::Half if deadlines => half,
+            Clock::Half | Clock::Top => top,
+        };
         let floor = Self {
             device,
             devfreq,
-            boost,
+            input: hz(Clock::Half),
+            shell: hz(SHELL_MOTION_CLOCK),
+            top,
             state: State::Withdrawn,
             capped: false,
         };
@@ -170,30 +229,36 @@ impl<D: DevfreqAccess> GpuFloor<D> {
         }
         tracing::info!(
             device = %floor.device.display(),
-            boost_hz = floor.boost,
+            input_hz = floor.input,
+            shell_hz = floor.shell,
+            highest_hz = floor.top,
             minimum_hz = floor.current(),
             "GPU interaction floor active"
         );
         Some(floor)
     }
 
-    /// Raises the minimum frequency for an interaction. A GPU capped below its
-    /// highest operating point is left alone until [`Self::lower`] ends the
-    /// interaction. On an uncapped GPU, the boost is written even when
-    /// `min_freq` already reads that high: the reading may be the driver's
-    /// short boost (`msm_devfreq_boost`), which lapses after 50 ms.
-    pub(super) fn raise(&mut self) {
-        if self.state != State::Withdrawn {
+    /// Holds the minimum frequency of `level`. A GPU capped below its highest
+    /// operating point is left alone until the interaction ends. On an
+    /// uncapped GPU, the floor is written even when `min_freq` already reads
+    /// that high: the reading may be the driver's short boost
+    /// (`msm_devfreq_boost`), which lapses after 50 ms.
+    pub(super) fn raise(&mut self, level: Level) {
+        let hz = match level {
+            Level::Input => self.input,
+            Level::Shell => self.shell,
+        };
+        if self.state == State::Declined || self.state == State::Raised(hz) {
             return;
         }
         let cap = self.devfreq.read_max_hz();
-        let capped = cap.is_some_and(|cap| cap < self.boost);
+        let capped = cap.is_some_and(|cap| cap < self.top);
         if capped != self.capped {
             self.capped = capped;
             if capped {
                 tracing::info!(
                     maximum_hz = cap,
-                    boost_hz = self.boost,
+                    highest_hz = self.top,
                     "GPU interaction floor paused: the GPU is capped below its highest operating point"
                 );
             } else {
@@ -201,11 +266,12 @@ impl<D: DevfreqAccess> GpuFloor<D> {
             }
         }
         if capped {
+            self.lower();
             self.state = State::Declined;
             return;
         }
-        match self.devfreq.write_min_hz(self.boost) {
-            Ok(()) => self.state = State::Raised,
+        match self.devfreq.write_min_hz(hz) {
+            Ok(()) => self.state = State::Raised(hz),
             Err(error) => tracing::debug!(%error, "could not raise the GPU interaction floor"),
         }
     }
@@ -213,7 +279,7 @@ impl<D: DevfreqAccess> GpuFloor<D> {
     /// Ends the interaction, withdrawing the minimum that [`Self::raise`]
     /// set.
     pub(super) fn lower(&mut self) {
-        if std::mem::replace(&mut self.state, State::Withdrawn) == State::Raised {
+        if let State::Raised(_) = std::mem::replace(&mut self.state, State::Withdrawn) {
             self.withdraw();
         }
     }
@@ -247,10 +313,15 @@ fn read_hz(file: &File) -> Option<u64> {
         .ok()
 }
 
-fn highest_frequency(list: &str) -> Option<u64> {
-    list.split_whitespace()
-        .filter_map(|value| value.parse::<u64>().ok())
-        .max()
+/// The lowest operating point of at least half the highest, and the highest.
+fn half_and_highest(list: &str) -> Option<(u64, u64)> {
+    let rates = || {
+        list.split_whitespace()
+            .filter_map(|value| value.parse::<u64>().ok())
+    };
+    let top = rates().max()?;
+    let half = rates().filter(|rate| *rate >= top.div_ceil(2)).min()?;
+    Some((half, top))
 }
 
 #[cfg(test)]
@@ -265,6 +336,8 @@ mod tests {
                                607000000 525000000 443000000 389000000 342000000 222000000 \
                                160000000\n";
     const LOWEST: u64 = 160_000_000;
+    /// The lowest operating point of at least half the highest.
+    const HALF: u64 = 607_000_000;
     const HIGHEST: u64 = 1_100_000_000;
 
     /// A GPU devfreq device as msm and devfreq keep it. PM QoS holds every
@@ -327,16 +400,21 @@ mod tests {
             PathBuf::from("/sys/class/devfreq/3d00000.gpu"),
             devfreq,
             FREQUENCIES,
+            true,
         )
         .unwrap()
     }
 
     #[test]
-    fn finds_the_highest_operating_point() {
-        assert_eq!(highest_frequency(FREQUENCIES), Some(HIGHEST));
-        let ascending = "259000000 355000000 600000000 900000000 1150000000 975000000\n";
-        assert_eq!(highest_frequency(ascending), Some(1_150_000_000));
-        assert_eq!(highest_frequency(" \n"), None);
+    fn finds_half_and_the_highest_operating_point() {
+        assert_eq!(half_and_highest(FREQUENCIES), Some((HALF, HIGHEST)));
+        let unordered = "259000000 645000000 515000000 900000000 1150000000 975000000\n";
+        assert_eq!(
+            half_and_highest(unordered),
+            Some((645_000_000, 1_150_000_000))
+        );
+        assert_eq!(half_and_highest("400\n"), Some((400, 400)));
+        assert_eq!(half_and_highest(" \n"), None);
     }
 
     /// The tablet's minimum stuck at 684 MHz: a touch arrived while msm
@@ -349,8 +427,8 @@ mod tests {
         assert_eq!(devfreq.user_hz(), 0);
         for running in [342_000_000, 734_000_000, 222_000_000, 660_000_000] {
             devfreq.boost(running);
-            floor.raise();
-            assert_eq!(devfreq.user_hz(), HIGHEST);
+            floor.raise(Level::Input);
+            assert_eq!(devfreq.user_hz(), HALF);
             floor.lower();
             assert_eq!(devfreq.user_hz(), 0, "after a touch at {running} Hz");
             devfreq.boost_lapses();
@@ -358,7 +436,7 @@ mod tests {
         }
         assert_eq!(
             *devfreq.writes.borrow(),
-            [0, HIGHEST, 0, HIGHEST, 0, HIGHEST, 0, HIGHEST, 0]
+            [0, HALF, 0, HALF, 0, HALF, 0, HALF, 0]
         );
     }
 
@@ -371,9 +449,9 @@ mod tests {
         let mut floor = mock_floor(&devfreq);
         devfreq.boost(607_000_000);
         assert_eq!((&devfreq).read_min_hz(), Some(HIGHEST));
-        floor.raise();
+        floor.raise(Level::Input);
         devfreq.boost_lapses();
-        assert_eq!((&devfreq).read_min_hz(), Some(HIGHEST));
+        assert_eq!((&devfreq).read_min_hz(), Some(HALF));
         floor.lower();
         assert_eq!((&devfreq).read_min_hz(), Some(LOWEST));
     }
@@ -385,16 +463,51 @@ mod tests {
         let devfreq = Devfreq::new();
         let mut floor = mock_floor(&devfreq);
         devfreq.maximum_khz.set(734_000);
-        floor.raise();
+        floor.raise(Level::Input);
         assert_eq!(floor.state, State::Declined);
         assert_eq!(devfreq.user_hz(), 0);
         floor.lower();
         devfreq.maximum_khz.set(HIGHEST / 1000);
-        floor.raise();
-        assert_eq!(floor.state, State::Raised);
-        assert_eq!(devfreq.user_hz(), HIGHEST);
+        floor.raise(Level::Input);
+        assert_eq!(floor.state, State::Raised(HALF));
+        assert_eq!(devfreq.user_hz(), HALF);
         floor.lower();
         assert_eq!(devfreq.user_hz(), 0);
+    }
+
+    /// A swipe that scrolls an application, then drags the shade, then ends
+    /// with the shell's own animation: each level holds its own minimum, and
+    /// the GPU rests without one.
+    #[test]
+    fn the_shell_level_replaces_the_input_level_and_both_withdraw() {
+        let devfreq = Devfreq::new();
+        let mut floor = mock_floor(&devfreq);
+        floor.shell = HIGHEST;
+        floor.raise(Level::Input);
+        assert_eq!(devfreq.user_hz(), HALF);
+        floor.raise(Level::Shell);
+        floor.raise(Level::Shell);
+        assert_eq!(devfreq.user_hz(), HIGHEST);
+        floor.raise(Level::Input);
+        assert_eq!(devfreq.user_hz(), HALF);
+        // A cap that arrives between levels leaves no floor behind.
+        devfreq.maximum_khz.set(734_000);
+        floor.raise(Level::Shell);
+        assert_eq!(devfreq.user_hz(), 0);
+        floor.lower();
+        assert_eq!(*devfreq.writes.borrow(), [0, HALF, HIGHEST, HALF, 0]);
+    }
+
+    /// Nothing raises the clock of a late frame on such a GPU.
+    #[test]
+    fn a_gpu_without_fence_deadlines_holds_its_highest_point() {
+        let devfreq = Devfreq::new();
+        let device = PathBuf::from("/sys/class/devfreq/fb000000.gpu");
+        let mut floor = GpuFloor::new(device, &devfreq, FREQUENCIES, false).unwrap();
+        floor.raise(Level::Input);
+        assert_eq!(devfreq.user_hz(), HIGHEST);
+        floor.raise(Level::Shell);
+        assert_eq!(devfreq.user_hz(), HIGHEST);
     }
 
     #[test]
@@ -406,8 +519,8 @@ mod tests {
         devfreq.boost(734_000_000);
         let mut floor = mock_floor(&devfreq);
         assert_eq!(devfreq.user_hz(), 0);
-        floor.raise();
-        floor.raise();
+        floor.raise(Level::Input);
+        floor.raise(Level::Input);
         assert_eq!(
             devfreq.writes.borrow().len(),
             2,
@@ -415,7 +528,7 @@ mod tests {
         );
         drop(floor);
         assert_eq!(devfreq.user_hz(), 0);
-        assert_eq!(*devfreq.writes.borrow(), [0, HIGHEST, 0]);
+        assert_eq!(*devfreq.writes.borrow(), [0, HALF, 0]);
     }
 
     #[test]
@@ -477,7 +590,7 @@ mod tests {
         let gpu = sysfs.device("3d00000.gpu", "adreno", "684000000\n");
         let mut floor = GpuFloor::discover_in(&sysfs.0.join("devfreq")).unwrap();
         assert_eq!(floor.device, gpu);
-        assert_eq!(floor.boost, HIGHEST);
+        assert_eq!((floor.input, floor.top), (HALF, HIGHEST));
         assert!(fs::read_to_string(gpu.join("min_freq"))
             .unwrap()
             .starts_with('0'));
@@ -485,8 +598,8 @@ mod tests {
             fs::read_to_string(storage.join("min_freq")).unwrap(),
             "300000000\n"
         );
-        floor.raise();
-        assert_eq!(floor.current(), Some(HIGHEST));
+        floor.raise(Level::Input);
+        assert_eq!(floor.current(), Some(HALF));
     }
 
     #[test]
@@ -518,7 +631,9 @@ mod tests {
         let floor = GpuFloor {
             device: device.clone(),
             devfreq: SysfsDevfreq { min_freq, max_freq },
-            boost: 1_200_000_000,
+            input: 646_000_000,
+            shell: 1_200_000_000,
+            top: 1_200_000_000,
             state: State::Withdrawn,
             capped: false,
         };
@@ -526,31 +641,38 @@ mod tests {
     }
 
     #[test]
-    fn raises_an_uncapped_gpu_to_its_highest_operating_point() {
+    fn follows_the_level_and_withdraws_it() {
         let (mut floor, device) = file_floor("uncapped", 160_000_000, 1_200_000_000);
-        floor.raise();
-        assert_eq!(floor.state, State::Raised);
-        assert_eq!(floor.current(), Some(1_200_000_000));
+        // Files keep the tail of a longer value that sysfs replaces whole.
+        let minimum = |floor: &GpuFloor| floor.current().unwrap() / 1_000_000;
+        floor.raise(Level::Shell);
+        assert_eq!(minimum(&floor), 1_200);
+        assert_eq!(floor.state, State::Raised(1_200_000_000));
         floor.lower();
         assert_eq!(floor.state, State::Withdrawn);
+        fs::write(device.join("min_freq"), "160000000\n").unwrap();
+        floor.raise(Level::Input);
+        assert_eq!(minimum(&floor), 646);
+        floor.raise(Level::Shell);
+        assert_eq!(minimum(&floor), 1_200);
         drop(floor);
         fs::remove_dir_all(device).unwrap();
     }
 
     #[test]
-    fn leaves_a_capped_gpu_alone_for_the_whole_interaction() {
+    fn leaves_a_capped_gpu_alone_until_the_interaction_ends() {
         let (mut floor, device) = file_floor("capped", 160_000_000, 646_000_000);
-        floor.raise();
+        floor.raise(Level::Input);
         assert_eq!(floor.state, State::Declined);
         assert_eq!(floor.current(), Some(160_000_000));
         // The cap lifts mid-interaction: the next interaction raises.
         fs::write(device.join("max_freq"), "1200000000\n").unwrap();
-        floor.raise();
+        floor.raise(Level::Input);
         assert_eq!(floor.current(), Some(160_000_000));
         floor.lower();
-        floor.raise();
-        assert_eq!(floor.state, State::Raised);
-        assert_eq!(floor.current(), Some(1_200_000_000));
+        floor.raise(Level::Input);
+        assert_eq!(floor.state, State::Raised(646_000_000));
+        assert_eq!(floor.current(), Some(646_000_000));
         drop(floor);
         fs::remove_dir_all(device).unwrap();
     }

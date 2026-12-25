@@ -4,8 +4,6 @@ import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_flutter_sdk/actions.dart';
 import 'package:denial_flutter_sdk/applications.dart';
 import 'package:denial_flutter_sdk/environment.dart';
-import 'package:denial_flutter_sdk/input.dart'
-    show shellClientPointerPressesProvider;
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/motion.dart';
 import 'package:denial_flutter_sdk/platform.dart';
@@ -290,7 +288,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
         // The tablet lock screen editor belongs to the mobile shell.
         break;
       case DenialShellAction.clientPointerPressed:
-        ref.read(shellClientPointerPressesProvider.notifier).notePress();
+        // Handled process-wide by ShellRuntimeBindings for both mobile and desktop.
+        break;
       case DenialShellAction.wallpaper:
         unawaited(_showWallpaperSelector());
       case DenialShellAction.openSettings:
@@ -1119,6 +1118,17 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
     await launcher.launch(app);
   }
 
+  /// Runs [action], one of [app]'s own shortcuts.
+  Future<void> _launchAppAction(DesktopApp app, DesktopAppAction action) async {
+    _closePanels();
+    ref
+        .read(applicationRecentsProvider.notifier)
+        .record(desktopApplicationRecentId(app.id));
+    await ref.read(appLauncherProvider).launchAction(app, action);
+  }
+
+  void _openAppInfo(DesktopApp app) => _openSettingsPage('app:${app.id}');
+
   void _launchLocalApp(LocalFlutterApplication app) {
     _closePanels();
     ref
@@ -1513,6 +1523,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
             onPanelOpened: _panelHoverController.openingCompleted,
             onLaunchApp: _launchApp,
             onLaunchLocalApp: _launchLocalApp,
+            onLaunchAppAction: _launchAppAction,
+            onOpenAppInfo: _openAppInfo,
             onActivateWindow: _activateWindow,
             onCloseWindow: ref
                 .read(referenceShellProvider.notifier)

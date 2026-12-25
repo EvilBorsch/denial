@@ -365,7 +365,7 @@ impl<O: Eq + Hash, K: Eq, V: Clone> PartitionedRecencyCache<O, K, V> {
             "partitioned recency cache capacity must be positive"
         );
         Self {
-            partitions: HashMap::new(),
+            partitions: HashMap::default(),
             capacity_per_partition,
         }
     }
@@ -463,23 +463,48 @@ pub(in crate::flutter_runtime) struct ExternalTextureSlot {
 }
 
 impl ExternalTextureSlot {
-    /// True when any live or buffered frame in this slot cannot be reproduced
-    /// by the native window merge pass (non-crop presentation such as a mobile
-    /// inset strip, or pixels requiring color conversion).
-    pub(in crate::flutter_runtime) fn needs_engine_presentation(
+    fn live_frames(
         &self,
-        scene: denial_color::color_space::SceneEncoding,
-        reproduces: impl Fn(&denial_flutter_engine::ExternalTexturePresentation) -> bool,
+    ) -> impl Iterator<
+        Item = (
+            &ExternalTextureSource,
+            &denial_flutter_engine::ExternalTexturePresentation,
+        ),
+    > {
+        [
+            (&self.current, &self.presentation),
+            (&self.queued, &self.queued_presentation),
+            (&self.lookahead, &self.lookahead_presentation),
+        ]
+        .into_iter()
+        .filter_map(|(source, presentation)| Some((source.as_ref()?, presentation)))
+    }
+
+    /// Whether the current or a buffered frame has a presentation that
+    /// matches.
+    pub(in crate::flutter_runtime) fn holds_presentation(
+        &self,
+        matches: impl Fn(&denial_flutter_engine::ExternalTexturePresentation) -> bool,
     ) -> bool {
-        let check = |src: &Option<ExternalTextureSource>,
-                     pres: &denial_flutter_engine::ExternalTexturePresentation| {
-            src.as_ref().is_some_and(|source| {
-                !reproduces(pres) || source.color().is_some_and(|color| color.needs_pass(scene))
-            })
-        };
-        check(&self.current, &self.presentation)
-            || check(&self.queued, &self.queued_presentation)
-            || check(&self.lookahead, &self.lookahead_presentation)
+        self.live_frames()
+            .any(|(_, presentation)| matches(presentation))
+    }
+
+    /// Whether the current or a buffered frame has declared colors that
+    /// match.
+    pub(in crate::flutter_runtime) fn holds_color(
+        &self,
+        matches: impl Fn(&crate::color_space::SurfaceColor) -> bool,
+    ) -> bool {
+        self.live_frames()
+            .any(|(source, _)| source.color().is_some_and(|color| matches(&color)))
+    }
+
+    /// The presentation a frame that omits its own is placed with.
+    pub(in crate::flutter_runtime) fn desired_presentation(
+        &self,
+    ) -> &denial_flutter_engine::ExternalTexturePresentation {
+        &self.desired_presentation
     }
 
     pub(in crate::flutter_runtime) fn reset_cursor_queue(&mut self) {
@@ -672,17 +697,18 @@ impl ExternalTextureSlot {
 
     /// What changed in `current` since the last call, as unit rects of the
     /// rect the engine paints it into (`[x, y, width, height]`); None when it
-    /// changed whole or the mapping is not known.
-    pub(in crate::flutter_runtime) fn take_unit_damage(&mut self) -> Option<Vec<[f64; 4]>> {
-        let rects = match std::mem::take(&mut self.unreported) {
+    /// changed whole or the mapping is not known. Leaves unreported damage
+    /// intact until `take_unit_damage` consumes it.
+    pub(in crate::flutter_runtime) fn peek_unit_damage(&self) -> Option<Vec<[f64; 4]>> {
+        let rects = match &self.unreported {
             PixelDamage::Nothing => return Some(Vec::new()),
             PixelDamage::Whole => return None,
-            PixelDamage::Rects(rects) => rects,
+            PixelDamage::Rects(rects) => rects.as_slice(),
         };
         let (width, height) = self.current.as_ref()?.pixel_size();
         let image = [0.0, 0.0, f64::from(width), f64::from(height)];
         let presentation = &self.presentation;
-        // The engine draws `source` into `destination` of a width × height
+        // The engine draws `source` into `destination` of a width x height
         // canvas, or the whole image when there is no presentation. A
         // backing strip samples one texel of the image: it may change with
         // any pixel.
@@ -704,8 +730,8 @@ impl ExternalTextureSlot {
         let scale = [destination[2] / source[2], destination[3] / source[3]];
         Some(
             rects
-                .into_iter()
-                .filter_map(|[x, y, w, h]| {
+                .iter()
+                .filter_map(|&[x, y, w, h]| {
                     // A texel beside a change can blend into it when scaled.
                     let left = (f64::from(x) - 1.0).max(source[0]);
                     let top = (f64::from(y) - 1.0).max(source[1]);
@@ -722,6 +748,15 @@ impl ExternalTextureSlot {
                 })
                 .collect(),
         )
+    }
+
+    /// What changed in `current` since the last call, as unit rects of the
+    /// rect the engine paints it into (`[x, y, width, height]`); None when it
+    /// changed whole or the mapping is not known.
+    pub(in crate::flutter_runtime) fn take_unit_damage(&mut self) -> Option<Vec<[f64; 4]>> {
+        let damage = self.peek_unit_damage();
+        self.unreported = PixelDamage::Nothing;
+        damage
     }
 
     /// The size of the canvas `take_unit_damage` is a unit of: the
