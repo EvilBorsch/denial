@@ -317,7 +317,7 @@ impl Session<'_, '_> {
         }
         let stall = result?;
         for watch in scheduler.drain_ready_fence_watches() {
-            install_ready_fence_watch(event_loop, watch)?;
+            install_ready_fence_watch(event_loop, events, watch)?;
         }
         let Some(stall) = stall else {
             return Ok(false);
@@ -340,12 +340,45 @@ impl Session<'_, '_> {
             scanouts,
             events,
             flutter,
+            scheduler,
+            frame_scheduler,
             gamma_topology: known_topology,
             ..
         } = self;
+        let presented_luts = scheduler.take_presented_luts();
+        if !presented_luts.is_empty() {
+            let mut controller = events
+                .gamma_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (output, blob) in presented_luts {
+                controller.flip_presented(drm, output, blob);
+            }
+        }
         let requests = flutter
             .drain_software_dimming_requests()
             .collect::<Vec<_>>();
+        let powered = scanouts.iter().any(|scanout| scanout.powered);
+        let night_changed = events
+            .wayland
+            .as_ref()
+            .and_then(|frontend| {
+                let settings = &frontend.settings;
+                events.night_light.service(
+                    settings.revision(),
+                    || settings.night_light(),
+                    powered,
+                    Instant::now(),
+                )
+            })
+            .inspect(|stage| {
+                events
+                    .gamma_control
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .set_night(*stage);
+            })
+            .is_some();
         let topology_changed = gamma_topology_changed(
             known_topology.as_deref(),
             scanouts
@@ -355,7 +388,7 @@ impl Session<'_, '_> {
         let external_changes_pending = events.frontend().has_pending_gamma_changes();
         if !gamma_work_pending(
             topology_changed,
-            !requests.is_empty() || !events.control.software_dimming.is_empty(),
+            night_changed || !requests.is_empty() || !events.control.software_dimming.is_empty(),
             external_changes_pending,
             events.gamma_reapply_requested || events.scanout_rebased,
         ) {
@@ -371,14 +404,47 @@ impl Session<'_, '_> {
         }
         let gamma_reapply_requested = std::mem::take(&mut events.gamma_reapply_requested);
         let force_gamma_reapply = events.scanout_rebased || gamma_reapply_requested;
-        let states = gamma_control::synchronize_gamma_control(
+        // Night light's fade steps change the LUT with the flips: a blocking
+        // GAMMA_LUT ioctl per step held this thread a frame or two each time.
+        // Anything else that changes a LUT sets it at once, as always, unless
+        // the output's flips still carry one (they would undo it).
+        let night_only = night_changed
+            && !topology_changed
+            && !force_gamma_reapply
+            && requests.is_empty()
+            && events.control.software_dimming.is_empty()
+            && !external_changes_pending;
+        let presenting = scanouts
+            .iter()
+            .filter(|scanout| scanout.powered)
+            .map(|scanout| scanout.output.id)
+            .collect::<Vec<_>>();
+        let flip = |output: OutputId| {
+            presenting.contains(&output) && (night_only || scheduler.crtc_lut_pending(output))
+        };
+        let sync = gamma_control::synchronize_gamma_control(
             drm,
             scanouts,
             events,
             &requests,
             force_gamma_reapply,
+            flip,
         );
-        for state in states {
+        for output in sync.set_now {
+            scheduler.clear_crtc_lut(output);
+        }
+        for (output, property, blob) in sync.flips {
+            if scheduler.queue_crtc_lut(output, property, blob) {
+                frame_scheduler.force_output_present(output);
+            } else {
+                events
+                    .gamma_control
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .set_now(drm, output);
+            }
+        }
+        for state in sync.states {
             flutter.send_software_dimming_state(state)?;
         }
         Ok(())
@@ -410,6 +476,7 @@ impl Session<'_, '_> {
             scheduler,
             frame_scheduler,
             bypass_tracker,
+            output_configuration,
             ..
         } = self;
         let (changed, power) = events.fingerprint.service(
@@ -455,7 +522,7 @@ impl Session<'_, '_> {
             frame_scheduler.next_tick(output)
         })?;
         for watch in scheduler.drain_ready_fence_watches() {
-            install_ready_fence_watch(event_loop, watch)?;
+            install_ready_fence_watch(event_loop, events, watch)?;
         }
         follow_refresh_switches(scheduler, scanouts, frame_scheduler, bypass_tracker, events);
         // After completions, so a color commit waits for as few flips as
@@ -472,9 +539,26 @@ impl Session<'_, '_> {
                 presented.observed_at,
                 presented.sequence,
                 !scheduler.output_is_vrr(presented.id),
+                presented.wake_from_idle,
             );
             if let Some(budget) = presented.budget {
                 frame_scheduler.observe_presentation_budget(presented.id, budget);
+            }
+        }
+        if output_configuration.cover.monitor_covers {
+            for presented in scheduler.presented_outputs() {
+                let Some(scanout) = scanouts
+                    .iter()
+                    .find(|scanout| scanout.output.id == presented.id)
+                else {
+                    continue;
+                };
+                let flip = if presented.presented_at.is_some() {
+                    output_policy::MonitorFlip::Timed
+                } else {
+                    output_policy::MonitorFlip::Untimed
+                };
+                follow_monitor(output_configuration, &scanout.output.name, flip, events);
             }
         }
         if !drm.is_active() {
@@ -495,6 +579,14 @@ impl Session<'_, '_> {
             stalled_ms = stall.elapsed.as_millis(),
             "KMS presentation stopped making progress; rebuilding the DRM and render stack in this session"
         );
+        if output_configuration.cover.monitor_covers {
+            follow_monitor(
+                output_configuration,
+                output,
+                output_policy::MonitorFlip::Stalled,
+                events,
+            );
+        }
         // A DPMS wake can accept a commit while its link is still training and
         // then withhold the flip event. Recover synchronously without ending the
         // display-manager session.
@@ -543,7 +635,7 @@ impl Session<'_, '_> {
             events,
         )?;
         for watch in scheduler.drain_ready_fence_watches() {
-            install_ready_fence_watch(event_loop, watch)?;
+            install_ready_fence_watch(event_loop, events, watch)?;
         }
         let mut published = false;
         loop {
@@ -556,7 +648,7 @@ impl Session<'_, '_> {
                 if let Some(watch) =
                     scheduler.publish_retained_replay(runtime, ready, metadata_revision)?
                 {
-                    install_ready_fence_watch(event_loop, watch)?;
+                    install_ready_fence_watch(event_loop, events, watch)?;
                 }
                 *raster_frames = raster_frames.saturating_add(1);
                 published = true;
@@ -565,7 +657,7 @@ impl Session<'_, '_> {
             let output = ready.output_id;
             let dirty_serial = ready.request.dirty_serial;
             if let Some(watch) = scheduler.publish_ready(runtime, ready, metadata_revision)? {
-                install_ready_fence_watch(event_loop, watch)?;
+                install_ready_fence_watch(event_loop, events, watch)?;
             }
             frame_scheduler.complete_render(output, dirty_serial);
             bypass_tracker.complete_flutter_render(
@@ -589,7 +681,7 @@ impl Session<'_, '_> {
                 events,
             )?;
             for watch in scheduler.drain_ready_fence_watches() {
-                install_ready_fence_watch(event_loop, watch)?;
+                install_ready_fence_watch(event_loop, events, watch)?;
             }
         }
         Ok(())
@@ -664,14 +756,14 @@ impl Session<'_, '_> {
             let screenshot_waiting = screenshot_manager
                 .as_ref()
                 .is_some_and(|manager| manager.waiting_since().is_some());
-            let has_pending_screencopies = events.frontend().has_pending_screencopies();
+            let captures_hold = events.frontend().captures_hold_composition();
             let metadata_pending = events.scene_sync.pending_metadata_revision().is_some();
             let metadata_revision = events.scene_sync.metadata_revision();
             let global_bypass_allowed = flutter_output.is_none()
                 && !flutter_requested
                 && !rotation_active
                 && !screenshot_waiting
-                && !has_pending_screencopies
+                && !captures_hold
                 && !metadata_pending;
 
             let (planned_requests, planned_textures) = {
@@ -724,7 +816,7 @@ impl Session<'_, '_> {
                                     ready,
                                     Some(metadata_revision),
                                 )? {
-                                    install_ready_fence_watch(event_loop, watch)?;
+                                    install_ready_fence_watch(event_loop, events, watch)?;
                                 }
                                 *raster_frames = raster_frames.saturating_add(1);
                             } else {
@@ -788,7 +880,7 @@ impl Session<'_, '_> {
                     events,
                 )?;
                 for watch in scheduler.drain_ready_fence_watches() {
-                    install_ready_fence_watch(event_loop, watch)?;
+                    install_ready_fence_watch(event_loop, events, watch)?;
                 }
             }
             if !flutter_requests.is_empty() {
@@ -891,7 +983,7 @@ impl Session<'_, '_> {
         let can_try_bypass = !self.flutter.has_pending_vsync()
             && !self.flutter.output_rotation_animation_active()
             && !screenshot_waiting
-            && !self.events.frontend().has_pending_screencopies()
+            && !self.events.frontend().captures_hold_composition()
             && self.events.scene_sync.pending_metadata_revision().is_none()
             && !self.events.fingerprint.strict_epoch_for(output)
             && !self.events.fingerprint.exclusive_for(output);
@@ -926,7 +1018,7 @@ impl Session<'_, '_> {
                 &mut self.events,
             )?;
             for watch in self.scheduler.drain_ready_fence_watches() {
-                install_ready_fence_watch(self.event_loop, watch)?;
+                install_ready_fence_watch(self.event_loop, &mut self.events, watch)?;
             }
             return Ok(true);
         }
@@ -1018,6 +1110,12 @@ impl Session<'_, '_> {
         if background_maintenance_due {
             synchronize_idle_dpms(scanouts, events, now);
         }
+        // A finger that asked for the PIN lights the screen as the wake key
+        // does, for the keypad.
+        events.wake_key_pressed |= events
+            .authentication
+            .as_ref()
+            .is_some_and(|authentication| authentication.take_fingerprint_pin_wake());
         dpms::synchronize_wake_key(scanouts, events);
         synchronize_power_button(scanouts, scheduler, events);
         synchronize_fingerprint_display_wake(scanouts, scheduler, events, now);
@@ -1029,7 +1127,7 @@ impl Session<'_, '_> {
             let power_changed =
                 apply_output_power_requests(flutter, scheduler, swapchain, scanouts, events)?;
             for watch in scheduler.drain_ready_fence_watches() {
-                install_ready_fence_watch(event_loop, watch)?;
+                install_ready_fence_watch(event_loop, events, watch)?;
             }
             if power_changed {
                 flutter.invalidate_retained_scenes();
@@ -1078,20 +1176,33 @@ fn synchronize_plane_color(
     let look = output_color::desktop_look_present();
     let mut rebuild = false;
     let mut crtc_graded = Vec::new();
+    let mut crtc_gamuts = Vec::new();
     for pool in &mut pools.outputs {
         let copies = look && output_color::look_would_copy(pool.output_id, pool.crtc);
+        let gamut_refused =
+            pool.crtc_gamut.is_some() && output_color::crtc_gamut_refused(pool.output_id);
         // A rebuild restarts the shell and shows a black frame on every
         // output. A look that needs the copy gets it at once; a copy the
         // look no longer needs only costs power, so it goes once every
         // output is off, unseen, instead of at each edit that crosses zero.
-        rebuild |= match pool.copies_for_look {
-            Some(false) => copies,
-            Some(true) => !copies && !scanouts.iter().any(|scanout| scanout.powered),
-            None => false,
-        };
+        rebuild |= gamut_refused
+            || match pool.copies_for_look {
+                Some(false) => copies,
+                Some(true) => !copies && !scanouts.iter().any(|scanout| scanout.powered),
+                None => false,
+            };
         // The CRTC shows the grade only once the pool stopped copying it.
         if pool.crtc.any() && pool.copies_for_look == Some(false) && !copies {
             crtc_graded.push((pool.output_id, pool.crtc));
+        }
+        // The CRTC shows SDR gamut correction only while no desktop look
+        // requires the copy and the driver has not refused CRTC gamut.
+        if let Some(matrix) = pool.crtc_gamut
+            && pool.copies_for_look == Some(false)
+            && !copies
+            && !gamut_refused
+        {
+            crtc_gamuts.push((pool.output_id, matrix));
         }
         let Some(color) = &mut pool.plane_color else {
             continue;
@@ -1111,7 +1222,7 @@ fn synchronize_plane_color(
             }
         }
     }
-    if output_color::set_crtc_graded(crtc_graded) {
+    if output_color::set_crtc_graded(crtc_graded) | output_color::set_crtc_gamuts(crtc_gamuts) {
         events.gamma_reapply_requested = true;
     }
     plane_color::set_look_ready(!pools.outputs.iter().any(|pool| {
@@ -1358,4 +1469,28 @@ mod direct_bypass_tracker_tests {
         tracker.take_bypassed_textures_for_resume(output, &mut resume);
         assert_eq!(resume, vec![201, 202]);
     }
+}
+
+/// Follows whether the monitor `output` shows its frames, while a monitor
+/// may cover the phone's screen. Only one that shows them covers it, and the
+/// screen lights again when they stop (`output_policy::MonitorChecks`).
+fn follow_monitor(
+    configuration: &mut RuntimeOutputConfiguration,
+    output: &str,
+    flip: output_policy::MonitorFlip,
+    events: &mut RuntimeState,
+) {
+    let Some(change) = configuration.cover.monitors.record(output, flip) else {
+        return;
+    };
+    match change {
+        output_policy::MonitorChange::Shown => info!(output, "the monitor showed its first frame"),
+        output_policy::MonitorChange::Failed => warn!(
+            output,
+            ?flip,
+            "the monitor is not showing frames; the phone screen stays on until the monitor \
+             is connected again"
+        ),
+    }
+    events.topology_dirty = true;
 }

@@ -17,10 +17,12 @@ import 'package:denial_flutter_sdk/system_services.dart'
     show hapticsServiceProvider;
 
 import '../desktop/settings_application.dart';
+import '../state/osk_shape.dart';
 import '../state/phone_desk.dart';
 import '../state/reference_shell_controller.dart';
 import '../state/reference_shell_metrics.dart';
 import '../widgets/back_gesture_layer.dart';
+import 'home_arrival.dart';
 import 'home_drag_controller.dart';
 import 'home_grid_geometry.dart';
 import 'home_icon_locator.dart';
@@ -39,7 +41,6 @@ import 'widgets/home_grid_page.dart';
 import 'widgets/home_page_editor.dart';
 import 'widgets/home_resize_frame.dart';
 import 'package:denial_flutter_sdk/motion.dart';
-import 'package:denial_flutter_sdk/settings.dart';
 
 import 'widgets/home_search_sheet.dart';
 import 'widgets/home_widget_picker.dart';
@@ -139,14 +140,14 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
   /// A vertical drag on home: up it moves the drawer, down search.
   HomeSheetDrag? _sheetDrag;
 
-  late final HomeWidgetRegionsNotifier _widgetRegionsNotifier;
+  /// Read while mounted: dispose clears the regions, where `ref` throws.
+  late final HomeWidgetRegionsNotifier _widgetRegions;
 
   @override
   void initState() {
     super.initState();
-    // Читаем провайдеры сразу в initState, иначе ленивый late final сработает в dispose.
     _locator = ref.read(homeIconLocatorProvider);
-    _widgetRegionsNotifier = ref.read(homeWidgetRegionsProvider.notifier);
+    _widgetRegions = ref.read(homeWidgetRegionsProvider.notifier);
     _locator.attach(_iconFor);
     drag.drag.addListener(_scheduleWidgetSync);
     resize.target.addListener(_scheduleWidgetSync);
@@ -179,7 +180,7 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
   @override
   void dispose() {
     _locator.detach(_iconFor);
-    Future.microtask(_widgetRegionsNotifier.clear);
+    Future.microtask(_widgetRegions.clear);
     drag.drag.removeListener(_scheduleWidgetSync);
     resize.target.removeListener(_scheduleWidgetSync);
     folders.open.removeListener(_scheduleWidgetSync);
@@ -238,10 +239,17 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
   @override
   HomeGridGeometry? get geometry => _geometry;
 
+  @override
+  double get iconSize => ref.read(homeIconSizeProvider);
+
   RenderBox? _boxOf(GlobalKey key) {
     final box = key.currentContext?.findRenderObject();
     return box is RenderBox && box.hasSize ? box : null;
   }
+
+  @override
+  Offset restingPlace(RenderBox box) =>
+      box.localToGlobal(Offset.zero, ancestor: _boxOf(_surfaceKey));
 
   @override
   Offset globalToGrid(Offset global) =>
@@ -727,6 +735,7 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
   void _pointerDown(PointerDownEvent event) {
     if (_pointer != null) return;
     _pointer = event.pointer;
+    ref.read(homeArrivalProvider).hurry();
     _touchedWidgetId = _liveWidgetIdAt(event.position);
     _swallowTap = false;
     _regripped = false;
@@ -1186,7 +1195,7 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
       if (position >= 0) {
         return HomeIconTarget(
           item: apps[position],
-          rect: HomeTileMetrics.iconRectIn(layout.tileRect(position)),
+          rect: HomeTileMetrics.iconRectIn(layout.tileRect(position), iconSize),
         );
       }
     }
@@ -1199,7 +1208,7 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
         return HomeIconTarget(
           item: item,
           rect: gridToGlobal(
-            HomeTileMetrics.iconRectIn(geometry.rectAt(index)),
+            HomeTileMetrics.iconRectIn(geometry.rectAt(index), iconSize),
           ),
         );
       }
@@ -1325,11 +1334,10 @@ class _HomeSurfaceState extends ConsumerState<HomeSurface>
       ),
     );
     final edgePanelDrag = ref.read(referenceShellProvider.notifier).edgePanelDrag;
-    final split = ref.watch(shellSettingsProvider.select((s) => s.osk.split));
     final edgePanelHeight = ReferenceShellMetrics.edgePanelHeight(
       MediaQuery.sizeOf(context),
       shortcuts: keyboard.shortcuts,
-      split: split,
+      shape: ref.watch(oskShapeProvider),
     );
     final home = Offstage(
       offstage: !widget.active,

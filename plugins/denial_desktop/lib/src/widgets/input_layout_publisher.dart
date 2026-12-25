@@ -9,7 +9,7 @@ import 'package:denial_flutter_sdk/applications.dart'
     show homeWidgetRegionsProvider;
 import 'package:denial_flutter_sdk/input.dart';
 
-import '../state/osk_split.dart';
+import '../state/osk_shape.dart';
 import '../state/over_lock_window.dart';
 import '../state/phone_desk.dart';
 
@@ -53,6 +53,7 @@ class _InputLayoutPublisherState extends ConsumerState<InputLayoutPublisher> {
         (state) => (
           overviewVisible: state.overviewVisible,
           inputWindow: state.inputWindow,
+          popupSurfaces: state.mobilePopupSurfaces,
           launchRequestId: state.launchRequest?.requestId,
           launchingObjectId: state.launchingObjectId,
           // The shade's input region does not follow its drag.
@@ -65,12 +66,13 @@ class _InputLayoutPublisherState extends ConsumerState<InputLayoutPublisher> {
           edgePanelScrollActive: state.edgePanelScrollActive,
           oskShortcuts: state.oskShortcuts,
           gesturePillsTucked: state.gesturePillsTucked,
+          statusBarTucked: state.statusBarTucked,
           lockLayerVisible: state.lockLayerVisible,
           systemOverlay: state.systemOverlay,
         ),
       ),
     );
-    ref.watch(oskSplitProvider);
+    ref.watch(oskShapeProvider);
     ref.watch(shellInteractionRegistryProvider);
     ref.watch(overLockWindowProvider);
     ref.watch(homeWidgetRegionsProvider);

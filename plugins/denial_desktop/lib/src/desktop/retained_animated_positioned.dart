@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 
@@ -14,7 +15,8 @@ class RetainedAnimatedPositioned extends ImplicitlyAnimatedWidget {
     required this.rect,
     required this.child,
     this.layoutRect,
-    this.animationOrigin,
+    this.originShift,
+    this.translation,
     this.globalClipRect,
     this.layoutDuringAnimation = false,
     this.driver,
@@ -29,12 +31,19 @@ class RetainedAnimatedPositioned extends ImplicitlyAnimatedWidget {
   final Widget child;
   final Rect? layoutRect;
 
-  /// Overrides the visual begin rectangle when [rect] changes.
+  /// Moves the rectangle shown now, and animates to [rect] from there.
   ///
   /// This is useful when a retained child had a temporary paint transform:
   /// the transform can be removed while its absolute visual rectangle becomes
-  /// the position tween's origin, avoiding a one-frame snap.
-  final Rect? animationOrigin;
+  /// the position tween's origin, avoiding a one-frame snap. The rectangle
+  /// shown may itself be on its way somewhere.
+  final Offset? originShift;
+
+  /// Moves the child in scene coordinates while [rect] animates.
+  ///
+  /// A translation below this widget is scaled with the child, so a child
+  /// that changes size under the pointer would leave it behind.
+  final ValueListenable<Offset>? translation;
 
   /// Keeps the retained child inside a stationary scene-space viewport.
   ///
@@ -78,11 +87,14 @@ class _RetainedAnimatedPositionedState
       // itself; an eased move there on top of it would arrive twice.
       _rect = RectTween(begin: widget.rect, end: widget.rect);
     }
-    final origin = widget.animationOrigin;
-    if (origin != null && origin != oldWidget.animationOrigin) {
+    final shift = widget.originShift;
+    if (shift != null && shift != oldWidget.originShift) {
       // Make the presentation origin the tween's current value. This also
       // starts a return animation when the authoritative destination equals
       // the pre-drag rectangle.
+      final origin = (_rect?.evaluate(animation) ?? oldWidget.rect).shift(
+        shift,
+      );
       _rect = RectTween(begin: origin, end: origin);
     }
     super.didUpdateWidget(oldWidget);
@@ -116,6 +128,7 @@ class _RetainedAnimatedPositionedState
           visualRect: visualRect,
           driver: widget._driven ? widget.driver : null,
           driverHome: widget._driven ? widget.driverHome : null,
+          translation: widget.translation,
           child: widget.child,
         ),
       ),
@@ -216,6 +229,7 @@ class _RetainedTransformBox extends SingleChildRenderObjectWidget {
     required this.visualRect,
     required this.driver,
     required this.driverHome,
+    required this.translation,
     required super.child,
   });
 
@@ -223,6 +237,7 @@ class _RetainedTransformBox extends SingleChildRenderObjectWidget {
   final Rect visualRect;
   final Animation<double>? driver;
   final Rect? driverHome;
+  final ValueListenable<Offset>? translation;
 
   @override
   _RenderRetainedTransformBox createRenderObject(BuildContext context) =>
@@ -231,6 +246,7 @@ class _RetainedTransformBox extends SingleChildRenderObjectWidget {
         visualRect: visualRect,
         driver: driver,
         driverHome: driverHome,
+        translation: translation,
       );
 
   @override
@@ -242,7 +258,8 @@ class _RetainedTransformBox extends SingleChildRenderObjectWidget {
       ..retainedSize = retainedSize
       ..visualRect = visualRect
       ..driver = driver
-      ..driverHome = driverHome;
+      ..driverHome = driverHome
+      ..translation = translation;
   }
 }
 
@@ -252,6 +269,7 @@ class _RenderRetainedTransformBox extends RenderProxyBox {
     required this._visualRect,
     required this._driver,
     required this._driverHome,
+    required this._translation,
   });
 
   Size _retainedSize;
@@ -271,7 +289,7 @@ class _RenderRetainedTransformBox extends RenderProxyBox {
       return;
     }
     _visualRect = value;
-    _visualRectChanged();
+    _transformChanged();
   }
 
   Animation<double>? _driver;
@@ -281,11 +299,11 @@ class _RenderRetainedTransformBox extends RenderProxyBox {
       return;
     }
     if (attached) {
-      _driver?.removeListener(_visualRectChanged);
-      value?.addListener(_visualRectChanged);
+      _driver?.removeListener(_transformChanged);
+      value?.addListener(_transformChanged);
     }
     _driver = value;
-    _visualRectChanged();
+    _transformChanged();
   }
 
   Rect? _driverHome;
@@ -295,21 +313,43 @@ class _RenderRetainedTransformBox extends RenderProxyBox {
       return;
     }
     _driverHome = value;
-    _visualRectChanged();
+    _transformChanged();
+  }
+
+  ValueListenable<Offset>? _translation;
+
+  set translation(ValueListenable<Offset>? value) {
+    if (identical(_translation, value)) {
+      return;
+    }
+    if (attached) {
+      _translation?.removeListener(_transformChanged);
+      value?.addListener(_transformChanged);
+    }
+    _translation = value;
+    _transformChanged();
   }
 
   /// Where the child is shown: [_visualRect], or a driver's point between
-  /// its home and [_visualRect].
+  /// its home and [_visualRect], moved by [_translation].
   Rect get _presentedRect {
     final driver = _driver;
     final home = _driverHome;
-    if (driver == null || home == null) {
-      return _visualRect;
-    }
-    return Rect.lerp(home, _visualRect, driver.value)!;
+    final rect = driver == null || home == null
+        ? _visualRect
+        : Rect.lerp(home, _visualRect, driver.value)!;
+    return rect.shift(_translation?.value ?? Offset.zero);
   }
 
-  void _visualRectChanged() {
+  static bool _isEmpty(Rect rect) => !(rect.width > 0 && rect.height > 0);
+
+  /// The child was left out of the last painted picture: see [paint].
+  bool _paintedEmpty = false;
+
+  void _transformChanged() {
+    if (_paintedEmpty != _isEmpty(_presentedRect)) {
+      markNeedsPaint();
+    }
     markNeedsCompositedLayerUpdate();
     markNeedsSemanticsUpdate();
   }
@@ -317,12 +357,14 @@ class _RenderRetainedTransformBox extends RenderProxyBox {
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
-    _driver?.addListener(_visualRectChanged);
+    _driver?.addListener(_transformChanged);
+    _translation?.addListener(_transformChanged);
   }
 
   @override
   void detach() {
-    _driver?.removeListener(_visualRectChanged);
+    _driver?.removeListener(_transformChanged);
+    _translation?.removeListener(_transformChanged);
     super.detach();
   }
 
@@ -339,6 +381,9 @@ class _RenderRetainedTransformBox extends RenderProxyBox {
 
   Matrix4 get _visualTransform {
     final rect = _presentedRect;
+    if (_isEmpty(rect)) {
+      return Matrix4.identity();
+    }
     final scaleX = _retainedSize.width > 0
         ? rect.width / _retainedSize.width
         : 1.0;
@@ -359,7 +404,7 @@ class _RenderRetainedTransformBox extends RenderProxyBox {
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
     final child = this.child;
-    if (child == null) {
+    if (child == null || _isEmpty(_presentedRect)) {
       return false;
     }
     return result.addWithPaintTransform(
@@ -372,7 +417,8 @@ class _RenderRetainedTransformBox extends RenderProxyBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    if (child == null) {
+    _paintedEmpty = _isEmpty(_presentedRect);
+    if (child == null || _paintedEmpty) {
       return;
     }
     // The composited TransformLayer applies _visualTransform.

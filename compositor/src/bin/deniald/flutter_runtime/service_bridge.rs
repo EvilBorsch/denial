@@ -82,6 +82,51 @@ impl FlutterRuntime {
         Ok(delivered)
     }
 
+    pub fn flutter_copy_selection(&self) -> Option<String> {
+        self.text_input.selected_text()
+    }
+
+    pub fn flutter_cut_selection(&mut self) -> Result<Option<String>, Box<dyn Error>> {
+        let engine = self
+            .host
+            .as_ref()
+            .expect("Flutter runtime is shutting down")
+            .engine();
+        let (selected, messages) = self.text_input.cut_selected();
+        for message in messages {
+            engine.send_platform_message(text_input::CHANNEL, message)?;
+        }
+        Ok(selected)
+    }
+
+    pub fn flutter_paste_text(&mut self, text: &str) -> Result<bool, Box<dyn Error>> {
+        let engine = self
+            .host
+            .as_ref()
+            .expect("Flutter runtime is shutting down")
+            .engine();
+        let messages = self.text_input.paste_text(text);
+        let delivered = !messages.is_empty();
+        for message in messages {
+            engine.send_platform_message(text_input::CHANNEL, message)?;
+        }
+        Ok(delivered)
+    }
+
+    pub fn flutter_select_all(&mut self) -> Result<bool, Box<dyn Error>> {
+        let engine = self
+            .host
+            .as_ref()
+            .expect("Flutter runtime is shutting down")
+            .engine();
+        let messages = self.text_input.select_all();
+        let delivered = !messages.is_empty();
+        for message in messages {
+            engine.send_platform_message(text_input::CHANNEL, message)?;
+        }
+        Ok(delivered)
+    }
+
     pub fn drain_notification_commands(
         &mut self,
     ) -> impl Iterator<Item = wire::NotificationCommand> + '_ {
@@ -174,6 +219,15 @@ impl FlutterRuntime {
     ) -> Result<(), system_command::DispatchError> {
         self.system_commands
             .start_application(launch, activation_token)
+    }
+
+    /// Starts the camera for the lock screen; `report` hears how it went.
+    pub(crate) fn start_lock_camera(
+        &self,
+        app: String,
+        report: crate::lock_camera::StartReport,
+    ) -> Result<(), system_command::DispatchError> {
+        self.system_commands.start_lock_camera(app, report)
     }
 
     pub fn start_startup_application(
@@ -673,6 +727,33 @@ impl FlutterRuntime {
                     .engine()
                     .send_platform_message(c"denial/call_volume_state", &packet)?;
             }
+            crate::system_controls::SystemControlEvent::CallVolumeSnapshot {
+                available,
+                step,
+                maximum,
+            } => {
+                let mut packet = [0u8; 9];
+                packet[0] = u8::from(*available);
+                packet[1..5].copy_from_slice(&step.to_le_bytes());
+                packet[5..9].copy_from_slice(&maximum.to_le_bytes());
+                self.host()
+                    .engine()
+                    .send_platform_message(c"denial/call_volume_snapshot", &packet)?;
+            }
+            crate::system_controls::SystemControlEvent::RingVolume {
+                ringing,
+                previous,
+                percent,
+            } => {
+                let packet = [(*previous).min(100), (*percent).min(100)];
+                let channel = match ringing {
+                    crate::system_controls::Ringing::Call => c"denial/ring_volume_state",
+                    crate::system_controls::Ringing::Alarm => c"denial/alarm_volume_state",
+                };
+                self.host()
+                    .engine()
+                    .send_platform_message(channel, &packet)?;
+            }
             crate::system_controls::SystemControlEvent::AudioStreams(streams) => {
                 let mut packet = Vec::new();
                 push_audio_streams(&mut packet, streams)?;
@@ -856,6 +937,38 @@ impl FlutterRuntime {
         self.host()
             .engine()
             .send_platform_message(crate::fcitx_keyboard::STATE_CHANNEL, payload)?;
+        Ok(())
+    }
+
+    /// Tells the shell which turn the rotation lock keeps back, when it
+    /// changed. The shell counts from none.
+    pub(crate) fn publish_rotation_offer(&mut self, turns: u8) -> Result<(), Box<dyn Error>> {
+        if turns != self.published_rotation_offer {
+            self.host()
+                .engine()
+                .send_platform_message(crate::orientation_sensor::OFFER_CHANNEL, &[turns])?;
+            self.published_rotation_offer = turns;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn take_accepted_rotation_offer(&mut self) -> Option<u8> {
+        self.accepted_rotation_offer.take()
+    }
+
+    pub(crate) fn take_lock_camera_request(&mut self) -> Option<crate::lock_camera::Request> {
+        self.lock_camera_request.take()
+    }
+
+    /// Tells the shell what became of the lock screen's camera, when it
+    /// changed. The shell counts from closed.
+    pub(crate) fn publish_lock_camera(&mut self, packet: [u8; 10]) -> Result<(), Box<dyn Error>> {
+        if packet != self.published_lock_camera {
+            self.host()
+                .engine()
+                .send_platform_message(crate::lock_camera::STATE_CHANNEL, &packet)?;
+            self.published_lock_camera = packet;
+        }
         Ok(())
     }
 

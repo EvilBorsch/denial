@@ -23,6 +23,10 @@ use smithay::wayland::selection::data_device::{
     clear_data_device_selection, current_data_device_selection_userdata,
     request_data_device_client_selection, set_data_device_selection,
 };
+use smithay::wayland::selection::primary_selection::{
+    clear_primary_selection, current_primary_selection_userdata,
+    request_primary_client_selection, set_primary_selection,
+};
 use smithay::wayland::xwayland_keyboard_grab::{
     XWaylandKeyboardGrabHandler, XWaylandKeyboardGrabState,
 };
@@ -45,8 +49,8 @@ use super::input::flutter_route::{TiledResizePress, begin_tiled_edge_resize};
 use super::pointer_grab_drags_divider;
 use super::window_management::activate_window;
 use super::window_management::{
-    ManagedClientStateRequest, apply_managed_client_state_request, managed_client_grab_allowed,
-    store_client_restore_geometry,
+    ManagedClientStateRequest, apply_managed_client_state_request, deferred_move_restore,
+    managed_client_grab_allowed, managed_client_move_grab_allowed, store_client_restore_geometry,
 };
 use super::window_management::{
     apply_managed_minimize, queue_restored_window_state, queue_window_placement,
@@ -1162,6 +1166,8 @@ fn set_x11_above(state: &mut RuntimeState, surface: &X11Surface, above: bool) {
     if surface.is_override_redirect() {
         return;
     }
+    // Before the pin, whose layout reconcile reads it for the frame.
+    let asks_changed = super::managed_window::note_x11_asks_above(surface, above);
     let window = window_for_x11(state, surface);
     let frontend = state.frontend_mut();
     let window_id = surface
@@ -1170,6 +1176,9 @@ fn set_x11_above(state: &mut RuntimeState, surface: &X11Surface, above: bool) {
     match (window, window_id) {
         (Some(window), Some(window_id)) => {
             if frontend.set_window_pinned(window_id, Some(&window), above, false) {
+                state.scene_sync.mark_dirty();
+            } else if asks_changed {
+                frontend.reconcile_window_layout(&window);
                 state.scene_sync.mark_dirty();
             }
         }
@@ -1322,6 +1331,7 @@ impl XWaylandShellHandler for RuntimeState {
     }
 
     fn surface_associated(&mut self, _xwm: XwmId, wl_surface: WlSurface, surface: X11Surface) {
+        super::managed_window::note_x11_first_shown(&surface);
         super::managed_window::refresh_x11_own_shape(&surface);
         let frontend = self.frontend_mut();
         let stable_id = frontend.register_window(&wl_surface).get();
@@ -1754,7 +1764,7 @@ impl XwmHandler for RuntimeState {
         let Some(element) = window_for_x11(self, &window) else {
             return;
         };
-        if !managed_client_grab_allowed(self, &element) {
+        if !managed_client_move_grab_allowed(self, &element) {
             return;
         }
         let pointer = self
@@ -1776,15 +1786,21 @@ impl XwmHandler for RuntimeState {
             );
             return;
         };
-        let initial_location = self
-            .frontend()
-            .space
-            .element_location(&element)
-            .unwrap_or_default();
+        let (initial_location, pending_restore) = {
+            let frontend = self.frontend();
+            (
+                frontend
+                    .space
+                    .element_location(&element)
+                    .unwrap_or_default(),
+                deferred_move_restore(frontend, &element),
+            )
+        };
         // Flutter follows a native move through a retained paint translation
         // that is enabled only by this begin packet. Without it, every update
         // during the grab stays invisible until the end packet commits.
-        {
+        if pending_restore.is_none() {
+            self.frontend_mut().queue_drag_position(start_data.location);
             let geometry = self.frontend().window_geometry_target(&element);
             queue_window_placement(
                 self,
@@ -1796,7 +1812,7 @@ impl XwmHandler for RuntimeState {
         }
         pointer.set_grab(
             self,
-            MoveSurfaceGrab::new(start_data, element, initial_location),
+            MoveSurfaceGrab::new(start_data, element, initial_location, pending_restore),
             SERIAL_COUNTER.next_serial(),
             Focus::Clear,
         );
@@ -1825,11 +1841,8 @@ impl XwmHandler for RuntimeState {
         }
     }
 
-    fn allow_selection_access(&mut self, xwm: XwmId, selection: SelectionTarget) -> bool {
+    fn allow_selection_access(&mut self, xwm: XwmId, _selection: SelectionTarget) -> bool {
         if self.secure_session_locked() {
-            return false;
-        }
-        if selection != SelectionTarget::Clipboard {
             return false;
         }
         self.wayland
@@ -1857,19 +1870,28 @@ impl XwmHandler for RuntimeState {
         if self.secure_session_locked() {
             return;
         }
-        if selection != SelectionTarget::Clipboard {
-            return;
-        }
-        let retained_item_id = current_data_device_selection_userdata(&self.frontend().seat)
-            .and_then(|selection| selection.history_item_id());
-        if let Some(item_id) = retained_item_id {
-            super::clipboard_io::send_retained_selection(self, item_id, &mime_type, fd);
-            return;
-        }
-        if let Err(error) =
-            request_data_device_client_selection(&self.frontend().seat, mime_type, fd)
-        {
-            error!(%error, "could not send Wayland clipboard data to Xwayland");
+        match selection {
+            SelectionTarget::Clipboard => {
+                let retained_item_id =
+                    current_data_device_selection_userdata(&self.frontend().seat)
+                        .and_then(|selection| selection.history_item_id());
+                if let Some(item_id) = retained_item_id {
+                    super::clipboard_io::send_retained_selection(self, item_id, &mime_type, fd);
+                    return;
+                }
+                if let Err(error) =
+                    request_data_device_client_selection(&self.frontend().seat, mime_type, fd)
+                {
+                    error!(%error, "could not send Wayland clipboard data to Xwayland");
+                }
+            }
+            SelectionTarget::Primary => {
+                if let Err(error) =
+                    request_primary_client_selection(&self.frontend().seat, mime_type, fd)
+                {
+                    debug!(%error, "could not send Wayland primary selection data to Xwayland");
+                }
+            }
         }
     }
 
@@ -1877,43 +1899,75 @@ impl XwmHandler for RuntimeState {
         if self.secure_session_locked() {
             return;
         }
-        if selection != SelectionTarget::Clipboard {
-            return;
+        match selection {
+            SelectionTarget::Clipboard => {
+                super::clipboard_io::observe_selection(
+                    self,
+                    super::clipboard_io::CaptureOwner::Xwayland,
+                    &mime_types,
+                );
+                let frontend = self.frontend();
+                set_data_device_selection(
+                    &frontend.display_handle,
+                    &frontend.seat,
+                    mime_types,
+                    super::super::clipboard::ClipboardSelection::Xwayland,
+                );
+            }
+            SelectionTarget::Primary => {
+                super::clipboard_io::observe_primary_selection(
+                    self,
+                    super::clipboard_io::CaptureOwner::Xwayland,
+                    &mime_types,
+                );
+                let frontend = self.frontend();
+                set_primary_selection(
+                    &frontend.display_handle,
+                    &frontend.seat,
+                    mime_types,
+                    super::super::clipboard::ClipboardSelection::Xwayland,
+                );
+            }
         }
-        super::clipboard_io::observe_selection(
-            self,
-            super::clipboard_io::CaptureOwner::Xwayland,
-            &mime_types,
-        );
-        let frontend = self.frontend();
-        set_data_device_selection(
-            &frontend.display_handle,
-            &frontend.seat,
-            mime_types,
-            super::super::clipboard::ClipboardSelection::Xwayland,
-        );
     }
 
     fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
         if self.secure_session_locked() {
             return;
         }
-        if selection != SelectionTarget::Clipboard {
-            return;
-        }
-        let xwayland_owned = self
-            .wayland
-            .as_ref()
-            .and_then(|frontend| current_data_device_selection_userdata(&frontend.seat))
-            .is_some_and(|selection| selection.is_xwayland());
-        if xwayland_owned {
-            super::clipboard_io::observe_selection(
-                self,
-                super::clipboard_io::CaptureOwner::Xwayland,
-                &[],
-            );
-            let frontend = self.frontend();
-            clear_data_device_selection(&frontend.display_handle, &frontend.seat);
+        match selection {
+            SelectionTarget::Clipboard => {
+                let xwayland_owned = self
+                    .wayland
+                    .as_ref()
+                    .and_then(|frontend| current_data_device_selection_userdata(&frontend.seat))
+                    .is_some_and(|selection| selection.is_xwayland());
+                if xwayland_owned {
+                    super::clipboard_io::observe_selection(
+                        self,
+                        super::clipboard_io::CaptureOwner::Xwayland,
+                        &[],
+                    );
+                    let frontend = self.frontend();
+                    clear_data_device_selection(&frontend.display_handle, &frontend.seat);
+                }
+            }
+            SelectionTarget::Primary => {
+                let xwayland_owned = self
+                    .wayland
+                    .as_ref()
+                    .and_then(|frontend| current_primary_selection_userdata(&frontend.seat))
+                    .is_some_and(|selection| selection.is_xwayland());
+                if xwayland_owned {
+                    super::clipboard_io::observe_primary_selection(
+                        self,
+                        super::clipboard_io::CaptureOwner::Xwayland,
+                        &[],
+                    );
+                    let frontend = self.frontend();
+                    clear_primary_selection(&frontend.display_handle, &frontend.seat);
+                }
+            }
         }
     }
 

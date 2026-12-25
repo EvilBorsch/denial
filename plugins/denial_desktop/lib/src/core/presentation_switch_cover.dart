@@ -244,6 +244,7 @@ class _PresentationSwitchCoverState
       return null;
     }
     // The layer still holds the frame on screen: this build has not painted.
+    // ignore: invalid_use_of_protected_member
     final layer = boundary.layer;
     if (layer is! OffsetLayer || !layer.attached) {
       debugPrint('presentation switch: no cover, the scene has no picture');

@@ -248,13 +248,14 @@ class DesktopClosingWindowFrame extends ConsumerWidget {
         clipBehavior: Clip.none,
         children: [
           if (drawsServerFrame)
-            DesktopVisibilityFade(
-              child: IgnorePointer(
+            Builder(
+              builder: (context) => IgnorePointer(
                 child: CustomPaint(
                   painter: DesktopWindowShadowPainter(
                     windowId: closing.window.objectId,
                     radius: radius,
                     shadowColor: context.shellColors.shadow,
+                    opacity: DesktopPresentationOpacity.of(context),
                   ),
                 ),
               ),
@@ -274,15 +275,18 @@ class DesktopClosingWindowFrame extends ConsumerWidget {
               child: content,
             ),
           if (!border.plane && border.width > 0.0)
-            IgnorePointer(
-              child: CustomPaint(
-                painter: DesktopWindowBorderPainter(
-                  windowId: closing.window.objectId,
-                  devicePixelRatio: devicePixelRatio,
-                  radius: radius,
-                  width: border.width,
-                  frameColor: context.shellColors.windowFrameSurface,
-                  borderColor: border.color,
+            Builder(
+              builder: (context) => IgnorePointer(
+                child: CustomPaint(
+                  painter: DesktopWindowBorderPainter(
+                    windowId: closing.window.objectId,
+                    devicePixelRatio: devicePixelRatio,
+                    radius: radius,
+                    width: border.width,
+                    frameColor: context.shellColors.windowFrameSurface,
+                    borderColor: border.color,
+                    opacity: DesktopPresentationOpacity.of(context),
+                  ),
                 ),
               ),
             ),
@@ -1099,7 +1103,12 @@ class _DesktopAnimatedWindowPositionState
   bool _layoutPreviewExitActive = false;
   bool _resizeJustEnded = false;
   bool _moveJustEndedAtRest = false;
-  Rect? _dragReleaseAnimationOrigin;
+  Offset? _dragReleaseShift;
+
+  /// How long the window takes to its new size when a drag begins with one,
+  /// as it does out of a snap zone or a maximized place. Null when it is
+  /// there.
+  Duration? _dragResizeDuration;
 
   @override
   void initState() {
@@ -1149,6 +1158,24 @@ class _DesktopAnimatedWindowPositionState
         widget.rect != oldWidget.rect &&
         (widget.layoutPreviewing || oldWidget.layoutPreviewing);
     _moveJustEndedAtRest = false;
+    final wasResizingInDrag = _dragResizeDuration != null;
+    if (widget.dragging) {
+      _dragReleaseShift = null;
+      if (!oldWidget.dragging) {
+        final resizes =
+            widget.rect.size != oldWidget.rect.size &&
+            oldWidget.duration != Duration.zero &&
+            !widget.resizing &&
+            !widget.overview &&
+            !oldWidget.overview;
+        _dragResizeDuration = resizes ? oldWidget.duration : null;
+      } else if (widget.resizing || widget.rect != oldWidget.rect) {
+        // The move was anchored anew: its rectangle is where it is now.
+        _dragResizeDuration = null;
+      }
+    } else {
+      _dragResizeDuration = null;
+    }
     if (oldWidget.dragging && !widget.dragging) {
       final translation = ref
           .read(desktopLiveWindowPlacementsProvider)
@@ -1157,22 +1184,25 @@ class _DesktopAnimatedWindowPositionState
           ? null
           : oldWidget.pixelGridScale ?? MediaQuery.devicePixelRatioOf(context);
       // The window was shown at whole pixels, not at the translation itself.
-      final origin = translation == null
+      final shift = translation == null
           ? null
-          : oldWidget.rect.shift(
-              translationOnPixelGrid(
-                translation,
-                devicePixelRatio: scale,
-                anchor: oldWidget.liveTranslationAnchor,
-              ),
+          : translationOnPixelGrid(
+              translation,
+              devicePixelRatio: scale,
+              anchor: oldWidget.liveTranslationAnchor,
             );
       // Released where it rests, it has nothing left to settle: a tween over
       // a pixel would scale the window and take it off the grid on the way.
       // It takes its frame at once instead, as a resize does when it ends.
       _moveJustEndedAtRest =
-          origin != null &&
-          _restsAt(origin, widget.rect, devicePixelRatio: scale);
-      _dragReleaseAnimationOrigin = _moveJustEndedAtRest ? null : origin;
+          shift != null &&
+          !wasResizingInDrag &&
+          _restsAt(
+            oldWidget.rect.shift(shift),
+            widget.rect,
+            devicePixelRatio: scale,
+          );
+      _dragReleaseShift = _moveJustEndedAtRest ? null : shift;
     }
     if (oldWidget.layoutPreviewing && !widget.layoutPreviewing) {
       _layoutPreviewExitActive = true;
@@ -1254,20 +1284,23 @@ class _DesktopAnimatedWindowPositionState
         widget.layoutPreviewing || _layoutPreviewExitActive;
     // Also commit the release rectangle immediately if the final pointer
     // sample and transaction end arrive in the same Flutter frame.
+    final dragResizeDuration = _dragResizeDuration;
     final positionDuration =
-        widget.dragging ||
-            widget.resizing ||
-            _resizeJustEnded ||
-            _moveJustEndedAtRest
-        ? Duration.zero
-        : previewMotionActive && widget.duration != Duration.zero
-        ? Motion.layoutTileReflow
-        : widget.duration;
+        dragResizeDuration ??
+        (widget.dragging ||
+                widget.resizing ||
+                _resizeJustEnded ||
+                _moveJustEndedAtRest
+            ? Duration.zero
+            : previewMotionActive && widget.duration != Duration.zero
+            ? Motion.layoutTileReflow
+            : widget.duration);
     return RetainedAnimatedPositioned(
       duration: positionDuration,
       curve: _curve,
       rect: rect,
-      animationOrigin: _dragReleaseAnimationOrigin,
+      originShift: _dragReleaseShift,
+      translation: dragResizeDuration != null ? liveTranslation : null,
       // SUPER+A and SUPER+Tab retain the real window geometry. Their live
       // texture, frame, shadow, and hit-test region move as one composited
       // layer instead of resizing and repainting on every animation tick.
@@ -1279,7 +1312,10 @@ class _DesktopAnimatedWindowPositionState
             _overviewTransitionActive && widget.overview;
         _overviewTransitionActive = false;
         _layoutPreviewExitActive = false;
-        _dragReleaseAnimationOrigin = null;
+        _dragReleaseShift = null;
+        if (_dragResizeDuration != null) {
+          setState(() => _dragResizeDuration = null);
+        }
         if (completedOverviewEntrance) {
           _overviewTransitionCompleted.value = true;
         }
@@ -1294,7 +1330,7 @@ class _DesktopAnimatedWindowPositionState
             completed: _overviewTransitionCompleted,
             child: RetainedTranslation(
               translation: liveTranslation,
-              enabled: widget.dragging,
+              enabled: widget.dragging && dragResizeDuration == null,
               devicePixelRatio: pixelAlignmentInsets == null
                   ? null
                   : devicePixelRatio,
@@ -1600,17 +1636,45 @@ class _DesktopSurfaceTextureState extends State<_DesktopSurfaceTexture> {
             ],
           );
         }
+        final tree = WindowSurfaceTree(
+          window: widget.window,
+          filterQuality: filterQuality,
+          presentationScale: widget.presentationScale,
+          pixelGridOrigin: widget.pixelGridOrigin,
+        );
+        if (widget.backdrop == null) {
+          final innerRadius = (widget.radius - widget.frameWidth)
+              .clamp(0.0, size.shortestSide / 2)
+              .toDouble();
+          final clipped = innerRadius > 0
+              ? ClipRRect(
+                  borderRadius: BorderRadius.circular(innerRadius),
+                  child: tree,
+                )
+              : tree;
+          if (widget.frameWidth > 0 && widget.frameColor.a > 0) {
+            return DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(widget.radius),
+                border: Border.all(
+                  color: widget.frameColor,
+                  width: widget.frameWidth,
+                ),
+              ),
+              child: Padding(
+                padding: EdgeInsets.all(widget.frameWidth),
+                child: clipped,
+              ),
+            );
+          }
+          return clipped;
+        }
         return WindowPlane.child(
           radius: widget.radius,
           frameWidth: widget.frameWidth,
           frameColor: widget.frameColor,
           backdrop: widget.backdrop,
-          child: WindowSurfaceTree(
-            window: widget.window,
-            filterQuality: filterQuality,
-            presentationScale: widget.presentationScale,
-            pixelGridOrigin: widget.pixelGridOrigin,
-          ),
+          child: tree,
         );
       },
     );

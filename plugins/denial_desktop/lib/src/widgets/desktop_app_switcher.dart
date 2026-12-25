@@ -11,6 +11,7 @@ import 'package:denial_flutter_sdk/rendering.dart';
 import 'package:denial_flutter_sdk/shell_color_scheme.dart';
 import 'package:denial_flutter_sdk/shell_theme.dart';
 
+import '../launcher/widgets/app_icon_slot.dart';
 import '../launcher/window_application.dart';
 import '../state/desktop_app_switcher.dart';
 import '../state/reference_shell_controller.dart';
@@ -254,10 +255,14 @@ class _AppIcon extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final application = ref.watch(windowApplicationProvider(app.appId));
     final icon = application.icon;
-    if (icon != null) {
-      return FittedBox(child: Icon(icon, color: _colors.textPrimary));
-    }
-    return AppIconImage(iconPath: application.iconPath);
+    return AppIconSlot(
+      app: application.item?.app,
+      path: application.iconPath,
+      symbol: icon,
+      original: icon != null
+          ? FittedBox(child: Icon(icon, color: _colors.textPrimary))
+          : AppIconImage(iconPath: application.iconPath),
+    );
   }
 }
 

@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'package:denial_desktop/src/launcher/home_grid_geometry.dart'
+    show HomeTileMetrics;
 import 'package:denial_desktop/src/state/app_deck.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 import 'package:denial_desktop/src/widgets/overview/app_deck_layer.dart';
@@ -91,6 +93,7 @@ void main() {
                 child: Stack(
                   children: [
                     AppDeckLayer(
+                      homeIconSize: HomeTileMetrics.icon,
                       deck: deck,
                       windows: open,
                       windowsOver: over,
@@ -228,6 +231,7 @@ void main() {
   test('Close all keeps clear of the cards and the gesture upright too', () {
     for (final size in [tabletView, tabletView.flipped]) {
       final geometry = DeckGeometry(
+        homeIconSize: HomeTileMetrics.icon,
         size: size,
         padding: EdgeInsets.zero,
         windowRadius: 20,
@@ -351,6 +355,7 @@ void main() {
   test('right to left the grid mirrors within itself', () {
     // More room on the left than on the right.
     final geometry = DeckGeometry(
+      homeIconSize: HomeTileMetrics.icon,
       size: tabletView,
       padding: const EdgeInsets.only(left: 60),
       windowRadius: 20,

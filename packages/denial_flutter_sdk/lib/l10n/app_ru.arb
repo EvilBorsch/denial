@@ -23,6 +23,38 @@
   "@settingsScrollingLayoutPreserveSwapSizesDescription": {
     "description": "Scrolling layout swap setting."
   },
+  "shellMotionApps": "Открытие и закрытие приложений",
+  "@shellMotionApps": {
+    "description": "Part of the shell a theme can change: how applications open from home and close again."
+  },
+  "shellMotionHomeArrival": "Главный экран после разблокировки",
+  "@shellMotionHomeArrival": {
+    "description": "Part of the shell a theme can change: how icons and widgets come to their places on home after an unlock."
+  },
+  "shellMotionUnlock": "Уход экрана блокировки",
+  "@shellMotionUnlock": {
+    "description": "Part of the shell a theme can change: how the lock screen moves away after an unlock."
+  },
+  "shellPieceAppIcons": "Значки приложений",
+  "@shellPieceAppIcons": {
+    "description": "Part of the shell a theme can draw: the icons of applications."
+  },
+  "shellPieceLevelOverlay": "Громкость и яркость",
+  "@shellPieceLevelOverlay": {
+    "description": "Part of the shell a theme can draw: the overlay a volume or brightness key shows."
+  },
+  "shellPieceLockClock": "Часы экрана блокировки",
+  "@shellPieceLockClock": {
+    "description": "Part of the shell a theme can draw: the clock on the lock screen."
+  },
+  "shellPieceMediaSeekBar": "Полоса перемотки",
+  "@shellPieceMediaSeekBar": {
+    "description": "Part of the shell a theme can draw: the position bar on the media card."
+  },
+  "shellPieceTopOverlay": "Верх экрана",
+  "@shellPieceTopOverlay": {
+    "description": "Part of the shell a theme can draw: what comes up at the top of a phone, such as the banner of a notification."
+  },
   "@@locale": "ru",
   "shellPresentationDesktop": "Настольный режим",
   "@shellPresentationDesktop": {
@@ -1935,6 +1967,10 @@
       }
     }
   },
+  "rotateScreen": "Повернуть экран",
+  "@rotateScreen": {
+    "description": "Label of the button that appears when the phone is held another way while rotation is locked."
+  },
   "quickSettingsAutoRotate": "Автоповорот",
   "@quickSettingsAutoRotate": {
     "description": "Quick Settings toggle that is on while the screen follows the orientation sensor."
@@ -2049,6 +2085,14 @@
   "@quickSettingsSettingsUnavailable": {
     "description": "English UI text for quickSettingsSettingsUnavailable."
   },
+  "quickSettingsNightLight": "Ночной свет",
+  "@quickSettingsNightLight": {
+    "description": "Title of the quick settings tile that turns night light (a warmer screen at night) on and off."
+  },
+  "quickSettingsNightLightSun": "От заката до рассвета",
+  "@quickSettingsNightLightSun": {
+    "description": "Night light tile subtitle while it is on and follows sunset and sunrise."
+  },
   "quickSettingsSilent": "Тихий",
   "@quickSettingsSilent": {
     "description": "English UI text for quickSettingsSilent."
@@ -2056,10 +2100,6 @@
   "settingsAboutArchitecture": "Flutter здесь — не надстройка поверх другого композитора. Это часть основы самого композитора.",
   "@settingsAboutArchitecture": {
     "description": "Second explanatory paragraph on the Settings About page."
-  },
-  "settingsAboutBelief": "Происхождение не обязано определять предназначение.",
-  "@settingsAboutBelief": {
-    "description": "Denial's founding belief, shown prominently on the Settings About page."
   },
   "settingsAboutCollaboration": "Создано в постоянном сотрудничестве с моделями ИИ, в основном Sol 6.1 и Opus 5.5.",
   "@settingsAboutCollaboration": {
@@ -3941,6 +3981,234 @@
   "@settingsWorkspaceSwitchingVertical": {
     "description": "Label for vertical workspace transition motion."
   },
+  "themeAppIconColors": "Цвета значков приложений",
+  "@themeAppIconColors": {
+    "description": "Setting for the colors of application icons."
+  },
+  "themeAppIconPack": "Набор значков приложений",
+  "@themeAppIconPack": {
+    "description": "Setting for the icon theme application icons come from."
+  },
+  "themeColorsAccent": "Акцентный",
+  "@themeColorsAccent": {
+    "description": "Choice for the colors of application icons: a symbol and its plate in the accent color."
+  },
+  "themeColorsGlass": "Стекло",
+  "@themeColorsGlass": {
+    "description": "Choice for the colors of application icons: a white symbol on a see-through plate."
+  },
+  "themeColorsGray": "Серые",
+  "@themeColorsGray": {
+    "description": "Choice for the colors of application icons: shades of gray."
+  },
+  "themeColorsOriginal": "Исходные",
+  "@themeColorsOriginal": {
+    "description": "Choice for the colors and the pack of application icons that keeps the icons as their applications made them."
+  },
+  "themeColorsTinted": "Оттенки акцента",
+  "@themeColorsTinted": {
+    "description": "Choice for the colors of application icons: shades of the accent color."
+  },
+  "themeIsland": "Остров",
+  "@themeIsland": {
+    "description": "Name of a black shape around the camera at the top of the screen that grows into what is going on, and of the settings page for it."
+  },
+  "themeIslandDown": "Положение",
+  "@themeIslandDown": {
+    "description": "Setting: how far down the island is moved so that it sits around the camera."
+  },
+  "themeIslandDownDescription": "Сдвигайте, пока кольцо не окажется вокруг камеры. Только в вертикальном положении.",
+  "@themeIslandDownDescription": {
+    "description": "Description of the island position setting. A ring shows on the island while the user changes it. It does not apply while the phone is held on its side."
+  },
+  "themeIslandGlass": "Стекло и в свёрнутом виде",
+  "@themeIslandGlass": {
+    "description": "Setting: whether the island is also glass while it is a small pill, instead of black. For phones whose camera is hidden under the screen."
+  },
+  "themeIslandGlassDescription": "Для камеры под экраном. Работает, только если прозрачный материал — стекло.",
+  "@themeIslandGlassDescription": {
+    "description": "Description of the setting that makes the small island glass. Glass is one of the shell's transparent materials."
+  },
+  "themeIslandMusic": "Музыка",
+  "@themeIslandMusic": {
+    "description": "Setting: whether the island shows the playing media."
+  },
+  "themeIslandNotifications": "Уведомления",
+  "@themeIslandNotifications": {
+    "description": "Setting: whether notifications come up in the island instead of as banners."
+  },
+  "themeIslandOngoing": "Звонки, запись и фонарик",
+  "@themeIslandOngoing": {
+    "description": "Setting: whether the island shows a running call, a screen recording and the flashlight."
+  },
+  "themeIslandPower": "Зарядка и разблокировка",
+  "@themeIslandPower": {
+    "description": "Setting: whether the island shows for a moment that the phone charges or was unlocked."
+  },
+  "themeIslandSize": "Размер",
+  "@themeIslandSize": {
+    "description": "Setting: the size of the island."
+  },
+  "themeIslandStopRecording": "Остановить",
+  "@themeIslandStopRecording": {
+    "description": "Button on the island that stops the screen recording."
+  },
+  "themeIslandTurnOff": "Выключить",
+  "@themeIslandTurnOff": {
+    "description": "Button on the island that turns the flashlight off."
+  },
+  "themeIslandUnlocked": "Разблокировано",
+  "@themeIslandUnlocked": {
+    "description": "What a screen reader says for the open lock on the island after an unlock."
+  },
+  "themeMotionArc": "По дуге",
+  "@themeMotionArc": {
+    "description": "Name of a motion a theme can use: apps open and close along an arc."
+  },
+  "themeMotionBouncy": "Упруго",
+  "@themeMotionBouncy": {
+    "description": "Name of a motion a theme can use: apps open and close with a bounce."
+  },
+  "themeMotionBurst": "Вспышка",
+  "@themeMotionBurst": {
+    "description": "Name of a motion a theme can use: home icons fly out of the middle of the screen."
+  },
+  "themeMotionCalm": "Спокойно",
+  "@themeMotionCalm": {
+    "description": "Name of a motion a theme can use: apps open and close slowly."
+  },
+  "themeMotionCurtain": "Занавес",
+  "@themeMotionCurtain": {
+    "description": "Name of a motion a theme can use: the lock screen goes up and home stays behind it."
+  },
+  "themeMotionDeal": "Раздача карт",
+  "@themeMotionDeal": {
+    "description": "Name of a motion a theme can use: home icons are dealt like playing cards."
+  },
+  "themeMotionDown": "Вниз",
+  "@themeMotionDown": {
+    "description": "Name of a motion a theme can use: the lock screen leaves downwards."
+  },
+  "themeMotionFall": "Падение",
+  "@themeMotionFall": {
+    "description": "Name of a motion a theme can use: the lock screen tips over and drops."
+  },
+  "themeMotionFlip": "Переворот",
+  "@themeMotionFlip": {
+    "description": "Name of a motion a theme can use: home icons turn over in their places."
+  },
+  "themeMotionFromBelow": "Снизу",
+  "@themeMotionFromBelow": {
+    "description": "Name of a motion a theme can use: apps come up from under the screen."
+  },
+  "themeMotionFromMiddle": "Из середины",
+  "@themeMotionFromMiddle": {
+    "description": "Name of a motion a theme can use: apps come forward in the middle of the screen."
+  },
+  "themeMotionGather": "Сбор",
+  "@themeMotionGather": {
+    "description": "Name of a motion a theme can use: home icons come together from all over the screen."
+  },
+  "themeMotionGrow": "Увеличение",
+  "@themeMotionGrow": {
+    "description": "Name of a motion a theme can use: the lock screen fades as it grows."
+  },
+  "themeMotionLeft": "Влево",
+  "@themeMotionLeft": {
+    "description": "Name of a motion a theme can use: the lock screen leaves to the left."
+  },
+  "themeMotionPop": "Появление",
+  "@themeMotionPop": {
+    "description": "Name of a motion a theme can use: home icons grow out of their places."
+  },
+  "themeMotionQuick": "Быстро",
+  "@themeMotionQuick": {
+    "description": "Name of a motion a theme can use: apps open and close fast."
+  },
+  "themeMotionRain": "Дождь",
+  "@themeMotionRain": {
+    "description": "Name of a motion a theme can use: home icons drop from above and bounce."
+  },
+  "themeMotionRight": "Вправо",
+  "@themeMotionRight": {
+    "description": "Name of a motion a theme can use: the lock screen leaves to the right."
+  },
+  "themeMotionRise": "Подъём",
+  "@themeMotionRise": {
+    "description": "Name of a motion a theme can use: home icons come up from below."
+  },
+  "themeMotionShrink": "Уменьшение",
+  "@themeMotionShrink": {
+    "description": "Name of a motion a theme can use: the lock screen fades as it shrinks."
+  },
+  "themeMotionSides": "С боков",
+  "@themeMotionSides": {
+    "description": "Name of a motion a theme can use: home icons come in from both sides."
+  },
+  "themeMotionWhirl": "Вихрь",
+  "@themeMotionWhirl": {
+    "description": "Name of a motion a theme can use: home icons circle in from outside."
+  },
+  "themeOnHandhelds": "На телефонах и планшетах.",
+  "@themeOnHandhelds": {
+    "description": "Under theme settings that change nothing on a desktop."
+  },
+  "themeOriginal": "Denial",
+  "@themeOriginal": {
+    "description": "Choice in Settings that keeps the drawing Denial comes with for a part of the shell."
+  },
+  "themeShapeCircle": "Круг",
+  "@themeShapeCircle": {
+    "description": "Choice for the shape of application icons."
+  },
+  "themeShapeCookie": "Печенье",
+  "@themeShapeCookie": {
+    "description": "Choice for the shape of application icons: a circle with a wavy edge."
+  },
+  "themeShapeFlower": "Цветок",
+  "@themeShapeFlower": {
+    "description": "Choice for the shape of application icons: eight round petals."
+  },
+  "themeShapeHexagon": "Шестиугольник",
+  "@themeShapeHexagon": {
+    "description": "Choice for the shape of application icons."
+  },
+  "themeShapeRounded": "Скруглённый квадрат",
+  "@themeShapeRounded": {
+    "description": "Choice for the shape of application icons."
+  },
+  "themeShapeSquare": "Квадрат",
+  "@themeShapeSquare": {
+    "description": "Choice for the shape of application icons."
+  },
+  "themeShapeSquircle": "Сквиркл",
+  "@themeShapeSquircle": {
+    "description": "Choice for the shape of application icons: between a square and a circle."
+  },
+  "themeShapeTeardrop": "Капля",
+  "@themeShapeTeardrop": {
+    "description": "Choice for the shape of application icons: a circle with one corner."
+  },
+  "themeStyleDial": "Циферблат",
+  "@themeStyleDial": {
+    "description": "Name of a drawing the user can pick for a part of the shell: a lock screen clock with hands."
+  },
+  "themeStyleGlow": "Сияние",
+  "@themeStyleGlow": {
+    "description": "Name of a drawing the user can pick for a part of the shell: a media seek bar that glows."
+  },
+  "themeStyleRing": "Кольцо",
+  "@themeStyleRing": {
+    "description": "Name of a drawing the user can pick for a part of the shell: the battery as a ring."
+  },
+  "themeStyleSlim": "Тонкая",
+  "@themeStyleSlim": {
+    "description": "Name of a drawing the user can pick for a part of the shell: a thin bar."
+  },
+  "themeStyleWave": "Волна",
+  "@themeStyleWave": {
+    "description": "Name of a drawing the user can pick for a part of the shell: a media seek bar drawn as a wave."
+  },
   "workspaceLabel": "Рабочее пространство {workspace}",
   "@workspaceLabel": {
     "description": "Accessible and visible label for a numbered workspace.",
@@ -5159,6 +5427,22 @@
   "@wallpaperMobileHorizontalPosition": {
     "description": "Label for precise horizontal wallpaper positioning."
   },
+  "wallpaperMobilePlace": "Где установить",
+  "@wallpaperMobilePlace": {
+    "description": "Accessibility label of the choice between home, the lock screen and both for a picked mobile wallpaper."
+  },
+  "wallpaperMobilePlaceBoth": "Везде",
+  "@wallpaperMobilePlaceBoth": {
+    "description": "Sets a picked mobile wallpaper on the home screen and the lock screen."
+  },
+  "wallpaperMobilePlaceHome": "Главный экран",
+  "@wallpaperMobilePlaceHome": {
+    "description": "Sets a picked mobile wallpaper on the home screen alone."
+  },
+  "wallpaperMobilePlaceLock": "Экран блокировки",
+  "@wallpaperMobilePlaceLock": {
+    "description": "Sets a picked mobile wallpaper on the lock screen alone."
+  },
   "wallpaperMobilePosition": "Положение",
   "@wallpaperMobilePosition": {
     "description": "Action and title for precise mobile wallpaper positioning."
@@ -5656,15 +5940,45 @@
     "description": "Fingerprint settings: fingerprintRightLittle"
   },
   "mobileData": "Мобильный интернет",
+  "@mobileData": {
+    "description": "Mobile connectivity and SIM authentication UI."
+  },
   "mobileConnected": "Подключено",
+  "@mobileConnected": {
+    "description": "Mobile connectivity and SIM authentication UI."
+  },
   "mobileDisconnected": "Не подключено",
+  "@mobileDisconnected": {
+    "description": "Mobile connectivity and SIM authentication UI."
+  },
   "mobileUnavailable": "Мобильная сеть недоступна",
+  "@mobileUnavailable": {
+    "description": "Mobile connectivity and SIM authentication UI."
+  },
   "mobileChangeFailed": "Не удалось изменить настройку мобильного интернета",
+  "@mobileChangeFailed": {
+    "description": "Mobile connectivity and SIM authentication UI."
+  },
   "simPinTitle": "Разблокировка SIM-карты",
+  "@simPinTitle": {
+    "description": "Mobile connectivity and SIM authentication UI."
+  },
   "simPinUnlock": "Разблокировать",
+  "@simPinUnlock": {
+    "description": "Mobile connectivity and SIM authentication UI."
+  },
   "simPinLater": "Позже",
+  "@simPinLater": {
+    "description": "Mobile connectivity and SIM authentication UI."
+  },
   "simPukRequired": "Для SIM-карты нужен PUK-код. Обратитесь к оператору.",
+  "@simPukRequired": {
+    "description": "Mobile connectivity and SIM authentication UI."
+  },
   "simLocked": "SIM-карта заблокирована",
+  "@simLocked": {
+    "description": "Mobile connectivity and SIM authentication UI."
+  },
   "simPinRetries": "Осталось попыток: {count}",
   "@simPinRetries": {
     "placeholders": {
@@ -5672,36 +5986,6 @@
         "type": "int"
       }
     }
-  },
-  "@mobileData": {
-    "description": "Mobile connectivity and SIM authentication UI."
-  },
-  "@mobileConnected": {
-    "description": "Mobile connectivity and SIM authentication UI."
-  },
-  "@mobileDisconnected": {
-    "description": "Mobile connectivity and SIM authentication UI."
-  },
-  "@mobileUnavailable": {
-    "description": "Mobile connectivity and SIM authentication UI."
-  },
-  "@mobileChangeFailed": {
-    "description": "Mobile connectivity and SIM authentication UI."
-  },
-  "@simPinTitle": {
-    "description": "Mobile connectivity and SIM authentication UI."
-  },
-  "@simPinUnlock": {
-    "description": "Mobile connectivity and SIM authentication UI."
-  },
-  "@simPinLater": {
-    "description": "Mobile connectivity and SIM authentication UI."
-  },
-  "@simPukRequired": {
-    "description": "Mobile connectivity and SIM authentication UI."
-  },
-  "@simLocked": {
-    "description": "Mobile connectivity and SIM authentication UI."
   },
   "settingsShortcutActionResizeGrowWidth": "Увеличить ширину окна",
   "@settingsShortcutActionResizeGrowWidth": {
@@ -6933,6 +7217,10 @@
   "@lockPinAfterRestart": {
     "description": "Hint under the lock screen PIN entry: fingerprint unlock waits for the first PIN or password after Denial starts."
   },
+  "lockPinAfterFingerprints": "Слишком много неудачных попыток по отпечатку",
+  "@lockPinAfterFingerprints": {
+    "description": "Lock screen banner, and hint under its PIN entry: fingerprint unlock waits for the PIN or password after five wrong fingers."
+  },
   "lockEnterPin": "Введите PIN-код",
   "@lockEnterPin": {
     "description": "Title above the lock screen PIN entry."
@@ -6945,6 +7233,18 @@
         "type": "String"
       }
     }
+  },
+  "lockShortcutFlashlight": "Фонарик",
+  "@lockShortcutFlashlight": {
+    "description": "Screen reader label for the flashlight button on the lock screen."
+  },
+  "lockShortcutCamera": "Камера",
+  "@lockShortcutCamera": {
+    "description": "Screen reader label for the camera button on the lock screen."
+  },
+  "lockCameraLeave": "Вернуться к экрану блокировки",
+  "@lockCameraLeave": {
+    "description": "Screen reader label for the pill that closes the camera shown over the lock screen."
   },
   "lockPinProgress": "PIN-код, введено цифр: {entered} из {length}",
   "@lockPinProgress": {
@@ -7665,6 +7965,38 @@
   "triggerPointsReset": "Очистить оба",
   "batteryNotCharging": "Не заряжается",
   "callVolumeTitle": "Громкость вызова",
+  "alarmVolumeTitle": "Громкость будильника",
+  "@alarmVolumeTitle": {
+    "description": "Volume of alarms and timers, shown when the volume buttons adjust it."
+  },
+  "ringVolumeTitle": "Громкость звонка",
+  "@ringVolumeTitle": {
+    "description": "Incoming-call ringtone volume, shown when the volume buttons adjust it."
+  },
+  "quickSettingsSound": "Звук",
+  "@quickSettingsSound": {
+    "description": "Title of the quick-settings sound detail dialog."
+  },
+  "quickSettingsCall": "Вызов",
+  "@quickSettingsCall": {
+    "description": "Label of the call volume bar in the quick-settings sound dialog."
+  },
+  "quickSettingsMedia": "Медиа",
+  "@quickSettingsMedia": {
+    "description": "Label of the media volume bar in the quick-settings sound dialog."
+  },
+  "quickSettingsNotificationVolume": "Сигналы",
+  "@quickSettingsNotificationVolume": {
+    "description": "Label of the notification volume bar in the quick-settings sound dialog. It has the width of a bar: a short word."
+  },
+  "quickSettingsAlarm": "Будильник",
+  "@quickSettingsAlarm": {
+    "description": "Label of the alarm volume bar in the quick-settings sound dialog."
+  },
+  "quickSettingsRing": "Звонок",
+  "@quickSettingsRing": {
+    "description": "Label of the ringtone volume bar in the quick-settings sound dialog."
+  },
   "weatherConditionClear": "Ясно",
   "weatherConditionPartlyCloudy": "Переменная облачность",
   "weatherConditionCloudy": "Облачно",
@@ -7712,5 +8044,25 @@
   "homeWidgetConfigure": "Настроить",
   "homeWidgetTapToStart": "Нажмите для запуска",
   "homeWidgetUnavailable": "Виджет недоступен",
-  "homeWidgetNeedsSetup": "Нажмите для настройки"
+  "homeWidgetNeedsSetup": "Нажмите для настройки",
+  "selectionActionCopy": "Копировать",
+  "@selectionActionCopy": {
+    "description": "Action button on the mobile text selection overlay that copies selected text."
+  },
+  "selectionActionCut": "Вырезать",
+  "@selectionActionCut": {
+    "description": "Action button on the mobile text selection overlay that cuts selected text."
+  },
+  "selectionActionPaste": "Вставить",
+  "@selectionActionPaste": {
+    "description": "Action button on the mobile text selection overlay or keyboard strip that pastes clipboard text."
+  },
+  "selectionActionSelectAll": "Выбрать всё",
+  "@selectionActionSelectAll": {
+    "description": "Action button on the mobile text selection overlay that selects all text in the focused field."
+  },
+  "selectionActionDismiss": "Скрыть действия с выделением",
+  "@selectionActionDismiss": {
+    "description": "Accessible label for the button that hides the mobile text selection overlay."
+  }
 }

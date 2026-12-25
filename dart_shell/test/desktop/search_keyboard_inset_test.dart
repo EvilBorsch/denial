@@ -19,7 +19,7 @@ void main() {
       'result sits above it', () {
     final keyboardTop =
         view.height -
-        ReferenceShellMetrics.edgePanelHeight(view, shortcuts: false, split: false);
+        ReferenceShellMetrics.edgePanelHeight(view, shortcuts: false, shape: (split: false, height: 1));
     final alone = DesktopSearchOverlay.panelBounds(workArea);
     final panel = DesktopSearchOverlay.panelBounds(
       workArea,
@@ -32,7 +32,7 @@ void main() {
   });
 
   test('the keyboard sliding in shrinks the panel with it', () {
-    final full = ReferenceShellMetrics.edgePanelHeight(view, shortcuts: false, split: false);
+    final full = ReferenceShellMetrics.edgePanelHeight(view, shortcuts: false, shape: (split: false, height: 1));
     final bottoms = [
       for (final progress in [0.0, 0.25, 0.5, 0.75, 1.0])
         DesktopSearchOverlay.panelBounds(

@@ -976,7 +976,7 @@ fn validate_widgets(widgets: &[WidgetDescription]) -> Result<(), WireError> {
     if widgets.len() > MAX_WIDGETS {
         return Err(WireError::Count);
     }
-    let mut widget_ids = HashSet::with_capacity(widgets.len());
+    let mut widget_ids = set_with_capacity(widgets.len());
     for widget in widgets {
         if widget.widget_id == 0 || !widget_ids.insert(widget.widget_id) {
             return Err(WireError::Identity);
@@ -1475,7 +1475,7 @@ pub(super) fn validate_cursor_state_payload(
 }
 
 fn validate_cursor_surface_tree(surfaces: &[SurfaceLayerDescription]) -> Result<(), WireError> {
-    let mut identities = HashSet::with_capacity(surfaces.len());
+    let mut identities = set_with_capacity(surfaces.len());
     let mut previous_order = None;
     for (index, surface) in surfaces.iter().enumerate() {
         if surface.surface_id == 0
@@ -1649,7 +1649,15 @@ fn encode_text_input_state(
         ref text_before_cursor,
         text_before_cursor_at_start,
         enter_action,
+        selection_serial,
+        selection_editable,
+        selection_rect,
     } = *state;
+    let (has_selection_rect, selection_x, selection_y, selection_width, selection_height) =
+        match selection_rect {
+            Some([x, y, width, height]) => (true, x, y, width, height),
+            None => (false, 0, 0, 0, 0),
+        };
     let enter_action = match enter_action {
         crate::wayland_frontend::TextInputEnterAction::Default => {
             fb::TextInputEnterAction::Default
@@ -1682,6 +1690,13 @@ fn encode_text_input_state(
             text_before_cursor,
             text_before_cursor_at_start,
             enter_action,
+            selection_serial,
+            selection_editable,
+            has_selection_rect,
+            selection_x,
+            selection_y,
+            selection_width,
+            selection_height,
         },
     );
     let envelope = fb::Envelope::create(
@@ -2047,6 +2062,8 @@ fn shortcut_action_to_wire(action: ShortcutAction) -> fb::ShortcutActionKind {
         ShortcutAction::MoveToWorkspace7 => fb::ShortcutActionKind::MoveToWorkspace7,
         ShortcutAction::MoveToWorkspace8 => fb::ShortcutActionKind::MoveToWorkspace8,
         ShortcutAction::MoveToWorkspace9 => fb::ShortcutActionKind::MoveToWorkspace9,
+        ShortcutAction::ScrollLayoutUp => fb::ShortcutActionKind::ScrollLayoutUp,
+        ShortcutAction::ScrollLayoutDown => fb::ShortcutActionKind::ScrollLayoutDown,
     }
 }
 
@@ -2054,6 +2071,7 @@ fn shortcut_input_kind_to_wire(kind: ShortcutInputKind) -> fb::ShortcutInputKind
     match kind {
         ShortcutInputKind::Key => fb::ShortcutInputKind::Key,
         ShortcutInputKind::Gesture => fb::ShortcutInputKind::Gesture,
+        ShortcutInputKind::Pointer => fb::ShortcutInputKind::Pointer,
     }
 }
 
@@ -2068,6 +2086,7 @@ fn shortcut_input_category_to_wire(category: ShortcutInputCategory) -> fb::Short
         ShortcutInputCategory::Hardware => fb::ShortcutInputCategory::Hardware,
         ShortcutInputCategory::Special => fb::ShortcutInputCategory::Special,
         ShortcutInputCategory::Gesture => fb::ShortcutInputCategory::Gesture,
+        ShortcutInputCategory::Pointer => fb::ShortcutInputCategory::Pointer,
     }
 }
 

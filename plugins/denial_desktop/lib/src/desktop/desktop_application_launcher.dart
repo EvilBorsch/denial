@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../features/default_shell/panel_composition.dart';
+import '../launcher/widgets/app_icon_slot.dart';
 import '../search/shell_search_backend.dart';
 import 'desktop_workspace.dart';
 
@@ -24,6 +25,7 @@ class DesktopApplicationLauncher extends ConsumerStatefulWidget {
     required this.onDismiss,
     required this.onLaunch,
     required this.onLaunchLocal,
+    required this.onShowMenu,
   });
 
   /// True while the launcher is open or animating. When false (completely
@@ -36,6 +38,9 @@ class DesktopApplicationLauncher extends ConsumerStatefulWidget {
   final VoidCallback onDismiss;
   final ValueChanged<DesktopApp> onLaunch;
   final ValueChanged<LocalFlutterApplication> onLaunchLocal;
+
+  /// Opens the menu of an app at a position in global coordinates.
+  final void Function(DesktopApp app, Offset position) onShowMenu;
 
   @override
   ConsumerState<DesktopApplicationLauncher> createState() =>
@@ -101,19 +106,35 @@ class _DesktopApplicationLauncherHostState
     }
   }
 
+  /// Only an installed app has shortcuts and an App info page.
+  void _showMenu(String id, Offset position) {
+    if (_index[id]?.desktopApp case final app?) {
+      widget.onShowMenu(app, position);
+    }
+  }
+
   Widget _buildIcon(BuildContext context, String id) {
     if (_results[id] case final result?) return result.buildIcon(context);
     final app = _index[id];
     if (app?.localApp case final local?) {
       return ExcludeSemantics(
-        child: Icon(
-          local.icon,
-          size: 46,
-          color: context.shellTheme.accentPalette.primary,
+        child: AppIconSlot(
+          path: null,
+          symbol: local.icon,
+          original: Icon(
+            local.icon,
+            size: 46,
+            color: context.shellTheme.accentPalette.primary,
+          ),
         ),
       );
     }
-    return DeferredAppIcon(iconPath: app?.desktopApp?.iconPath);
+    final desktopApp = app?.desktopApp;
+    return AppIconSlot(
+      app: desktopApp,
+      path: desktopApp?.iconPath,
+      original: DeferredAppIcon(iconPath: desktopApp?.iconPath),
+    );
   }
 
   @override
@@ -146,6 +167,7 @@ class _DesktopApplicationLauncherHostState
         onExit: widget.onExit,
         onDismiss: widget.onDismiss,
         onLaunch: _launch,
+        onShowMenu: _showMenu,
         buildIcon: _buildIcon,
         search: _search,
         strings: _RuntimeLauncherStrings(context.l10n),

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:denial_desktop/src/launcher/home_grid_geometry.dart'
+    show HomeTileMetrics;
 import 'package:denial_desktop/src/state/app_deck.dart' show DeckGeometry;
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_flutter_sdk/applications.dart';
@@ -25,6 +27,7 @@ final tabletDeckGeometry = DeckGeometry(
   windowRadius: 20,
   switchRadius: 18,
   ltr: true,
+  homeIconSize: HomeTileMetrics.icon,
 );
 
 /// A phone window filling the panel below the status bar, as deniald
@@ -55,8 +58,8 @@ DenialWindow phoneWindow(
     height: texture ? (frame.height + frame.top).round() : 0,
     surfaceX: 0,
     surfaceY: 0,
-    surfaceWidth: frame.width,
-    surfaceHeight: frame.height + frame.top,
+    surfaceWidth: texture ? frame.width : 0,
+    surfaceHeight: texture ? frame.height + frame.top : 0,
     textureSourceX: 0,
     textureSourceY: 0,
     textureSourceWidth: frame.width,

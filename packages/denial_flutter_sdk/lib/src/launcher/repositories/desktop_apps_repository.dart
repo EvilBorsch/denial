@@ -247,6 +247,12 @@ class DesktopAppsRepository {
           _unescapeDesktopValue(value),
       ..._desktopStringList(fields['Keywords']),
     }.where((word) => word != localizedName && !keywords.contains(word));
+    final description = [
+      for (final key in const ['GenericName', 'Comment'])
+        if (_localizedDesktopValue(fields, key, catalogs)?.trim()
+            case final text? when text.isNotEmpty)
+          _unescapeDesktopValue(text),
+    ].join('\n');
 
     return DesktopApp(
       id: id,
@@ -255,6 +261,7 @@ class DesktopAppsRepository {
       desktopPath: file.path,
       categories: categories,
       keywords: keywords,
+      description: description.isEmpty ? null : description,
       icon: icon,
       iconPath: iconPath,
       startupWmClass: fields['StartupWMClass']?.trim(),

@@ -30,6 +30,7 @@ import 'bridge/displays_client.dart';
 import 'bridge/events_client.dart';
 import 'bridge/activation_client.dart';
 import 'bridge/flashlight_client.dart';
+import 'bridge/lock_camera_client.dart';
 import 'bridge/input_client.dart';
 import 'bridge/input_deck_client.dart';
 import 'bridge/shell_drop_client.dart';
@@ -39,6 +40,7 @@ export 'bridge/input_deck_client.dart' show InputDeckSnapshot;
 export 'bridge/weather_client.dart'
     show ShellWeatherCondition, ShellWeatherSnapshot;
 import 'bridge/platform_transport.dart';
+import 'bridge/rotation_client.dart';
 import 'bridge/session_client.dart';
 import 'bridge/settings_document_client.dart';
 import 'bridge/user_verification_client.dart';
@@ -79,6 +81,8 @@ class DenialBridge {
     _input = BridgeInputClient(_context);
     _inputDeck = BridgeInputDeckClient(_context);
     _weather = BridgeWeatherClient();
+    _rotation = BridgeRotationClient(_context);
+    _lockCamera = BridgeLockCameraClient(_context);
     _inputMethodPanel = BridgeInputMethodPanelClient(_context);
     shellDrops = BridgeShellDropClient(_context);
     _brightness = BridgeBrightnessClient(_context);
@@ -99,10 +103,15 @@ class DenialBridge {
     platform.bind({
       'denial/input_deck_state': _inputDeck.handleState,
       'denial/weather_state': _weather.handleState,
+      BridgeRotationClient.offerChannel: _rotation.handleOffer,
+      BridgeLockCameraClient.stateChannel: _lockCamera.handleState,
       BridgeInputMethodPanelClient.stateChannel: _inputMethodPanel.handleState,
       'denial/shell_drop_events': shellDrops.handleEvent,
       wire.denialWireToFlutterChannel: _events.handleMessage,
       'denial/call_volume_state': _audio.handleCallVolume,
+      'denial/call_volume_snapshot': _audio.handleCallVolumeSnapshot,
+      'denial/ring_volume_state': _audio.handleRingVolume,
+      'denial/alarm_volume_state': _audio.handleAlarmVolume,
       'denial/audio_state': _audio.handleState,
       'denial/audio_streams_state': _audio.handleStreams,
       'denial/audio_devices_state': _audio.handleDevices,
@@ -128,6 +137,8 @@ class DenialBridge {
   late final BridgeInputClient _input;
   late final BridgeInputDeckClient _inputDeck;
   late final BridgeWeatherClient _weather;
+  late final BridgeRotationClient _rotation;
+  late final BridgeLockCameraClient _lockCamera;
   late final BridgeInputMethodPanelClient _inputMethodPanel;
   late final BridgeShellDropClient shellDrops;
   late final BridgeBrightnessClient _brightness;
@@ -227,6 +238,23 @@ class DenialBridge {
   ShellWeatherSnapshot get currentWeather => _weather.current;
   Stream<ShellWeatherSnapshot> get weatherStates => _weather.states;
 
+  /// Quarter turns, as the device was turned clockwise, that a rotation lock
+  /// keeps the screen from following; 0 when it is held as the screen shows.
+  Stream<int> get rotationOffers => _rotation.offers;
+
+  /// Turns the screen by [turns] of [rotationOffers] and keeps it locked.
+  void acceptRotationOffer(int turns) => _rotation.accept(turns);
+
+  /// What Denial let the lock screen's camera do, and the last of it.
+  Stream<DenialLockCamera> get lockCameraChanges => _lockCamera.changes;
+  DenialLockCamera get lockCamera => _lockCamera.current;
+
+  /// Asks Denial for the camera over the lock screen.
+  void openLockCamera() => _lockCamera.open();
+
+  /// The person went home or back from the camera over the lock screen.
+  void leaveLockCamera() => _lockCamera.leave();
+
   /// fcitx5's candidates while it composes in the focused editor.
   DenialInputMethodPanel get currentInputMethodPanel =>
       _inputMethodPanel.current;
@@ -260,6 +288,11 @@ class DenialBridge {
   Stream<DenialDragIcon?> get dragIcons => _events.dragIcons;
 
   Stream<DenialCallVolume> get callVolumes => _audio.callVolumes;
+  DenialCallVolumeSnapshot? get currentCallVolume => _audio.currentCallVolume;
+  Stream<DenialCallVolumeSnapshot> get callVolumeSnapshots =>
+      _audio.callVolumeSnapshots;
+  Stream<DenialRingVolume> get ringVolumes => _audio.ringVolumes;
+  Stream<DenialRingVolume> get alarmVolumes => _audio.alarmVolumes;
   Stream<DenialAudioState> get audioStates => _audio.audioStates;
 
   Stream<List<DenialAudioStream>> get audioStreamStates =>
@@ -662,6 +695,15 @@ class DenialBridge {
       });
   void acknowledgeInputDeckContactCancelled(int device) =>
       _inputDeck.send({'kind': 'cancel_contact', 'device': device});
+
+  /// Where palms rest beside the deck's controls, on the deck's output.
+  /// Contacts that land there are no fingers of a swipe.
+  void setInputDeckPalmRests(List<Rect> areas) => _inputDeck.send({
+    'kind': 'palm_rests',
+    'areas': [
+      for (final area in areas) [area.left, area.top, area.right, area.bottom],
+    ],
+  });
   void releaseInputDeck() => _inputDeck.send({'kind': 'release'});
 
   void sendKeyboardText(String text) => _input.sendKeyboardText(text);
@@ -684,6 +726,18 @@ class DenialBridge {
   /// only the software keyboard types with; none when [layouts] is empty.
   void setKeyboardTypingLayouts(List<String> layouts) =>
       _input.setKeyboardTypingLayouts(layouts);
+
+  /// Copies the focused editor or client's active selection to the clipboard.
+  void sendKeyboardCopy() => _input.sendKeyboardCopy();
+
+  /// Cuts the focused editor's active selection to the clipboard.
+  void sendKeyboardCut() => _input.sendKeyboardCut();
+
+  /// Pastes the active clipboard contents into the focused editor or client.
+  void sendKeyboardPaste() => _input.sendKeyboardPaste();
+
+  /// Selects all text in the focused editor or client.
+  void sendKeyboardSelectAll() => _input.sendKeyboardSelectAll();
 
   /// Asks for suggestions for [word]; only the newest request is answered,
   /// on [textPredictions].
@@ -962,6 +1016,14 @@ class DenialBridge {
 
   void setCallVolume(int step) => _audio.setCallVolume(step);
 
+  void readCallVolume() => _audio.readCallVolume();
+
+  void setAnyCallVolume(int step) => _audio.setAnyCallVolume(step);
+
+  void setRingVolume(int percent) => _audio.setRingVolume(percent);
+
+  void setAlarmVolume(int percent) => _audio.setAlarmVolume(percent);
+
   void setAudioLevel(int percent, {required int requestSerial}) =>
       _audio.setAudioLevel(percent, requestSerial: requestSerial);
 
@@ -993,6 +1055,8 @@ class DenialBridge {
     releaseInputDeck();
     _inputDeck.dispose();
     _weather.dispose();
+    _rotation.dispose();
+    _lockCamera.dispose();
     _inputMethodPanel.dispose();
     shellDrops.dispose();
     _context.platform.dispose();

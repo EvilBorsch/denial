@@ -123,6 +123,8 @@ class DenialShellActionEvent {
 
 // The bridge and services share these immutable snapshots without remapping.
 typedef DenialCallVolume = ({int previous, int step, int maximum});
+typedef DenialCallVolumeSnapshot = ({bool available, int step, int maximum});
+typedef DenialRingVolume = ({double previous, double level});
 typedef DenialAudioState = AudioLevelState;
 typedef DenialAudioStream = AppAudioStream;
 typedef DenialAudioDevice = AudioOutputDevice;
@@ -160,6 +162,56 @@ class DenialSoftwareDimmingState {
   final double level;
   final bool supported;
   final bool completesRead;
+}
+
+/// What Denial does with the camera over the lock screen, in the order of its
+/// bytes.
+enum DenialLockCameraPhase {
+  closed,
+
+  /// The app starts; the lock screen stays.
+  starting,
+
+  /// The app's window shows over the lock screen.
+  showing,
+
+  /// It cannot show there: it needs the PIN like any other app.
+  refused,
+
+  /// The phone was unlocked under it, and it is the app in front.
+  unlocked,
+}
+
+class DenialLockCamera {
+  const DenialLockCamera({
+    required this.phase,
+    required this.request,
+    required this.windowId,
+  });
+
+  static const closed = DenialLockCamera(
+    phase: DenialLockCameraPhase.closed,
+    request: 0,
+    windowId: 0,
+  );
+
+  final DenialLockCameraPhase phase;
+
+  /// Counts the requests, so that one refusal is told from the next.
+  final int request;
+
+  /// The window that shows, or 0.
+  final int windowId;
+
+  @override
+  bool operator ==(Object other) =>
+      other is DenialLockCamera &&
+      other.phase == phase &&
+      other.request == request &&
+      other.windowId == windowId;
+
+  @override
+  int get hashCode => Object.hash(phase, request, windowId);
 }
 
 class DenialFlashlightState {
@@ -200,6 +252,9 @@ class DenialTextInputState {
     this.textBeforeCursor,
     this.textBeforeCursorAtStart = false,
     this.enterAction = DenialTextInputEnterAction.standard,
+    this.selectionSerial = 0,
+    this.selectionEditable = false,
+    this.selectionRect,
   });
 
   final bool active;
@@ -223,6 +278,44 @@ class DenialTextInputState {
 
   /// Visual and semantic role of the software keyboard's Enter key.
   final DenialTextInputEnterAction enterAction;
+
+  /// Non-zero while the focused editor or client exposes a non-sensitive text
+  /// selection. Increments for each new selection.
+  final int selectionSerial;
+
+  /// True when the active selection belongs to an editable non-terminal field.
+  final bool selectionEditable;
+
+  /// Optional anchor rectangle in Flutter logical coordinates reported by a
+  /// Wayland `text-input-v3` editor's cursor rectangle.
+  final DenialSelectionRect? selectionRect;
+
+  bool get hasSelection => selectionSerial != 0;
+}
+
+class DenialSelectionRect {
+  const DenialSelectionRect({
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+  });
+
+  final double x;
+  final double y;
+  final double width;
+  final double height;
+
+  @override
+  bool operator ==(Object other) =>
+      other is DenialSelectionRect &&
+      other.x == x &&
+      other.y == y &&
+      other.width == width &&
+      other.height == height;
+
+  @override
+  int get hashCode => Object.hash(x, y, width, height);
 }
 
 /// Suggestions for the word the software keyboard is typing.

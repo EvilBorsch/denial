@@ -40,6 +40,7 @@
 
 pub mod client_buffer;
 pub mod client_visibility;
+pub mod fast_map;
 mod gl_api;
 pub mod mapped_shm;
 pub mod native_window;
@@ -86,18 +87,28 @@ impl Grade {
 
 #[path = "backdrop_sample.rs"]
 pub mod backdrop_sample;
+#[path = "batch_direct.rs"]
+mod batch_direct;
+pub use batch_direct::bench_support as batch_direct_bench;
 #[path = "convert.rs"]
 mod convert;
 #[path = "device.rs"]
 mod device;
+#[path = "fast_hasher.rs"]
+mod fast_hasher;
 #[path = "material.rs"]
 mod material;
 #[path = "memory_ledger.rs"]
 mod memory_ledger;
+#[path = "path_simd.rs"]
+mod path_simd;
 #[path = "pipeline_store.rs"]
 mod pipeline_store;
 #[path = "plane_candidates.rs"]
 pub mod plane_candidates;
+#[doc(hidden)]
+#[path = "quad_clip_simd.rs"]
+pub mod quad_clip_simd;
 #[path = "record.rs"]
 mod record;
 #[path = "rotation.rs"]
@@ -107,15 +118,18 @@ mod shell_queue;
 #[path = "slice_pool.rs"]
 mod slice_pool;
 
-use std::collections::HashMap;
+use fast_map::FastHashMap as HashMap;
 use std::hash::{Hash, Hasher};
+
+#[doc(hidden)]
+pub use device::BindlessTable;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use denial_flutter_engine::scene::{
-    BLEND_DST, BLEND_SRC, BLEND_SRC_OVER, Clip, DirectRanges, Matrix3, Rect, Sampling, Scene,
-    SceneEntry, SceneSource, SliceKey, SliceWriterVk,
+    BLEND_DST, BLEND_SRC, BLEND_SRC_OVER, BorrowedDirectSlice, BorrowedScene, BorrowedSceneEntry,
+    BorrowedSceneScratch, Clip, Matrix3, Rect, Sampling, SceneSource, SliceKey, SliceWriterVk,
 };
 use denial_flutter_engine::sys;
 use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf, WeakDmabuf};
@@ -134,6 +148,8 @@ use device::{
 };
 use material::Frost;
 pub use record::Placement;
+#[doc(hidden)]
+pub use record::bench_support;
 pub use rotation::RotationLayer;
 use record::{ClipRecord, ClipSpan, Draw, FrostPlan, Glass};
 pub use shell_queue::instance_proc as shell_instance_proc;
@@ -331,6 +347,7 @@ pub enum ReplayOutcome {
     Submitted {
         submitted: Submitted,
         clients: Vec<SampledClient>,
+        credits: Vec<SampledClient>,
         frame_damage: Vec<sys::FlutterRect>,
         buffer_damage: Vec<sys::FlutterRect>,
         shows_cursor: bool,
@@ -338,11 +355,61 @@ pub enum ReplayOutcome {
     },
     /// Every tracked client buffer matched the previously presented scene and
     /// no fresh frosts were required (`must_present` was false).
-    Unchanged { clients: Vec<SampledClient> },
+    Unchanged {
+        clients: Vec<SampledClient>,
+        credits: Vec<SampledClient>,
+    },
     /// No compatible retained scene exists (missing, invalidated, client
     /// geometry/grade/type changed, or a GLES wait is owed). Caller falls back
     /// to Flutter.
     Fallback,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LayerRegion {
+    pub(crate) bounds: [i32; 4],
+    pub(crate) content: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LayerRegions {
+    pub(crate) items: [LayerRegion; record::DRAW_LAYERS],
+    pub(crate) count: u8,
+}
+
+#[derive(Clone)]
+struct TrackedLayerSpec {
+    sampled_texture_id: i64,
+    quad: [f32; 4],
+    uv: [[f32; 2]; 3],
+    limits: [f32; 4],
+    opacity: f32,
+    grade: record::ClientGrade,
+    size: (u32, u32),
+    target_bounds: [i32; 4],
+    opaque: bool,
+    ycbcr: bool,
+    /// The matrix of a layer sampled as its planes (`device::Chroma`).
+    planes: Option<u32>,
+    generation: u64,
+    backing: Backing,
+}
+
+#[derive(Clone)]
+enum TrackedClientKind {
+    Single {
+        sampled_texture_id: i64,
+        image_ptr: usize,
+        opaque: bool,
+        ycbcr: bool,
+        generation: u64,
+        backing: Backing,
+    },
+    Layered {
+        total_layers: usize,
+        kept: [bool; record::DRAW_LAYERS],
+        layers: Vec<TrackedLayerSpec>,
+    },
 }
 
 /// Per-client-draw metadata captured during `stage` so eligible composed
@@ -351,43 +418,82 @@ pub enum ReplayOutcome {
 #[derive(Clone)]
 struct TrackedClientSpec {
     scene_texture_id: i64,
-    sampled_texture_id: i64,
     bounds: Rect,
+    scene_from_texture: Matrix3,
     target_bounds: [i32; 4],
     draw_index: u32,
-    image_ptr: usize,
     size: (u32, u32),
     placement: Placement,
-    opaque: bool,
-    ycbcr: bool,
     grade: record::ClientGrade,
     look: Option<Weak<Lut>>,
-    generation: u64,
-    backing: Backing,
+    unseen_textures: Vec<i64>,
+    kind: TrackedClientKind,
+}
+
+#[derive(Clone)]
+struct RetainedLayerState {
+    sampled_texture_id: i64,
+    quad: [f32; 4],
+    uv: [[f32; 2]; 3],
+    limits: [f32; 4],
+    opacity: f32,
+    grade: record::ClientGrade,
+    size: (u32, u32),
+    target_bounds: [i32; 4],
+    opaque: bool,
+    ycbcr: bool,
+    planes: Option<u32>,
+    last_generation: u64,
+    last_backing: Backing,
+}
+
+#[derive(Clone)]
+enum RetainedClientKind {
+    Single {
+        sampled_texture_id: i64,
+        opaque: bool,
+        ycbcr: bool,
+        last_generation: u64,
+        last_backing: Backing,
+    },
+    Layered {
+        total_layers: usize,
+        kept: [bool; record::DRAW_LAYERS],
+        layers: Vec<RetainedLayerState>,
+    },
 }
 
 #[derive(Clone)]
 struct RetainedClient {
     scene_texture_id: i64,
-    sampled_texture_id: i64,
     bounds: Rect,
+    scene_from_texture: Matrix3,
     target_bounds: [i32; 4],
     visible: bool,
     size: (u32, u32),
     placement: Placement,
-    opaque: bool,
-    ycbcr: bool,
     grade: record::ClientGrade,
     look: Option<Weak<Lut>>,
-    last_generation: u64,
-    last_backing: Backing,
+    unseen_textures: Vec<i64>,
+    kind: RetainedClientKind,
 }
 
 impl RetainedClient {
     fn tracks_texture(&self, texture_id: i64) -> bool {
-        self.scene_texture_id == texture_id
-            || self.sampled_texture_id == texture_id
+        if self.scene_texture_id == texture_id
             || crate::native_window::surface_texture(self.scene_texture_id) == texture_id
+            || self.unseen_textures.contains(&texture_id)
+        {
+            return true;
+        }
+        match &self.kind {
+            RetainedClientKind::Single {
+                sampled_texture_id, ..
+            } => *sampled_texture_id == texture_id,
+            RetainedClientKind::Layered { layers, .. } => layers
+                .iter()
+                .any(|layer| layer.sampled_texture_id == texture_id),
+        }
     }
 }
 
@@ -395,6 +501,32 @@ impl RetainedClient {
 enum RetainedStepBinding {
     Batch { step_idx: usize, client_idx: usize },
     Window { step_idx: usize, client_idx: usize },
+}
+
+impl RetainedStepBinding {
+    fn step_idx(self) -> usize {
+        match self {
+            Self::Batch { step_idx, .. } | Self::Window { step_idx, .. } => step_idx,
+        }
+    }
+}
+
+/// How a retained direct-scanout + overlay scene sources its primary KMS plane.
+#[derive(Clone)]
+enum RetainedDirectKind {
+    /// Inset client body on the primary plane (`cover_client_idx`), backing
+    /// strip and shell chrome on the overlay plane.
+    Strip {
+        cover_client_idx: usize,
+        cover_layer_idx: Option<usize>,
+    },
+    /// Dedicated static hardware underlay (`steps[0..split_step]`) baked on
+    /// the primary plane, desktop and apps (`steps[split_step..]`) on the
+    /// transparent overlay plane.
+    Underlay {
+        split_step: usize,
+        underlay_key: u64,
+    },
 }
 
 /// Snapshot of a pure-Vulkan composed `Staged` scene taken before per-submit
@@ -406,13 +538,47 @@ enum RetainedStepBinding {
 /// immediately when replaced, invalidated, or shut down), with zero client
 /// buffers, zero client `Arc<Image>`s, and zero app LUT `Arc<Image>`s.
 /// Direct-scanout + overlay metadata retained beside a `RetainedScene` for
-/// inset mobile apps with a backing strip, enabling zero-Flutter replay while
-/// scanning out the client directly on the primary KMS plane.
+/// inset mobile apps with a backing strip or static hardware underlays,
+/// enabling zero-Flutter replay while the primary KMS plane holds either the
+/// client body or the baked underlay buffer.
 #[derive(Clone)]
 struct RetainedDirect {
-    cover_client_idx: usize,
+    kind: RetainedDirectKind,
     serial: u64,
     template: plane_candidates::Direct,
+}
+
+/// Pure invariant check for `State::underlay_replay_valid`: the imported
+/// underlay image must exist at `size`, `underlay_baked` must hold
+/// `underlay_key`, and the active underlay epoch must match `(split_step,
+/// underlay_key)`.
+fn underlay_state_matches(
+    underlay_size: Option<(u32, u32)>,
+    baked: Option<(u64, u64)>,
+    active_epoch: Option<(usize, u64, u64)>,
+    size: (u32, u32),
+    split_step: usize,
+    underlay_key: u64,
+) -> bool {
+    underlay_size == Some(size)
+        && baked.is_some_and(|(baked_key, _)| baked_key == underlay_key)
+        && active_epoch.is_some_and(|(active_split, active_key, _)| {
+            active_split == split_step && active_key == underlay_key
+        })
+}
+
+/// Whether `direct` uses Stagecraft's retained scene replay path (inset backing
+/// strip or static hardware underlay with an active overlay) rather than
+/// zero-Stagecraft client direct-scanout bypass.
+fn direct_eligible_for_retained(direct: &plane_candidates::Direct) -> bool {
+    if direct.overlay.is_none() {
+        return false;
+    }
+    match (direct.strip.is_some(), direct.underlay.is_some()) {
+        (true, false) => true,
+        (false, true) => direct.transparent && direct.overlay_extra.is_none(),
+        _ => false,
+    }
 }
 
 #[derive(Default)]
@@ -508,17 +674,21 @@ impl RetainedScene {
     /// Checks whether `staged` satisfies the structural invariants required
     /// for safe zero-Flutter scene retention.
     fn is_eligible(staged: &Staged) -> bool {
+        let tracked_unseen: usize = staged
+            .tracked_clients
+            .iter()
+            .map(|spec| spec.unseen_textures.len())
+            .sum();
         staged
             .direct
             .as_ref()
-            .is_none_or(|direct| direct.strip.is_some() && direct.overlay.is_some())
+            .is_none_or(direct_eligible_for_retained)
             && staged.scene_revision & ENGINE_COMPOSED == 0
             && staged.converted == 0
             && staged.merges.is_empty()
             && staged.merged_windows.is_empty()
-            && staged.layered == 0
             && staged.omitted.is_empty()
-            && staged.credits.is_empty()
+            && staged.credits.len() == tracked_unseen
             && !staged.clients.is_empty()
             && !staged.tracked_clients.is_empty()
     }
@@ -641,6 +811,79 @@ fn scene_rect(output_from_scene: &Matrix3, rect: [i32; 4]) -> Option<sys::Flutte
     })
 }
 
+/// Appends scene-space damage rectangles for a changed retained client.
+/// When the resolver provides Wayland sub-surface `unit_damage` rectangles
+/// (`[u, v, w, h]` in `[0, 1]` of `client.bounds`), maps each through
+/// `client.scene_from_texture`, expands by 2 scene pixels (matching Flutter's
+/// `DiffContext::AddUnitDamage`), and clamps to `client.target_bounds` so
+/// retained replays only redraw the changed sub-region instead of the full
+/// client window. Falls back to the full `client.target_bounds` whenever
+/// `unit_damage` is `None` or the transform/bounds are degenerate.
+fn push_replay_client_damage(
+    output_from_scene: &Matrix3,
+    client: &RetainedClient,
+    unit_damage: Option<&[[f64; 4]]>,
+    out: &mut Vec<sys::FlutterRect>,
+) -> bool {
+    let Some(full_rect) = scene_rect(output_from_scene, client.target_bounds) else {
+        return false;
+    };
+    let Some(rects) = unit_damage else {
+        out.push(full_rect);
+        return true;
+    };
+    if rects.is_empty() {
+        return true;
+    }
+    let bw = f64::from(client.bounds.right - client.bounds.left);
+    let bh = f64::from(client.bounds.bottom - client.bounds.top);
+    if !bw.is_finite() || !bh.is_finite() || bw <= 0.0 || bh <= 0.0 {
+        out.push(full_rect);
+        return true;
+    }
+    for &[u0, v0, uw, vh] in rects {
+        if !u0.is_finite()
+            || !v0.is_finite()
+            || !uw.is_finite()
+            || !vh.is_finite()
+            || uw <= 0.0
+            || vh <= 0.0
+        {
+            continue;
+        }
+        let u_start = u0.clamp(0.0, 1.0);
+        let v_start = v0.clamp(0.0, 1.0);
+        let u_end = (u0 + uw).clamp(0.0, 1.0);
+        let v_end = (v0 + vh).clamp(0.0, 1.0);
+        if u_end <= u_start || v_end <= v_start {
+            continue;
+        }
+        let local_rect = [
+            f64::from(client.bounds.left) + u_start * bw,
+            f64::from(client.bounds.top) + v_start * bh,
+            f64::from(client.bounds.left) + u_end * bw,
+            f64::from(client.bounds.top) + v_end * bh,
+        ];
+        let Some([l, t, r, b]) = record::map_bounds(&client.scene_from_texture, local_rect) else {
+            out.push(full_rect);
+            return true;
+        };
+        let left = (l - 2.0).max(full_rect.left);
+        let top = (t - 2.0).max(full_rect.top);
+        let right = (r + 2.0).min(full_rect.right);
+        let bottom = (b + 2.0).min(full_rect.bottom);
+        if right > left && bottom > top {
+            out.push(sys::FlutterRect {
+                left,
+                top,
+                right,
+                bottom,
+            });
+        }
+    }
+    true
+}
+
 /// What the engine reports changed in an output frame, in scene pixels.
 #[derive(Clone, Copy)]
 pub struct FrameDamage<'a> {
@@ -760,6 +1003,10 @@ pub struct Staged {
     missing_textures: Vec<(i64, Rect)>,
     /// Per-client-draw specs recorded during `stage` for scene retention.
     tracked_clients: Vec<TrackedClientSpec>,
+    /// Per-layer target bounds and content hashes for layered draws, keyed by
+    /// draw index (`batch.first`), used by `overlay_key_in_band` so scrolling
+    /// a sub-layer below an overlay strip keeps the strip's overlay key intact.
+    pub(crate) layer_regions: Vec<(u32, LayerRegions)>,
 }
 
 impl Staged {
@@ -814,6 +1061,7 @@ impl Staged {
             direct,
             missing_textures,
             tracked_clients,
+            layer_regions,
         } = self;
         *view_id = 0;
         *output_from_scene = Matrix3::default();
@@ -862,6 +1110,7 @@ impl Staged {
         *direct = None;
         missing_textures.clear();
         tracked_clients.clear();
+        layer_regions.clear();
     }
 
     /// Populates `flat_covers` once per glass record if not already computed.
@@ -1032,6 +1281,7 @@ struct StageScratch {
     kept_steps: Vec<Step>,
     runs: Vec<(u32, u32)>,
     split: RectSplitScratch,
+    batch_direct: batch_direct::BatchDirectScratch,
 }
 
 impl StageScratch {
@@ -1040,6 +1290,7 @@ impl StageScratch {
         self.merge_keys.clear();
         self.direct.wrapped_imgs.clear();
         self.kept_steps.clear();
+        self.batch_direct.clear_handles();
     }
 }
 
@@ -1080,11 +1331,79 @@ impl SubmitScratch {
     }
 }
 
+enum ReplayClientUpdate {
+    Single(i64, u64, Backing, Vec<i64>),
+    Layered(Vec<(i64, u64, Backing)>, Vec<i64>),
+}
+
+fn apply_replay_updates(
+    clients: &mut [RetainedClient],
+    updates: impl Iterator<Item = ReplayClientUpdate>,
+) {
+    for (client, update) in clients.iter_mut().zip(updates) {
+        match (&mut client.kind, update) {
+            (
+                RetainedClientKind::Single {
+                    sampled_texture_id,
+                    last_generation,
+                    last_backing,
+                    ..
+                },
+                ReplayClientUpdate::Single(id, generation, backing, unseen_textures),
+            ) => {
+                *sampled_texture_id = id;
+                *last_generation = generation;
+                *last_backing = backing;
+                client.unseen_textures = unseen_textures;
+            }
+            (
+                RetainedClientKind::Layered { layers, .. },
+                ReplayClientUpdate::Layered(layer_updates, unseen_textures),
+            ) => {
+                for (layer, (id, generation, backing)) in layers.iter_mut().zip(layer_updates) {
+                    layer.sampled_texture_id = id;
+                    layer.last_generation = generation;
+                    layer.last_backing = backing;
+                }
+                client.unseen_textures = unseen_textures;
+            }
+            _ => {}
+        }
+    }
+}
+
+struct ResolvedReplayLayer {
+    sampled: SampledClient,
+    declared_opaque: bool,
+    backing: Backing,
+    content: u64,
+}
+
+enum ResolvedReplayKind {
+    Single {
+        sampled: SampledClient,
+        declared_opaque: bool,
+        backing: Backing,
+    },
+    Layered {
+        layers: Vec<ResolvedReplayLayer>,
+    },
+}
+
+struct ResolvedReplayClient {
+    look: Option<Arc<Lut>>,
+    content: u64,
+    changed: bool,
+    unseen: Vec<SampledClient>,
+    kind: ResolvedReplayKind,
+}
+
 /// Reusable scratch buffers for `SceneComposer::replay_retained`.
 #[derive(Default)]
 struct ReplayScratch {
-    client_images: Vec<(Arc<Image>, Arc<Image>, u64)>,
-    updates: Vec<(i64, u64, Backing)>,
+    client_images: Vec<(Arc<Image>, Option<Layers>, Arc<Image>, u64, Option<LayerRegions>)>,
+    updates: Vec<ReplayClientUpdate>,
+    frame_damage: Vec<sys::FlutterRect>,
 }
 
 impl ReplayScratch {
@@ -1093,6 +1412,7 @@ impl ReplayScratch {
     fn clear_handles(&mut self) {
         self.client_images.clear();
         self.updates.clear();
+        self.frame_damage.clear();
     }
 }
 
@@ -1150,7 +1470,7 @@ struct State {
     submit_scratch: SubmitScratch,
     /// Reusable buffer of retired slice allocation IDs collected during `reap`.
     reap_retired: Vec<u64>,
-    scratch: Scene,
+    scratch: BorrowedSceneScratch,
     /// GLES sampled composer storage since the last submission.
     gles_read: bool,
     /// A failed submission: decline every later frame.
@@ -1186,13 +1506,41 @@ struct State {
     retained: HashMap<i64, RetainedScene>,
     retained_scratch: Option<RetainedScene>,
     replay_scratch: ReplayScratch,
+    replay_specs_scratch: Vec<RetainedClient>,
+    replay_missing_scratch: Vec<(i64, Rect)>,
+    replay_resolved_scratch: Vec<ResolvedReplayClient>,
     next_retained_id: u64,
     retained_reject: Option<&'static str>,
     /// The shell's backdrop sample requests (`backdrop_sample.rs`).
     backdrop: backdrop_sample::Sampler,
+    /// Shared lock-free mirror of `backdrop` and per-frame pending backdrop
+    /// sample work for main-thread fast-path checks.
+    backdrop_fast: Arc<backdrop_sample::BackdropFastState>,
 }
 
 impl State {
+    fn sync_backdrop_fast(&self) {
+        let frames_have_samples = self
+            .frames
+            .iter()
+            .any(|frame| frame.has_pending_samples() || !frame.sampled.is_empty());
+        self.backdrop_fast.sync(&self.backdrop, frames_have_samples);
+    }
+
+    /// Picks a frame ready to record: prefers an already-idle frame (no fence
+    /// ioctl), otherwise polls only the oldest in-flight frame by `serial`
+    /// (submissions on Stagecraft's single graphics queue complete in FIFO
+    /// serial order).
+    fn find_idle_frame(&mut self) -> Option<usize> {
+        let idx = find_idle_frame_index(
+            &mut self.frames,
+            |frame| frame.in_flight,
+            |frame| frame.serial,
+            Frame::idle,
+        )?;
+        self.completed = self.completed.max(self.frames[idx].serial);
+        Some(idx)
+    }
     fn next_underlay_epoch(&mut self) -> u64 {
         self.next_underlay_epoch = self.next_underlay_epoch.wrapping_add(1).max(1);
         self.next_underlay_epoch
@@ -1270,6 +1618,26 @@ impl State {
         self.partly_drawn(view_id);
     }
 
+    /// Returns true when `view_id`'s imported hardware underlay image, baked
+    /// key, and active underlay session epoch all still match `(size,
+    /// split_step, underlay_key)`.
+    fn underlay_replay_valid(
+        &self,
+        view_id: i64,
+        size: (u32, u32),
+        split_step: usize,
+        underlay_key: u64,
+    ) -> bool {
+        underlay_state_matches(
+            self.underlays.get(&view_id).map(|img| img.size),
+            self.underlay_baked.get(&view_id).copied(),
+            self.underlay_active_epoch.get(&view_id).copied(),
+            size,
+            split_step,
+            underlay_key,
+        )
+    }
+
     /// `view_id`'s last buffer holds only part of its frame (a direct
     /// frame's overlay region): the next composed frame redraws everything.
     /// What it showed and hid is still known. Its frosts are made again,
@@ -1279,11 +1647,15 @@ impl State {
         self.underlay_active_epoch.remove(&view_id);
         self.underlay_overlay_epoch
             .retain(|_, (view, _)| *view != view_id);
-        if self
-            .retained
-            .get(&view_id)
-            .is_some_and(|retained| retained.direct.is_none())
-        {
+        if self.retained.get(&view_id).is_some_and(|retained| {
+            !matches!(
+                retained.direct,
+                Some(RetainedDirect {
+                    kind: RetainedDirectKind::Strip { .. },
+                    ..
+                })
+            )
+        }) {
             self.remove_retained(view_id);
         }
         for (_, cached) in self
@@ -1305,11 +1677,15 @@ impl State {
     /// the underlay below them is static and `resolve_frosts` tracks every
     /// step change.
     fn partly_drawn_underlay(&mut self, view_id: i64) {
-        if self
-            .retained
-            .get(&view_id)
-            .is_some_and(|retained| retained.direct.is_none())
-        {
+        if self.retained.get(&view_id).is_some_and(|retained| {
+            !matches!(
+                retained.direct,
+                Some(RetainedDirect {
+                    kind: RetainedDirectKind::Underlay { .. },
+                    ..
+                })
+            )
+        }) {
             self.remove_retained(view_id);
         }
         self.shown.remove(&view_id);
@@ -1819,6 +2195,9 @@ struct FrostMeta {
     dim: DimTransform,
     glass_hash: u64,
     cache_key: FrostKey,
+    /// Content hash of the chained parent frost + flat shading + child blur
+    /// parameters when this frost was computed via `frost_chain.comp`.
+    chained_key: Option<u64>,
 }
 
 impl Default for FrostMeta {
@@ -1828,6 +2207,7 @@ impl Default for FrostMeta {
             dim: DimTransform::IDENTITY,
             glass_hash: 0,
             cache_key: FrostKey::Record(0),
+            chained_key: None,
         }
     }
 }
@@ -1860,6 +2240,10 @@ struct CachedFrost {
     /// Hash of the material's `Glass` record (with identity frost affine) so
     /// dirty-region isolation knows when the material itself did not change.
     glass_hash: u64,
+    /// Chained frost cache fingerprint (`Some` when built from a parent frost
+    /// via `frost_chain.comp`), enabling screen-space cache hits even as the
+    /// parent sheet slides or changes outer bounds.
+    chained_key: Option<u64>,
     /// The submission it was made for: what the materials above it read of
     /// it.
     made: u64,
@@ -1904,6 +2288,9 @@ pub struct SceneComposer {
     /// Retired slice images for later versions; taken before `state`'s
     /// allocator work, never while holding it the other way round.
     slice_pool: SlicePool,
+    /// Lock-free mirror of `state.backdrop` and per-frame backdrop readbacks
+    /// (`backdrop_sample.rs`).
+    backdrop_fast: Arc<backdrop_sample::BackdropFastState>,
     state: Mutex<State>,
     /// Outputs that turn (rotation.rs). Taken after `state` when both are
     /// held.
@@ -1944,6 +2331,7 @@ impl SceneComposer {
             float = ?float_modifiers,
             "Stagecraft slice storage"
         );
+        let backdrop_fast = Arc::new(backdrop_sample::BackdropFastState::new());
         Ok(Self {
             gpu,
             placeholder,
@@ -1957,8 +2345,10 @@ impl SceneComposer {
             next_allocation: AtomicU64::new(1),
             dropped: Mutex::new(Vec::new()),
             slice_pool: SlicePool::new(),
+            backdrop_fast: Arc::clone(&backdrop_fast),
             state: Mutex::new(State {
                 redraw_catch_up: redraw_catch_up(),
+                backdrop_fast,
                 ..State::default()
             }),
             rotations: Mutex::default(),
@@ -1970,6 +2360,7 @@ impl SceneComposer {
     pub fn add_target(&self, framebuffer: u32, dmabuf: &Dmabuf) {
         match self.gpu.import(dmabuf, Usage::Target, None) {
             Ok(image) => {
+                self.gpu.0.warm_target_format(image.format);
                 lock(&self.state).targets.insert(framebuffer, image);
             }
             Err(error) => warn!(framebuffer, %error, "output buffer stays on GLES composition"),
@@ -2001,13 +2392,19 @@ impl SceneComposer {
     pub fn add_underlay(&self, view_id: i64, dmabuf: &Dmabuf) -> bool {
         match self.gpu.import(dmabuf, Usage::Target, None) {
             Ok(image) => {
-                let mut state = lock(&self.state);
-                state.underlays.insert(view_id, image);
-                state.underlay_baked.remove(&view_id);
-                state.underlay_active_epoch.remove(&view_id);
-                state
-                    .underlay_overlay_epoch
-                    .retain(|_, (view, _)| *view != view_id);
+                let removed = {
+                    let mut state = lock(&self.state);
+                    state.underlays.insert(view_id, image);
+                    state.underlay_baked.remove(&view_id);
+                    state.underlay_active_epoch.remove(&view_id);
+                    state
+                        .underlay_overlay_epoch
+                        .retain(|_, (view, _)| *view != view_id);
+                    state.remove_retained(view_id)
+                };
+                if removed {
+                    self.reap_vulkan();
+                }
                 true
             }
             Err(error) => {
@@ -2020,13 +2417,19 @@ impl SceneComposer {
     /// Drops any imported hardware underlay buffer and baked state for `view_id`
     /// (called on output rebuild/teardown).
     pub fn clear_underlay(&self, view_id: i64) {
-        let mut state = lock(&self.state);
-        state.underlays.remove(&view_id);
-        state.underlay_baked.remove(&view_id);
-        state.underlay_active_epoch.remove(&view_id);
-        state
-            .underlay_overlay_epoch
-            .retain(|_, (view, _)| *view != view_id);
+        let removed = {
+            let mut state = lock(&self.state);
+            state.underlays.remove(&view_id);
+            state.underlay_baked.remove(&view_id);
+            state.underlay_active_epoch.remove(&view_id);
+            state
+                .underlay_overlay_epoch
+                .retain(|_, (view, _)| *view != view_id);
+            state.remove_retained(view_id)
+        };
+        if removed {
+            self.reap_vulkan();
+        }
     }
 
     /// True when `view_id`'s dedicated underlay buffer already holds `key` and
@@ -2055,14 +2458,38 @@ impl SceneComposer {
     }
 
     fn reap_vulkan_locked(state: &mut State, dropped: Vec<SliceKey>) -> Vec<Arc<Image>> {
+        // Submissions on the single Vulkan graphics queue complete in strict
+        // FIFO order of `frame.serial`. Poll in-flight frames oldest-first and
+        // stop at the first busy fence so we do not issue redundant
+        // `vkGetFenceStatus` (`DRM_IOCTL_SYNCOBJ_WAIT`) ioctls on newer frames
+        // that cannot have completed yet.
         let mut completed = state.completed;
-        for frame in &mut state.frames {
+        let mut in_flight: [(u64, usize); MAX_FRAMES] = [(0, 0); MAX_FRAMES];
+        let mut in_flight_count = 0usize;
+        for (idx, frame) in state.frames.iter_mut().enumerate() {
+            if frame.in_flight {
+                if in_flight_count < in_flight.len() {
+                    in_flight[in_flight_count] = (frame.serial, idx);
+                    in_flight_count += 1;
+                } else if frame.idle() {
+                    completed = completed.max(frame.serial);
+                }
+            } else if frame.idle() {
+                completed = completed.max(frame.serial);
+            }
+        }
+        in_flight[..in_flight_count].sort_unstable_by_key(|&(serial, _)| serial);
+        for &(_, idx) in &in_flight[..in_flight_count] {
+            let frame = &mut state.frames[idx];
             if frame.idle() {
                 completed = completed.max(frame.serial);
+            } else {
+                break;
             }
         }
         state.completed = completed;
         Self::collect_samples(state);
+        state.sync_backdrop_fast();
         let mut scratch = std::mem::take(&mut state.reap_retired);
         let staged_slices = state
             .staged
@@ -2101,35 +2528,54 @@ impl SceneComposer {
     /// Replaces the shell's backdrop sample requests
     /// (`backdrop_sample.rs`). An empty list stops sampling.
     pub fn set_backdrop_samples(&self, requests: &[backdrop_sample::BackdropSampleRequest]) {
-        lock(&self.state)
-            .backdrop
-            .set(requests, std::time::Instant::now());
+        let mut state = lock(&self.state);
+        state.backdrop.set(requests, std::time::Instant::now());
+        state.sync_backdrop_fast();
     }
 
     /// When a frame is wanted for a backdrop sample on a still screen: the
     /// last frames of a motion went past a request before it was due.
     pub fn backdrop_sample_catch_up_at(&self) -> Option<std::time::Instant> {
-        lock(&self.state).backdrop.catch_up_at()
+        match self.backdrop_fast.catch_up_at() {
+            backdrop_sample::FastCatchUp::Exact(at) => at,
+            backdrop_sample::FastCatchUp::SlowPath => lock(&self.state).backdrop.catch_up_at(),
+        }
     }
 
     /// Whether a frame is wanted now for a backdrop sample on a still
     /// screen (`backdrop_sample_catch_up_at`). True once per such sample.
     pub fn take_backdrop_sample_catch_up(&self, now: std::time::Instant) -> bool {
-        lock(&self.state).backdrop.catch_up(now)
+        if !self.backdrop_fast.catch_up_due_or_slow(now) {
+            return false;
+        }
+        let mut state = lock(&self.state);
+        let wanted = state.backdrop.catch_up(now);
+        state.sync_backdrop_fast();
+        wanted
     }
 
     /// Samples taken since the last call, the newest per request. Looks at
     /// completed submissions without waiting for any.
     pub fn take_backdrop_samples(&self) -> Vec<backdrop_sample::BackdropSample> {
-        let mut state = lock(&self.state);
-        if state.backdrop.is_empty() {
+        if !self.backdrop_fast.samples_pending() {
             return Vec::new();
         }
-        for frame in &mut state.frames {
-            frame.idle();
+        let mut state = lock(&self.state);
+        if state.backdrop.is_empty() {
+            state.sync_backdrop_fast();
+            return Vec::new();
         }
+        let completed = poll_frames_fifo_where(
+            &mut state.frames,
+            Frame::has_pending_samples,
+            |frame| frame.serial,
+            Frame::idle,
+        );
+        state.completed = state.completed.max(completed);
         Self::collect_samples(&mut state);
-        state.backdrop.take()
+        let samples = state.backdrop.take();
+        state.sync_backdrop_fast();
+        samples
     }
 
     fn pool_retired_slices(&self, retired: Vec<Arc<Image>>) {
@@ -2211,6 +2657,14 @@ impl SceneComposer {
             return false;
         }
         if let Some(direct) = &retained.direct {
+            if let RetainedDirectKind::Underlay {
+                split_step,
+                underlay_key,
+            } = direct.kind
+                && !state.underlay_replay_valid(view_id, retained.size, split_step, underlay_key)
+            {
+                return false;
+            }
             plane_candidates::can_replay_direct(view_id, direct.serial, &direct.template)
         } else {
             !state.unaccounted.contains(&view_id)
@@ -2242,7 +2696,15 @@ impl SceneComposer {
             return "sc_untracked_tex";
         }
         if let Some(direct) = &retained.direct {
-            if plane_candidates::can_replay_direct(view_id, direct.serial, &direct.template) {
+            if let RetainedDirectKind::Underlay {
+                split_step,
+                underlay_key,
+            } = direct.kind
+                && !state.underlay_replay_valid(view_id, retained.size, split_step, underlay_key)
+            {
+                "sc_underlay_stale"
+            } else if plane_candidates::can_replay_direct(view_id, direct.serial, &direct.template)
+            {
                 "sc_ok"
             } else {
                 "sc_direct_stale"
@@ -2504,13 +2966,15 @@ impl SceneComposer {
         if width == 0 || height == 0 || width > 16384 || height > 16384 {
             return None;
         }
-        // Reclaim slices the engine dropped and the GPU finished before
-        // checking the pool so rewrites immediately reuse them.
-        self.reap_vulkan();
-        // The engine renders into storage at least its size. A pooled image
-        // a little larger serves: slices change size as the shell moves
-        // (recents cards, the overview).
-        let pooled = self.slice_pool.take(width, height);
+        // Try the slice pool before polling Vulkan fences: when a warm slice
+        // already waits in the pool we avoid redundant per-slice
+        // `vkGetFenceStatus` (`DRM_IOCTL_SYNCOBJ_WAIT`) ioctls. Only reap on a
+        // pool miss so recently dropped/finished slices are reclaimed before
+        // falling back to a fresh Vulkan allocation.
+        let pooled = self.slice_pool.take(width, height).or_else(|| {
+            self.reap_vulkan();
+            self.slice_pool.take(width, height)
+        });
         let max_target = {
             let mut state = lock(&self.state);
             state.tally.slices_pooled += u64::from(pooled.is_some());
@@ -2595,6 +3059,7 @@ impl SceneComposer {
             completed = completed.max(frame.serial);
         }
         state.completed = completed;
+        state.sync_backdrop_fast();
     }
 
     pub fn take_staged(&self, view_id: i64) -> Option<Staged> {
@@ -2659,9 +3124,19 @@ impl SceneComposer {
         size: (u32, u32),
     ) -> Option<RetainedScene> {
         if !RetainedScene::is_eligible(staged) {
-            state.retained_reject = Some(if staged.direct.is_some() {
-                "cap_direct"
-            } else if staged.scene_revision & ENGINE_COMPOSED != 0 {
+            let tracked_unseen: usize = staged
+                .tracked_clients
+                .iter()
+                .map(|spec| spec.unseen_textures.len())
+                .sum();
+            state.retained_reject = Some(
+                if staged
+                    .direct
+                    .as_ref()
+                    .is_some_and(|d| !direct_eligible_for_retained(d))
+                {
+                    "cap_direct"
+                } else if staged.scene_revision & ENGINE_COMPOSED != 0 {
                 "cap_engine_composed"
             } else if staged.converted != 0 {
                 "cap_converted"
@@ -2669,11 +3144,9 @@ impl SceneComposer {
                 "cap_merges"
             } else if !staged.merged_windows.is_empty() {
                 "cap_merged_windows"
-            } else if staged.layered != 0 {
-                "cap_layered"
             } else if !staged.omitted.is_empty() {
                 "cap_omitted"
-            } else if !staged.credits.is_empty() {
+            } else if staged.credits.len() != tracked_unseen {
                 "cap_credits"
             } else if staged.clients.is_empty() {
                 "cap_no_clients"
@@ -2682,11 +3155,17 @@ impl SceneComposer {
             });
             return None;
         }
-        // Reject aliasing where two distinct scene texture IDs happened to
-        // share the same underlying VkImage pointer.
+        // Reject aliasing where two distinct single-image scene texture IDs
+        // happened to share the same underlying VkImage pointer.
         for (i, a) in staged.tracked_clients.iter().enumerate() {
+            let TrackedClientKind::Single { image_ptr: ptr_a, .. } = a.kind else {
+                continue;
+            };
             for b in &staged.tracked_clients[i + 1..] {
-                if a.image_ptr == b.image_ptr && a.scene_texture_id != b.scene_texture_id {
+                let TrackedClientKind::Single { image_ptr: ptr_b, .. } = b.kind else {
+                    continue;
+                };
+                if ptr_a == ptr_b && a.scene_texture_id != b.scene_texture_id {
                     state.retained_reject = Some("cap_aliased");
                     return None;
                 }
@@ -2702,20 +3181,60 @@ impl SceneComposer {
                 let draw = staged.draws.get(spec.draw_index as usize)?;
                 let visible = !draw.hidden();
                 any_visible |= visible;
+                let kind = match &spec.kind {
+                    TrackedClientKind::Single {
+                        sampled_texture_id,
+                        opaque,
+                        ycbcr,
+                        generation,
+                        backing,
+                        ..
+                    } => RetainedClientKind::Single {
+                        sampled_texture_id: *sampled_texture_id,
+                        opaque: *opaque,
+                        ycbcr: *ycbcr,
+                        last_generation: *generation,
+                        last_backing: backing.clone(),
+                    },
+                    TrackedClientKind::Layered {
+                        total_layers,
+                        kept,
+                        layers,
+                    } => RetainedClientKind::Layered {
+                        total_layers: *total_layers,
+                        kept: *kept,
+                        layers: layers
+                            .iter()
+                            .map(|layer| RetainedLayerState {
+                                sampled_texture_id: layer.sampled_texture_id,
+                                quad: layer.quad,
+                                uv: layer.uv,
+                                limits: layer.limits,
+                                opacity: layer.opacity,
+                                grade: layer.grade,
+                                size: layer.size,
+                                target_bounds: layer.target_bounds,
+                                opaque: layer.opaque,
+                                ycbcr: layer.ycbcr,
+                                planes: layer.planes,
+                                last_generation: layer.generation,
+                                last_backing: layer.backing.clone(),
+                            })
+                            .collect(),
+                    },
+                };
                 retained.clients.push(RetainedClient {
                     scene_texture_id: spec.scene_texture_id,
-                    sampled_texture_id: spec.sampled_texture_id,
                     bounds: spec.bounds,
+                    scene_from_texture: spec.scene_from_texture,
                     target_bounds: spec.target_bounds,
                     visible,
                     size: spec.size,
                     placement: spec.placement,
-                    opaque: spec.opaque,
-                    ycbcr: spec.ycbcr,
                     grade: spec.grade,
                     look: spec.look.clone(),
-                    last_generation: spec.generation,
-                    last_backing: spec.backing.clone(),
+                    unseen_textures: spec.unseen_textures.clone(),
+                    kind,
                 });
             }
             if !any_visible {
@@ -2723,24 +3242,62 @@ impl SceneComposer {
                 return None;
             }
             if let Some(direct) = &staged.direct {
-                let Some(cover_client_idx) = staged
-                    .tracked_clients
-                    .iter()
-                    .position(|spec| spec.draw_index == direct.cover)
-                else {
-                    step_reject = Some("cap_direct_untracked");
-                    return None;
-                };
                 let serial = plane_candidates::serial(staged.view_id);
                 if serial == 0 {
                     step_reject = Some("cap_direct_untracked");
                     return None;
                 }
+                let kind = if let Some((split_step, underlay_key)) = direct.underlay {
+                    if !direct_eligible_for_retained(direct)
+                        || split_step == 0
+                        || split_step >= staged.steps.len()
+                        || direct.buffer.dmabuf.y_inverted()
+                        || (direct.buffer.dmabuf.width(), direct.buffer.dmabuf.height()) != size
+                        || state
+                            .underlays
+                            .get(&staged.view_id)
+                            .is_none_or(|img| img.size != size)
+                    {
+                        step_reject = Some("cap_underlay_missing");
+                        return None;
+                    }
+                    RetainedDirectKind::Underlay {
+                        split_step,
+                        underlay_key,
+                    }
+                } else {
+                    let Some(cover_client_idx) = staged
+                        .tracked_clients
+                        .iter()
+                        .position(|spec| spec.draw_index == direct.cover)
+                    else {
+                        step_reject = Some("cap_direct_untracked");
+                        return None;
+                    };
+                    let cover_layer_idx =
+                        match (direct.cover_layer, &retained.clients[cover_client_idx].kind) {
+                            (None, RetainedClientKind::Single { .. }) => None,
+                            (Some(raw_idx), RetainedClientKind::Layered { kept, .. })
+                                if kept.get(raw_idx) == Some(&true) =>
+                            {
+                                Some(kept[..raw_idx].iter().filter(|&&k| k).count())
+                            }
+                            _ => {
+                                step_reject = Some("cap_direct_untracked");
+                                return None;
+                            }
+                        };
+                    RetainedDirectKind::Strip {
+                        cover_client_idx,
+                        cover_layer_idx,
+                    }
+                };
                 let mut template = direct.clone();
                 template.buffer.guard = None;
                 template.kept = false;
+                template.underlay_baked = false;
                 retained.direct = Some(RetainedDirect {
-                    cover_client_idx,
+                    kind,
                     serial,
                     template,
                 });
@@ -2750,15 +3307,42 @@ impl SceneComposer {
                 match step {
                     Step::Draws(batch) => {
                         if batch.layers.is_some() {
-                            step_reject = Some("cap_batch_layers");
-                            return None;
+                            if batch.count != 1 {
+                                step_reject = Some("cap_batch_layers");
+                                return None;
+                            }
+                            let Some(client_idx) =
+                                staged.tracked_clients.iter().position(|spec| {
+                                    spec.draw_index == batch.first
+                                        && matches!(spec.kind, TrackedClientKind::Layered { .. })
+                                })
+                            else {
+                                step_reject = Some("cap_batch_layers");
+                                return None;
+                            };
+                            retained.steps.push(Step::Draws(Batch {
+                                image: Arc::clone(&self.placeholder),
+                                look: Arc::clone(&self.no_look),
+                                nearest: batch.nearest,
+                                first: batch.first,
+                                count: batch.count,
+                                content: batch.content,
+                                damage_tracked: batch.damage_tracked,
+                                layers: None,
+                            }));
+                            retained.step_bindings.push(RetainedStepBinding::Batch {
+                                step_idx,
+                                client_idx,
+                            });
+                            continue;
                         }
                         let ptr = Arc::as_ptr(&batch.image) as usize;
-                        if let Some(client_idx) = staged
-                            .tracked_clients
-                            .iter()
-                            .position(|spec| spec.image_ptr == ptr)
-                        {
+                        if let Some(client_idx) = staged.tracked_clients.iter().position(|spec| {
+                            matches!(
+                                spec.kind,
+                                TrackedClientKind::Single { image_ptr, .. } if image_ptr == ptr
+                            )
+                        }) {
                             retained.steps.push(Step::Draws(Batch {
                                 image: Arc::clone(&self.placeholder),
                                 look: Arc::clone(&self.no_look),
@@ -2794,10 +3378,6 @@ impl SceneComposer {
                     Step::Material(material) => {
                         let cloned = match &material.window {
                             Some(window) => {
-                                if window.layers.is_some() {
-                                    step_reject = Some("cap_win_layers");
-                                    return None;
-                                }
                                 let Some(client_idx) = staged
                                     .tracked_clients
                                     .iter()
@@ -2844,6 +3424,18 @@ impl SceneComposer {
                         retained.steps.push(clone_step(step));
                     }
                 }
+            }
+            if let Some(RetainedDirect {
+                kind: RetainedDirectKind::Underlay { split_step, .. },
+                ..
+            }) = &retained.direct
+                && retained
+                    .step_bindings
+                    .iter()
+                    .any(|binding| binding.step_idx() < *split_step)
+            {
+                step_reject = Some("cap_underlay_client");
+                return None;
             }
             Some(())
         })();
@@ -2900,10 +3492,11 @@ impl SceneComposer {
         if self.has_unwaited_conversions.load(Ordering::Acquire) {
             return Ok(ReplayOutcome::Fallback);
         }
-        // Snapshot client specs outside `self.state` so `resolve.client` never
-        // nests locks with `self.state`.
-        let (retained_id, target_size, specs, missing_textures, is_direct) = {
-            let state = lock(&self.state);
+        // Snapshot client specs into reusable scratch buffers outside
+        // `self.state` so `resolve.client` never nests locks with `self.state`
+        // and steady-state 120 Hz replays avoid per-frame heap allocations.
+        let (retained_id, target_size, mut specs, mut missing_textures, mut resolved, is_direct) = {
+            let mut state = lock(&self.state);
             if state.broken || state.gles_read {
                 return Ok(ReplayOutcome::Fallback);
             }
@@ -2918,6 +3511,14 @@ impl SceneComposer {
             }
             let is_direct = if let Some(direct) = &retained.direct {
                 if !plane_candidates::can_replay_direct(view_id, direct.serial, &direct.template) {
+                    return Ok(ReplayOutcome::Fallback);
+                }
+                if let RetainedDirectKind::Underlay {
+                    split_step,
+                    underlay_key,
+                } = direct.kind
+                    && !state.underlay_replay_valid(view_id, target.size, split_step, underlay_key)
+                {
                     return Ok(ReplayOutcome::Fallback);
                 }
                 if direct.template.transparent
@@ -2938,11 +3539,23 @@ impl SceneComposer {
                 }
                 false
             };
+            let retained_id = retained.id;
+            let target_size = target.size;
+            let mut specs = std::mem::take(&mut state.replay_specs_scratch);
+            let mut missing_textures = std::mem::take(&mut state.replay_missing_scratch);
+            let mut resolved = std::mem::take(&mut state.replay_resolved_scratch);
+            let retained = state.retained.get(&view_id).expect("checked retained");
+            specs.clone_from(&retained.clients);
+            missing_textures.clear();
+            missing_textures.extend_from_slice(&retained.missing_textures);
+            resolved.clear();
+            resolved.reserve(specs.len());
             (
-                retained.id,
-                target.size,
-                retained.clients.clone(),
-                retained.missing_textures.clone(),
+                retained_id,
+                target_size,
+                specs,
+                missing_textures,
+                resolved,
                 is_direct,
             )
         };
@@ -2953,16 +3566,6 @@ impl SceneComposer {
             }
         }
 
-        struct ResolvedReplayClient {
-            sampled: SampledClient,
-            look: Option<Arc<Lut>>,
-            content: u64,
-            declared_opaque: bool,
-            backing: Backing,
-            changed: bool,
-        }
-
-        let mut resolved = Vec::with_capacity(specs.len());
         for spec in &specs {
             let Ok(client) = resolve.client(spec.scene_texture_id, spec.bounds) else {
                 return Ok(ReplayOutcome::Fallback);
@@ -2970,48 +3573,142 @@ impl SceneComposer {
             let content = client.content();
             let declared_opaque = client.declared_opaque();
             let grade = client.color_grade();
-            let Client::Image {
-                placement,
-                sampled,
-                look,
-            } = client
-            else {
-                return Ok(ReplayOutcome::Fallback);
-            };
-            if placement != spec.placement
-                || sampled.source.pixel_size() != spec.size
-                || grade != spec.grade
-            {
-                return Ok(ReplayOutcome::Fallback);
-            }
-            let same_look = match (&spec.look, &look) {
-                (None, None) => true,
-                (Some(prev), Some(curr)) => {
-                    prev.as_ptr() == Arc::as_ptr(curr) && prev.strong_count() > 0
+            match &spec.kind {
+                RetainedClientKind::Single {
+                    sampled_texture_id,
+                    last_generation,
+                    last_backing,
+                    ..
+                } => {
+                    let Client::Image {
+                        placement,
+                        sampled,
+                        look,
+                        unseen,
+                    } = client
+                    else {
+                        return Ok(ReplayOutcome::Fallback);
+                    };
+                    if placement != spec.placement
+                        || sampled.source.pixel_size() != spec.size
+                        || grade != spec.grade
+                    {
+                        return Ok(ReplayOutcome::Fallback);
+                    }
+                    let same_look = match (&spec.look, &look) {
+                        (None, None) => true,
+                        (Some(prev), Some(curr)) => {
+                            prev.as_ptr() == Arc::as_ptr(curr) && prev.strong_count() > 0
+                        }
+                        _ => false,
+                    };
+                    if !same_look {
+                        return Ok(ReplayOutcome::Fallback);
+                    }
+                    let backing = Backing::of(&sampled.source);
+                    let changed = sampled.texture_id != *sampled_texture_id
+                        || sampled.generation != *last_generation
+                        || backing != *last_backing;
+                    resolved.push(ResolvedReplayClient {
+                        look,
+                        content,
+                        changed,
+                        unseen,
+                        kind: ResolvedReplayKind::Single {
+                            sampled,
+                            declared_opaque,
+                            backing,
+                        },
+                    });
                 }
-                _ => false,
-            };
-            if !same_look {
-                return Ok(ReplayOutcome::Fallback);
+                RetainedClientKind::Layered {
+                    total_layers,
+                    kept,
+                    layers: expected_layers,
+                } => {
+                    let Client::Merged {
+                        placement,
+                        merged,
+                        look,
+                    } = client
+                    else {
+                        return Ok(ReplayOutcome::Fallback);
+                    };
+                    if placement != spec.placement
+                        || merged.size != spec.size
+                        || grade != spec.grade
+                        || merged.layers.len() != *total_layers
+                    {
+                        return Ok(ReplayOutcome::Fallback);
+                    }
+                    let same_look = match (&spec.look, &look) {
+                        (None, None) => true,
+                        (Some(prev), Some(curr)) => {
+                            prev.as_ptr() == Arc::as_ptr(curr) && prev.strong_count() > 0
+                        }
+                        _ => false,
+                    };
+                    if !same_look {
+                        return Ok(ReplayOutcome::Fallback);
+                    }
+                    let mut kept_layers = Vec::with_capacity(expected_layers.len());
+                    let mut changed = false;
+                    let mut expected_iter = expected_layers.iter();
+                    for (layer, is_kept) in merged.layers.into_iter().zip(kept.iter().copied()) {
+                        if !is_kept {
+                            return Ok(ReplayOutcome::Fallback);
+                        }
+                        let Some(exp) = expected_iter.next() else {
+                            return Ok(ReplayOutcome::Fallback);
+                        };
+                        if layer.quad != exp.quad
+                            || layer.uv != exp.uv
+                            || layer.limits != exp.limits
+                            || layer.opacity != exp.opacity
+                            || layer.color_grade() != exp.grade
+                            || layer.sampled.source.pixel_size() != exp.size
+                        {
+                            return Ok(ReplayOutcome::Fallback);
+                        }
+                        let backing = Backing::of(&layer.sampled.source);
+                        changed |= layer.sampled.texture_id != exp.sampled_texture_id
+                            || layer.sampled.generation != exp.last_generation
+                            || backing != exp.last_backing;
+                        let layer_declared_opaque = layer.sampled.source.opaque();
+                        let layer_content = merged_layer_content(&layer);
+                        kept_layers.push(ResolvedReplayLayer {
+                            sampled: layer.sampled,
+                            declared_opaque: layer_declared_opaque,
+                            backing,
+                            content: layer_content,
+                        });
+                    }
+                    if expected_iter.next().is_some() || kept_layers.is_empty() {
+                        return Ok(ReplayOutcome::Fallback);
+                    }
+                    resolved.push(ResolvedReplayClient {
+                        look,
+                        content,
+                        changed,
+                        unseen: merged.unseen,
+                        kind: ResolvedReplayKind::Layered {
+                            layers: kept_layers,
+                        },
+                    });
+                }
             }
-            let backing = Backing::of(&sampled.source);
-            let changed = sampled.texture_id != spec.sampled_texture_id
-                || sampled.generation != spec.last_generation
-                || backing != spec.last_backing;
-            resolved.push(ResolvedReplayClient {
-                sampled,
-                look,
-                content,
-                declared_opaque,
-                backing,
-                changed,
-            });
         }
 
         let mut state = match self.lock_free_frame() {
             Ok(state) => state,
             Err(error) => {
                 let mut state = lock(&self.state);
+                specs.clear();
+                missing_textures.clear();
+                resolved.clear();
+                state.replay_specs_scratch = specs;
+                state.replay_missing_scratch = missing_textures;
+                state.replay_resolved_scratch = resolved;
                 if device::device_lost() {
                     state.broken = true;
                 }
@@ -3019,6 +3716,13 @@ impl SceneComposer {
                 return Err(error);
             }
         };
+        // Return snapshot scratch immediately (handles cleared) so every exit
+        // path below preserves capacities without lingering buffer references.
+        specs.clear();
+        missing_textures.clear();
+        state.replay_specs_scratch = specs;
+        state.replay_missing_scratch = missing_textures;
+
         if state.broken
             || state.gles_read
             || self.has_unwaited_conversions.load(Ordering::Acquire)
@@ -3035,13 +3739,14 @@ impl SceneComposer {
                     retained.id != retained_id || retained.direct.is_some() != is_direct
                 })
         {
+            resolved.clear();
+            state.replay_resolved_scratch = resolved;
             return Ok(ReplayOutcome::Fallback);
         }
 
         let mut staged = state.staged_scratch.take().unwrap_or_default();
         let mut replay_scratch = std::mem::take(&mut state.replay_scratch);
         replay_scratch.clear_handles();
-        let mut frame_damage = Vec::new();
         let mut fallback = false;
         {
             let state_ref = &mut *state;
@@ -3059,37 +3764,85 @@ impl SceneComposer {
                 {
                     fallback = true;
                     None
-                } else if let Some(cover_entry) = resolved.get(ret_direct.cover_client_idx)
-                    && let crate::ExternalTextureSource::Dmabuf {
-                        dmabuf,
-                        buffer_guard: Some(guard),
-                        ..
-                    } = &cover_entry.sampled.source
-                    && !dmabuf.y_inverted()
-                    && dmabuf.format() == ret_direct.template.buffer.dmabuf.format()
-                    && (dmabuf.width(), dmabuf.height())
-                        == (
-                            ret_direct.template.buffer.dmabuf.width(),
-                            ret_direct.template.buffer.dmabuf.height(),
-                        )
-                {
-                    let matrix = cover_entry.sampled.source.color().and_then(|c| c.ycbcr);
-                    let ycbcr = ret_direct.template.buffer.ycbcr.map(|_| {
-                        plane_candidates::Ycbcr::of((dmabuf.width(), dmabuf.height()), matrix)
-                    });
-                    if ycbcr == ret_direct.template.buffer.ycbcr {
-                        let mut direct = ret_direct.template.clone();
-                        direct.buffer.dmabuf = dmabuf.clone();
-                        direct.buffer.guard = Some(guard.clone());
-                        direct.kept = false;
-                        Some(direct)
-                    } else {
-                        fallback = true;
-                        None
-                    }
                 } else {
-                    fallback = true;
-                    None
+                    match ret_direct.kind {
+                        RetainedDirectKind::Strip {
+                            cover_client_idx,
+                            cover_layer_idx,
+                        } => {
+                            if let Some(cover_sampled) =
+                                resolved.get(cover_client_idx).and_then(|cover_entry| {
+                                    match (&cover_entry.kind, cover_layer_idx) {
+                                        (ResolvedReplayKind::Single { sampled, .. }, None) => {
+                                            Some(sampled)
+                                        }
+                                        (ResolvedReplayKind::Layered { layers }, Some(layer_idx)) => {
+                                            layers.get(layer_idx).map(|layer| &layer.sampled)
+                                        }
+                                        _ => None,
+                                    }
+                                })
+                                && let crate::ExternalTextureSource::Dmabuf {
+                                    dmabuf,
+                                    buffer_guard: Some(guard),
+                                    ..
+                                } = &cover_sampled.source
+                                && !dmabuf.y_inverted()
+                                && dmabuf.format() == ret_direct.template.buffer.dmabuf.format()
+                                && (dmabuf.width(), dmabuf.height())
+                                    == (
+                                        ret_direct.template.buffer.dmabuf.width(),
+                                        ret_direct.template.buffer.dmabuf.height(),
+                                    )
+                            {
+                                let matrix = cover_sampled.source.color().and_then(|c| c.ycbcr);
+                                let ycbcr = ret_direct.template.buffer.ycbcr.map(|_| {
+                                    plane_candidates::Ycbcr::of(
+                                        (dmabuf.width(), dmabuf.height()),
+                                        matrix,
+                                    )
+                                });
+                                if ycbcr == ret_direct.template.buffer.ycbcr {
+                                    let mut direct = ret_direct.template.clone();
+                                    direct.buffer.dmabuf = dmabuf.clone();
+                                    direct.buffer.guard = Some(guard.clone());
+                                    direct.kept = false;
+                                    Some(direct)
+                                } else {
+                                    fallback = true;
+                                    None
+                                }
+                            } else {
+                                fallback = true;
+                                None
+                            }
+                        }
+                        RetainedDirectKind::Underlay {
+                            split_step,
+                            underlay_key,
+                        } => {
+                            if state_ref.underlay_replay_valid(
+                                view_id,
+                                target_size,
+                                split_step,
+                                underlay_key,
+                            ) && let Some(dmabuf) = plane_candidates::underlay_dmabuf(view_id)
+                                && dmabuf == ret_direct.template.buffer.dmabuf
+                                && !dmabuf.y_inverted()
+                                && (dmabuf.width(), dmabuf.height()) == target_size
+                            {
+                                let mut direct = ret_direct.template.clone();
+                                direct.buffer.dmabuf = dmabuf;
+                                direct.buffer.guard = None;
+                                direct.kept = false;
+                                direct.underlay_baked = false;
+                                Some(direct)
+                            } else {
+                                fallback = true;
+                                None
+                            }
+                        }
+                    }
                 }
             } else {
                 None
@@ -3100,79 +3853,234 @@ impl SceneComposer {
             replay_scratch.client_images.reserve(resolved.len());
             replay_scratch.updates.reserve(resolved.len());
             if !fallback {
-            for (entry, client) in resolved.into_iter().zip(&retained.clients) {
-                if resolved_once(&staged, &entry.sampled).is_err() {
-                    fallback = true;
-                    break;
-                }
-                let imported = match &entry.sampled.source {
-                    crate::ExternalTextureSource::Dmabuf { dmabuf, .. } => {
-                        let weak = dmabuf.weak();
-                        if let Some(import) = state_ref.clients.get(&weak) {
-                            Ok(Arc::clone(&import.image))
-                        } else {
-                            let matrix =
-                                entry.sampled.source.color().and_then(|color| color.ycbcr);
-                            match self.gpu.import(dmabuf, Usage::Sampled, matrix) {
-                                Ok(image) => {
-                                    state_ref.clients.insert(
-                                        weak,
-                                        ClientImport {
-                                            image: Arc::clone(&image),
-                                            view_id,
-                                            last_view_serial: view_serial,
-                                        },
-                                    );
-                                    Ok(image)
+            let import_sampled =
+                |clients: &mut HashMap<smithay::backend::allocator::dmabuf::WeakDmabuf, ClientImport>,
+                 uploads: &mut HashMap<i64, ShmImport>,
+                 staged: &mut Staged,
+                 sampled: &SampledClient|
+                 -> Result<Arc<Image>, ()> {
+                    match &sampled.source {
+                        crate::ExternalTextureSource::Dmabuf { dmabuf, .. } => {
+                            let weak = dmabuf.weak();
+                            if let Some(import) = clients.get(&weak) {
+                                Ok(Arc::clone(&import.image))
+                            } else {
+                                let matrix = sampled.source.color().and_then(|color| color.ycbcr);
+                                let imported = if self.gpu.samples_planes(dmabuf) {
+                                    self.gpu.import_planes(dmabuf, matrix)
+                                } else {
+                                    self.gpu.import(dmabuf, Usage::Sampled, matrix)
+                                };
+                                match imported {
+                                    Ok(image) => {
+                                        clients.insert(
+                                            weak,
+                                            ClientImport {
+                                                image: Arc::clone(&image),
+                                                view_id,
+                                                last_view_serial: view_serial,
+                                            },
+                                        );
+                                        Ok(image)
+                                    }
+                                    Err(_) => Err(()),
                                 }
-                                Err(_) => Err(()),
                             }
                         }
+                        crate::ExternalTextureSource::Shm(frame) => self
+                            .shm_image(
+                                uploads,
+                                serial,
+                                &mut staged.uploads,
+                                sampled.texture_id,
+                                frame,
+                            )
+                            .map_err(|_| ()),
                     }
-                    crate::ExternalTextureSource::Shm(frame) => self
-                        .shm_image(
-                            &mut state_ref.uploads,
-                            serial,
-                            &mut staged.uploads,
-                            entry.sampled.texture_id,
-                            frame,
-                        )
-                        .map_err(|_| ()),
                 };
-                let Ok(image) = imported else {
-                    fallback = true;
-                    break;
-                };
-                if image.size != client.size
-                    || (image.opaque || entry.declared_opaque) != client.opaque
-                    || image.ycbcr.is_some() != client.ycbcr
-                {
-                    fallback = true;
-                    break;
-                }
+            for (entry, client) in resolved.drain(..).zip(&retained.clients) {
                 let Ok(look_image) =
                     self.look_image_in(&state_ref.looks, &mut staged, entry.look.as_ref())
                 else {
                     fallback = true;
                     break;
                 };
-                if entry.changed && client.visible {
-                    let Some(rect) = scene_rect(&staged.output_from_scene, client.target_bounds)
-                    else {
+                match (entry.kind, &client.kind) {
+                    (
+                        ResolvedReplayKind::Single {
+                            sampled,
+                            declared_opaque,
+                            backing,
+                        },
+                        RetainedClientKind::Single { opaque, ycbcr, .. },
+                    ) => {
+                        if resolved_once(&staged, &sampled).is_err() {
+                            fallback = true;
+                            break;
+                        }
+                        let Ok(image) = import_sampled(
+                            &mut state_ref.clients,
+                            &mut state_ref.uploads,
+                            &mut staged,
+                            &sampled,
+                        ) else {
+                            fallback = true;
+                            break;
+                        };
+                        if image.size != client.size
+                            || (image.opaque || declared_opaque) != *opaque
+                            || image.ycbcr.is_some() != *ycbcr
+                            || image.chroma.is_some()
+                        {
+                            fallback = true;
+                            break;
+                        }
+                        if entry.changed && client.visible {
+                            if replay_scratch.frame_damage.is_empty() {
+                                replay_scratch.frame_damage.reserve(retained.clients.len() + 1);
+                            }
+                            if !push_replay_client_damage(
+                                &staged.output_from_scene,
+                                client,
+                                resolve.unit_damage(client.scene_texture_id),
+                                &mut replay_scratch.frame_damage,
+                            ) {
+                                fallback = true;
+                                break;
+                            }
+                        }
+                        let mut unseen_textures = Vec::with_capacity(entry.unseen.len());
+                        let mut unseen_ok = true;
+                        staged.clients.push(sampled);
+                        for hidden in entry.unseen {
+                            if resolved_once(&staged, &hidden).is_err() {
+                                unseen_ok = false;
+                                break;
+                            }
+                            unseen_textures.push(hidden.texture_id);
+                            staged.credits.push(hidden);
+                        }
+                        if !unseen_ok {
+                            fallback = true;
+                            break;
+                        }
+                        let sampled = staged.clients.last().expect("pushed sampled client");
+                        replay_scratch.updates.push(ReplayClientUpdate::Single(
+                            sampled.texture_id,
+                            sampled.generation,
+                            backing,
+                            unseen_textures,
+                        ));
+                        replay_scratch.client_images.push((
+                            image,
+                            None,
+                            look_image,
+                            entry.content,
+                            None,
+                        ));
+                    }
+                    (
+                        ResolvedReplayKind::Layered { layers },
+                        RetainedClientKind::Layered {
+                            layers: expected_layers,
+                            ..
+                        },
+                    ) => {
+                        let mut imported_layers = Vec::with_capacity(record::DRAW_LAYERS);
+                        let mut layer_updates = Vec::with_capacity(layers.len());
+                        let mut regions = LayerRegions::default();
+                        let mut layer_ok = layers.len() == expected_layers.len();
+                        if layer_ok {
+                            for (layer, exp) in layers.into_iter().zip(expected_layers) {
+                                if resolved_once(&staged, &layer.sampled).is_err() {
+                                    layer_ok = false;
+                                    break;
+                                }
+                                let Ok(image) = import_sampled(
+                                    &mut state_ref.clients,
+                                    &mut state_ref.uploads,
+                                    &mut staged,
+                                    &layer.sampled,
+                                ) else {
+                                    layer_ok = false;
+                                    break;
+                                };
+                                if image.size != exp.size
+                                    || (image.opaque || layer.declared_opaque) != exp.opaque
+                                    || image.ycbcr.is_some() != exp.ycbcr
+                                    || image.chroma.as_ref().map(|chroma| chroma.matrix)
+                                        != exp.planes
+                                {
+                                    layer_ok = false;
+                                    break;
+                                }
+                                if (regions.count as usize) < record::DRAW_LAYERS {
+                                    regions.items[regions.count as usize] = LayerRegion {
+                                        bounds: exp.target_bounds,
+                                        content: layer.content,
+                                    };
+                                    regions.count += 1;
+                                }
+                                layer_updates.push((
+                                    layer.sampled.texture_id,
+                                    layer.sampled.generation,
+                                    layer.backing,
+                                ));
+                                staged.clients.push(layer.sampled);
+                                push_layer(&mut imported_layers, image);
+                            }
+                        }
+                        let mut unseen_textures = Vec::with_capacity(entry.unseen.len());
+                        if layer_ok {
+                            for hidden in entry.unseen {
+                                if resolved_once(&staged, &hidden).is_err() {
+                                    layer_ok = false;
+                                    break;
+                                }
+                                unseen_textures.push(hidden.texture_id);
+                                staged.credits.push(hidden);
+                            }
+                        }
+                        if !layer_ok || imported_layers.is_empty() {
+                            fallback = true;
+                            break;
+                        }
+                        if entry.changed && client.visible {
+                            if replay_scratch.frame_damage.is_empty() {
+                                replay_scratch.frame_damage.reserve(retained.clients.len() + 1);
+                            }
+                            if !push_replay_client_damage(
+                                &staged.output_from_scene,
+                                client,
+                                resolve.unit_damage(client.scene_texture_id),
+                                &mut replay_scratch.frame_damage,
+                            ) {
+                                fallback = true;
+                                break;
+                            }
+                        }
+                        let mut iter = imported_layers.into_iter();
+                        let lowest = iter.next().expect("non-empty layers");
+                        let further: [Arc<Image>; device::LAYERS] =
+                            std::array::from_fn(|_| {
+                                iter.next().unwrap_or_else(|| Arc::clone(&self.placeholder))
+                            });
+                        replay_scratch
+                            .updates
+                            .push(ReplayClientUpdate::Layered(layer_updates, unseen_textures));
+                        replay_scratch.client_images.push((
+                            lowest,
+                            Some(Arc::new(further)),
+                            look_image,
+                            entry.content,
+                            (regions.count > 0).then_some(regions),
+                        ));
+                    }
+                    _ => {
                         fallback = true;
                         break;
-                    };
-                    frame_damage.push(rect);
+                    }
                 }
-                replay_scratch.updates.push((
-                    entry.sampled.texture_id,
-                    entry.sampled.generation,
-                    entry.backing,
-                ));
-                replay_scratch
-                    .client_images
-                    .push((image, look_image, entry.content));
-                staged.clients.push(entry.sampled);
             }
             }
 
@@ -3183,46 +4091,73 @@ impl SceneComposer {
                             step_idx,
                             client_idx,
                         } => {
-                            let (image, look_image, content) =
+                            let (image, layers, look_image, content, regions) =
                                 &replay_scratch.client_images[client_idx];
                             if let Some(Step::Draws(batch)) = staged.steps.get_mut(step_idx) {
                                 batch.image = Arc::clone(image);
+                                batch.layers = layers.clone();
                                 batch.look = Arc::clone(look_image);
                                 batch.content = *content;
+                                if let Some(regions) = *regions {
+                                    staged.layer_regions.push((batch.first, regions));
+                                }
                             }
                         }
                         RetainedStepBinding::Window {
                             step_idx,
                             client_idx,
                         } => {
-                            let (image, look_image, content) =
+                            let (image, layers, look_image, content, regions) =
                                 &replay_scratch.client_images[client_idx];
                             if let Some(Step::Material(material)) = staged.steps.get_mut(step_idx)
                                 && let Some(window) = material.window.as_mut()
                             {
                                 window.image = Arc::clone(image);
+                                window.layers = layers.clone();
                                 window.look = Arc::clone(look_image);
                                 window.content = *content;
+                                if let Some(regions) = *regions {
+                                    staged.layer_regions.push((window.draw, regions));
+                                }
                             }
                         }
                     }
                 }
                 if let Some(mut direct) = live_direct {
-                    direct.band_keys = plane_candidates::compute_direct_band_keys(
-                        &staged,
-                        direct.cover,
-                        direct.strip,
-                        direct.overlay_rects(),
-                        direct.transparent,
-                        target_size,
-                    );
+                    direct.band_keys = match direct.underlay {
+                        Some((split_step, _)) => [
+                            direct.overlay.and_then(|overlay| {
+                                plane_candidates::overlay_key_from_step(
+                                    &staged,
+                                    split_step,
+                                    overlay,
+                                    target_size,
+                                )
+                            }),
+                            None,
+                        ],
+                        None => plane_candidates::compute_direct_band_keys(
+                            &staged,
+                            direct.cover,
+                            direct.strip,
+                            direct.cover_over_material,
+                            direct.overlay_rects(),
+                            direct.transparent,
+                            target_size,
+                        ),
+                    };
                     direct.key =
                         plane_candidates::combine_band_keys(direct.overlay_rects(), direct.band_keys);
+                    direct.kept = direct.overlay.is_some()
+                        && direct.key.is_some()
+                        && plane_candidates::overlay_matches(view_id, direct.key);
                     staged.direct = Some(direct);
                 }
             }
         }
         replay_scratch.client_images.clear();
+        resolved.clear();
+        state.replay_resolved_scratch = resolved;
 
         if fallback {
             replay_scratch.clear_handles();
@@ -3233,9 +4168,15 @@ impl SceneComposer {
         }
 
         let mut frosts_resolved = false;
+        let any_pending_feedback = staged
+            .clients
+            .iter()
+            .chain(&staged.credits)
+            .any(|client| client.source.feedback().is_some_and(|token| token.pending()));
         if !must_present
+            && !any_pending_feedback
             && staged.direct.is_none()
-            && frame_damage.is_empty()
+            && replay_scratch.frame_damage.is_empty()
             && staged.uploads.is_empty()
         {
             let mut scratch = std::mem::take(&mut state.submit_scratch);
@@ -3268,30 +4209,81 @@ impl SceneComposer {
                 .any(|step| matches!(step, Step::Material(material) if material.fresh));
             if !any_fresh_frost {
                 if let Some(retained) = state.retained.get_mut(&view_id) {
-                    for (client, (sampled_id, generation, backing)) in retained
-                        .clients
-                        .iter_mut()
-                        .zip(replay_scratch.updates.drain(..))
-                    {
-                        client.sampled_texture_id = sampled_id;
-                        client.last_generation = generation;
-                        client.last_backing = backing;
-                    }
+                    apply_replay_updates(&mut retained.clients, replay_scratch.updates.drain(..));
                 }
                 let clients = std::mem::take(&mut staged.clients);
+                let credits = std::mem::take(&mut staged.credits);
                 replay_scratch.clear_handles();
                 state.replay_scratch = replay_scratch;
                 staged.clear();
                 state.staged_scratch = Some(staged);
                 drop(state);
                 self.reap_vulkan();
-                return Ok(ReplayOutcome::Unchanged { clients });
+                return Ok(ReplayOutcome::Unchanged { clients, credits });
             }
         }
 
-        let mut buffer_damage = Vec::with_capacity(existing_damage.len() + frame_damage.len());
+        let total_damage = existing_damage.len() + replay_scratch.frame_damage.len();
+        let mut buffer_damage = if total_damage > 0 {
+            Vec::with_capacity(total_damage + 1)
+        } else {
+            Vec::new()
+        };
         buffer_damage.extend_from_slice(existing_damage);
-        buffer_damage.extend_from_slice(&frame_damage);
+        buffer_damage.extend_from_slice(&replay_scratch.frame_damage);
+
+        if let Some(undrawn) = staged.direct.as_ref()
+            && (undrawn.overlay.is_none() || undrawn.kept)
+            && undrawn.underlay.is_none_or(|(_, key)| {
+                state
+                    .underlay_baked
+                    .get(&view_id)
+                    .is_some_and(|&(baked_key, baked_serial)| {
+                        baked_key == key && baked_serial <= state.completed
+                    })
+            })
+        {
+            let kept = undrawn.kept;
+            let is_underlay = undrawn.underlay.is_some();
+            if let Some(retained) = state.retained.get_mut(&view_id) {
+                apply_replay_updates(&mut retained.clients, replay_scratch.updates.drain(..));
+            }
+            if is_underlay {
+                state
+                    .underlay_overlay_epoch
+                    .retain(|_, (view, _)| *view != view_id);
+                state.partly_drawn_underlay(view_id);
+            } else {
+                state.partly_drawn(view_id);
+            }
+            if !kept {
+                plane_candidates::overlay_lost(view_id);
+            }
+            state.tally.retained_replays = state.tally.retained_replays.saturating_add(1);
+            let frame_damage = std::mem::take(&mut replay_scratch.frame_damage);
+            let shows_cursor = staged.shows_cursor();
+            let clients = std::mem::take(&mut staged.clients);
+            let credits = std::mem::take(&mut staged.credits);
+            let direct = staged.direct.take();
+            replay_scratch.clear_handles();
+            state.replay_scratch = replay_scratch;
+            staged.clear();
+            state.staged_scratch = Some(staged);
+            drop(state);
+            self.reap_vulkan();
+            return Ok(ReplayOutcome::Submitted {
+                submitted: Submitted {
+                    completion: None,
+                    added: None,
+                },
+                clients,
+                credits,
+                frame_damage,
+                buffer_damage,
+                shows_cursor,
+                direct,
+            });
+        }
 
         let existing_gles_wait = match state.last_gles_fence.as_ref().and_then(share) {
             Some(fence) => Some(fence),
@@ -3308,7 +4300,7 @@ impl SceneComposer {
             &mut staged,
             framebuffer,
             FrameDamage {
-                frame: &frame_damage,
+                frame: &replay_scratch.frame_damage,
                 buffer: &buffer_damage,
             },
             wait,
@@ -3317,27 +4309,22 @@ impl SceneComposer {
         let outcome = match result {
             Ok(submitted) => {
                 if let Some(retained) = state.retained.get_mut(&view_id) {
-                    for (client, (sampled_id, generation, backing)) in retained
-                        .clients
-                        .iter_mut()
-                        .zip(replay_scratch.updates.drain(..))
-                    {
-                        client.sampled_texture_id = sampled_id;
-                        client.last_generation = generation;
-                        client.last_backing = backing;
-                    }
+                    apply_replay_updates(&mut retained.clients, replay_scratch.updates.drain(..));
                 }
                 state.tally.retained_replays = state.tally.retained_replays.saturating_add(1);
+                let mut frame_damage = std::mem::take(&mut replay_scratch.frame_damage);
                 if let Some(added) = submitted.added {
                     frame_damage.push(added);
                     buffer_damage.push(added);
                 }
                 let shows_cursor = staged.shows_cursor();
                 let clients = std::mem::take(&mut staged.clients);
+                let credits = std::mem::take(&mut staged.credits);
                 let direct = staged.direct.take();
                 Ok(ReplayOutcome::Submitted {
                     submitted,
                     clients,
+                    credits,
                     frame_damage,
                     buffer_damage,
                     shows_cursor,
@@ -3497,7 +4484,7 @@ impl SceneComposer {
         let deadline = std::time::Instant::now() + FRAME_WAIT;
         loop {
             let mut state = lock(&self.state);
-            if state.frames.len() < MAX_FRAMES || state.frames.iter_mut().any(Frame::idle) {
+            if state.frames.len() < MAX_FRAMES || state.find_idle_frame().is_some() {
                 return Ok(state);
             }
             if device::device_lost() {
@@ -3512,6 +4499,7 @@ impl SceneComposer {
             let oldest = state
                 .frames
                 .iter()
+                .filter(|frame| frame.in_flight)
                 .min_by_key(|frame| frame.serial)
                 .map(|frame| (frame.pending_completion(), frame.fence_handle()));
             drop(state);
@@ -3560,6 +4548,7 @@ impl SceneComposer {
         );
         scratch.clear_handles();
         state.submit_scratch = scratch;
+        state.sync_backdrop_fast();
         result
     }
 
@@ -3594,7 +4583,7 @@ impl SceneComposer {
         }
         .cloned()
         .ok_or("staged frame for an output buffer Stagecraft did not import")?;
-        let index = match state.frames.iter_mut().position(Frame::idle) {
+        let index = match state.find_idle_frame() {
             Some(index) => index,
             None if state.frames.len() < MAX_FRAMES => {
                 state.frames.push(Frame::new(gpu)?);
@@ -3625,6 +4614,7 @@ impl SceneComposer {
                         .is_some_and(|&(_, baked_serial)| baked_serial > state.completed);
                 if let Some(direct) = staged.direct.as_mut() {
                     direct.underlay_baked = fence_pending;
+                    direct.kept = false;
                 }
                 let epoch = match state.underlay_active_epoch.get(&view_id).copied() {
                     Some((prev_split, prev_key, epoch))
@@ -3647,6 +4637,13 @@ impl SceneComposer {
         let unaccounted = state.unaccounted.contains(&view_id);
         scratch.frame_damage.clear();
         scratch.frame_damage.extend(to_target(damage.frame));
+        let cover_over_material = staged
+            .direct
+            .as_ref()
+            .is_some_and(|direct| {
+                direct.transparent && direct.underlay.is_none() && direct.cover_over_material
+            });
+        let frost_from = if cover_over_material { 0 } else { from };
         if !frosts_resolved {
             let frame_damage = std::mem::take(&mut scratch.frame_damage);
             let res = Self::resolve_frosts_with_scratch(
@@ -3654,21 +4651,24 @@ impl SceneComposer {
                 gpu,
                 staged,
                 size,
-                from,
+                frost_from,
                 &frame_damage,
                 scratch,
             );
             scratch.frame_damage = frame_damage;
             res?;
         }
-        plan_direct_source_frosts_from(
+        plan_direct_source_frosts_with(
             staged,
             size,
             underlay_img.as_ref().map(|img| (from_step, img)),
+            true,
+            from == 0,
         );
         if from == 0 {
             fold_glass_flat_overlays_from_with_scratch(staged, size, from_step, scratch);
             plan_chained_frosts_from(staged, size, from_step);
+            resolve_cached_chained_frosts(state, gpu, staged, size, from_step)?;
             cull_after_frosts_from_with_scratch(staged, size, from_step, scratch);
         }
         // What the frame redraws: the buffer's damage, and every frost made
@@ -3705,7 +4705,7 @@ impl SceneComposer {
                     _ => None,
                 }),
         );
-        let mut above = from == 0 && from_step == 0;
+        let mut above = (from == 0 && from_step == 0) || cover_over_material;
         for (step_idx, step) in staged.steps.iter().enumerate() {
             if from_step > 0 && step_idx >= from_step {
                 above = true;
@@ -3950,7 +4950,11 @@ impl SceneComposer {
             .direct
             .as_ref()
             .filter(|direct| direct.transparent && direct.underlay.is_none())
-            .and_then(|direct| direct.strip.map(|rect| (direct.cover, rect)));
+            .and_then(|direct| {
+                direct
+                    .strip
+                    .map(|rect| (direct.cover, rect, direct.cover_over_material))
+            });
         let underlay_pass = underlay_img.as_ref().map(|image| device::UnderlayPass {
             image,
             split_step: from_step,
@@ -4130,6 +5134,7 @@ impl SceneComposer {
                     below_snapshot: meta.below_snapshot,
                     dim: meta.dim,
                     glass_hash: meta.glass_hash,
+                    chained_key: meta.chained_key,
                     made: material.made,
                     stale: false,
                     idle_frames: 0,
@@ -4717,6 +5722,7 @@ impl SceneComposer {
                         dim: stored_dim,
                         glass_hash: cur_glass_hash,
                         cache_key,
+                        chained_key: None,
                     });
                     if is_group_leader.is_some() {
                         shared_resolved.insert(
@@ -4841,6 +5847,7 @@ impl SceneComposer {
         state.overlay_band_held.clear();
         state.looks.clear();
         state.last_gles_fence = None;
+        state.sync_backdrop_fast();
     }
 
     /// Destroys every Vulkan and GL object. Render-thread shutdown, context current.
@@ -4857,43 +5864,16 @@ fn is_axis_aligned(m: &Matrix3) -> bool {
 
 /// Maps a scene-space quad `[l, t, r, b]` through an affine `output_from_scene`
 /// matrix to target-pixel bounds `(float_bounds, rounded_out_int_bounds)`.
+#[inline(always)]
 fn scene_quad_to_target(m: &Matrix3, q: [f32; 4]) -> ([f32; 4], [i32; 4]) {
-    let m = m.0;
-    let pt = |x: f32, y: f32| (m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5]);
-    let c0 = pt(q[0], q[1]);
-    let c1 = pt(q[2], q[1]);
-    let c2 = pt(q[0], q[3]);
-    let c3 = pt(q[2], q[3]);
-    let bf = [
-        c0.0.min(c1.0).min(c2.0).min(c3.0),
-        c0.1.min(c1.1).min(c2.1).min(c3.1),
-        c0.0.max(c1.0).max(c2.0).max(c3.0),
-        c0.1.max(c1.1).max(c2.1).max(c3.1),
-    ];
-    let bi = [
-        bf[0].floor() as i32,
-        bf[1].floor() as i32,
-        bf[2].ceil() as i32,
-        bf[3].ceil() as i32,
-    ];
-    (bf, bi)
+    quad_clip_simd::scene_quad_to_target(m, q)
 }
 
 /// Target-pixel rectangle strictly covered by an axis-aligned scene-space rect
 /// (`ceil` inside left/top, `floor` inside right/bottom), clamped to `target`.
+#[inline(always)]
 fn scene_rect_inner_cover(m: &Matrix3, r: [f32; 4], target: [i32; 4]) -> [i32; 4] {
-    let m = m.0;
-    let r0 = (m[0] * r[0] + m[1] * r[1] + m[2], m[3] * r[0] + m[4] * r[1] + m[5]);
-    let r1 = (m[0] * r[2] + m[1] * r[3] + m[2], m[3] * r[2] + m[4] * r[3] + m[5]);
-    record::pixels_intersect(
-        [
-            r0.0.min(r1.0).ceil() as i32,
-            r0.1.min(r1.1).ceil() as i32,
-            r0.0.max(r1.0).floor() as i32,
-            r0.1.max(r1.1).floor() as i32,
-        ],
-        target,
-    )
+    quad_clip_simd::scene_rect_inner_cover(m, r, target)
 }
 
 /// What each step drew so far in `resolve_frosts`, in paint order: its
@@ -5006,6 +5986,299 @@ fn hash_below_region<T>(
 ///   buckets and standalone outliers fall back to `FrostKey::Record(record)`
 ///   so they never overwrite the primary group frost cache.
 #[allow(clippy::too_many_arguments)]
+fn find_idle_frame_index<F>(
+    frames: &mut [F],
+    mut is_in_flight: impl FnMut(&F) -> bool,
+    mut serial: impl FnMut(&F) -> u64,
+    mut poll_idle: impl FnMut(&mut F) -> bool,
+) -> Option<usize> {
+    // Check already-idle frames first so we issue zero fence ioctls when a
+    // slot is already free.
+    for (idx, frame) in frames.iter_mut().enumerate() {
+        if !is_in_flight(frame) && poll_idle(frame) {
+            return Some(idx);
+        }
+    }
+    // Every frame is in flight: submissions on Stagecraft's single graphics
+    // queue complete in FIFO serial order, so only the oldest in-flight frame
+    // can become idle first.
+    let oldest_idx = frames
+        .iter()
+        .enumerate()
+        .filter(|(_, frame)| is_in_flight(frame))
+        .min_by_key(|(_, frame)| serial(frame))
+        .map(|(idx, _)| idx)?;
+    if poll_idle(&mut frames[oldest_idx]) {
+        Some(oldest_idx)
+    } else {
+        None
+    }
+}
+
+/// Polls frames matching `predicate` in ascending `serial` order (FIFO
+/// completion on the single graphics queue), stopping at the first busy frame.
+/// Returns the highest completed `serial` observed.
+fn poll_frames_fifo_where<F>(
+    frames: &mut [F],
+    mut predicate: impl FnMut(&F) -> bool,
+    mut serial: impl FnMut(&F) -> u64,
+    mut poll_idle: impl FnMut(&mut F) -> bool,
+) -> u64 {
+    let mut pending: [(u64, usize); MAX_FRAMES] = [(0, 0); MAX_FRAMES];
+    let mut count = 0usize;
+    let mut completed = 0u64;
+    for (idx, frame) in frames.iter_mut().enumerate() {
+        if predicate(frame) {
+            if count < pending.len() {
+                pending[count] = (serial(frame), idx);
+                count += 1;
+            } else if poll_idle(frame) {
+                completed = completed.max(serial(frame));
+            }
+        }
+    }
+    pending[..count].sort_unstable_by_key(|&(serial, _)| serial);
+    for &(_, idx) in &pending[..count] {
+        let frame = &mut frames[idx];
+        if poll_idle(frame) {
+            completed = completed.max(serial(frame));
+        } else {
+            break;
+        }
+    }
+    completed
+}
+
+#[cfg(test)]
+mod frame_polling_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[derive(Debug)]
+    struct MockFrame {
+        serial: u64,
+        in_flight: bool,
+        fence_signaled: bool,
+        has_samples: bool,
+    }
+
+    impl MockFrame {
+        fn poll(&mut self, polled_serials: &mut Vec<u64>) -> bool {
+            if !self.in_flight {
+                return true;
+            }
+            polled_serials.push(self.serial);
+            if self.fence_signaled {
+                self.in_flight = false;
+                self.has_samples = false;
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn find_idle_frame_prefers_already_idle_without_polling_in_flight_fences() {
+        let mut frames = [
+            MockFrame {
+                serial: 12,
+                in_flight: true,
+                fence_signaled: false,
+                has_samples: false,
+            },
+            MockFrame {
+                serial: 13,
+                in_flight: true,
+                fence_signaled: true,
+                has_samples: false,
+            },
+            MockFrame {
+                serial: 10,
+                in_flight: false,
+                fence_signaled: true,
+                has_samples: false,
+            },
+        ];
+        let mut polled = Vec::new();
+        let idx = find_idle_frame_index(
+            &mut frames,
+            |f| f.in_flight,
+            |f| f.serial,
+            |f| f.poll(&mut polled),
+        );
+        assert_eq!(idx, Some(2));
+        assert!(
+            polled.is_empty(),
+            "already-idle slot should be selected with zero fence polls"
+        );
+    }
+
+    #[test]
+    fn find_idle_frame_polls_oldest_in_flight_first_and_stops_when_busy() {
+        // Unordered vec: oldest is serial 20 at index 2 (signaled).
+        let mut frames = [
+            MockFrame {
+                serial: 22,
+                in_flight: true,
+                fence_signaled: false,
+                has_samples: false,
+            },
+            MockFrame {
+                serial: 21,
+                in_flight: true,
+                fence_signaled: false,
+                has_samples: false,
+            },
+            MockFrame {
+                serial: 20,
+                in_flight: true,
+                fence_signaled: true,
+                has_samples: false,
+            },
+            MockFrame {
+                serial: 23,
+                in_flight: true,
+                fence_signaled: false,
+                has_samples: false,
+            },
+        ];
+        let mut polled = Vec::new();
+        let idx = find_idle_frame_index(
+            &mut frames,
+            |f| f.in_flight,
+            |f| f.serial,
+            |f| f.poll(&mut polled),
+        );
+        assert_eq!(idx, Some(2));
+        assert_eq!(polled, vec![20]);
+        assert!(!frames[2].in_flight);
+
+        // Now mark index 2 in-flight again with serial 24 (busy), so oldest is serial 21 (busy).
+        frames[2].serial = 24;
+        frames[2].in_flight = true;
+        frames[2].fence_signaled = false;
+        polled.clear();
+        let idx = find_idle_frame_index(
+            &mut frames,
+            |f| f.in_flight,
+            |f| f.serial,
+            |f| f.poll(&mut polled),
+        );
+        assert_eq!(idx, None);
+        assert_eq!(
+            polled,
+            vec![21],
+            "must poll only the oldest in-flight frame when it is still busy"
+        );
+    }
+
+    #[test]
+    fn poll_frames_fifo_where_only_polls_sampling_frames_oldest_first() {
+        let mut frames = [
+            MockFrame {
+                serial: 35,
+                in_flight: true,
+                fence_signaled: false,
+                has_samples: false,
+            },
+            MockFrame {
+                serial: 33,
+                in_flight: true,
+                fence_signaled: false,
+                has_samples: true,
+            },
+            MockFrame {
+                serial: 31,
+                in_flight: true,
+                fence_signaled: true,
+                has_samples: true,
+            },
+            MockFrame {
+                serial: 30,
+                in_flight: true,
+                fence_signaled: true,
+                has_samples: false,
+            },
+            MockFrame {
+                serial: 34,
+                in_flight: true,
+                fence_signaled: false,
+                has_samples: true,
+            },
+        ];
+        let mut polled = Vec::new();
+        let completed = poll_frames_fifo_where(
+            &mut frames,
+            |f| f.in_flight && f.has_samples,
+            |f| f.serial,
+            |f| f.poll(&mut polled),
+        );
+        assert_eq!(completed, 31);
+        // Serials 30 and 35 have no samples (never polled); 31 completes, 33 is busy, so 34 is skipped.
+        assert_eq!(polled, vec![31, 33]);
+        assert!(!frames[2].in_flight);
+        assert!(frames[1].in_flight);
+        assert!(frames[4].in_flight);
+    }
+
+    #[test]
+    fn state_sync_backdrop_fast_mirrors_sampler_and_catch_up_transitions() {
+        let mut state = State::default();
+        let fast = Arc::clone(&state.backdrop_fast);
+        let now = Instant::now();
+        let req = backdrop_sample::BackdropSampleRequest {
+            id: 7,
+            view_id: -1,
+            rect: [0.0, 0.0, 100.0, 40.0],
+            columns: 2,
+            rows: 1,
+            interval: Duration::from_millis(200),
+        };
+
+        state.sync_backdrop_fast();
+        assert!(!fast.samples_pending());
+        assert_eq!(fast.catch_up_at(), backdrop_sample::FastCatchUp::Exact(None));
+
+        // Request set, unreadable target produces an immediate sample.
+        state.backdrop.set(&[req], now);
+        state.sync_backdrop_fast();
+        assert!(!fast.samples_pending());
+
+        let jobs = state
+            .backdrop
+            .jobs(now, &Matrix3::IDENTITY, (1000, 1000), false, Vec::new);
+        assert!(jobs.is_empty());
+        state.sync_backdrop_fast();
+        assert!(fast.samples_pending());
+        assert_eq!(state.backdrop.take().len(), 1);
+        state.sync_backdrop_fast();
+        assert!(!fast.samples_pending());
+
+        // Drawing past schedules a catch-up deadline at now + 200ms.
+        let _ = state.backdrop.jobs(
+            now + Duration::from_millis(20),
+            &Matrix3::IDENTITY,
+            (1000, 1000),
+            true,
+            Vec::new,
+        );
+        state.sync_backdrop_fast();
+        let due = now + Duration::from_millis(200);
+        assert_eq!(
+            fast.catch_up_at(),
+            backdrop_sample::FastCatchUp::Exact(Some(due))
+        );
+        assert!(!fast.catch_up_due_or_slow(due - Duration::from_millis(1)));
+        assert!(fast.catch_up_due_or_slow(due));
+
+        assert!(state.backdrop.catch_up(due));
+        state.sync_backdrop_fast();
+        assert_eq!(fast.catch_up_at(), backdrop_sample::FastCatchUp::Exact(None));
+        assert!(!fast.catch_up_due_or_slow(due));
+    }
+}
+
 fn plan_backdrop_groups(
     steps: &[Step],
     glasses: &[Glass],
@@ -5158,6 +6431,168 @@ fn record_drawn_step(
     clip_cache: &mut record::ClipHashCache,
     drawn: &mut Vec<DrawnEntry>,
 ) {
+    if fast_hasher::hw_aes_enabled() {
+        #[cfg(target_arch = "aarch64")]
+        {
+            #[target_feature(enable = "aes")]
+            #[allow(clippy::too_many_arguments)]
+            unsafe fn run_aes(
+                step: &Step,
+                output_from_scene: &Matrix3,
+                axis_aligned: bool,
+                scene_from_target: Option<[[f32; 4]; 3]>,
+                draws: &[Draw],
+                clips: &[ClipRecord],
+                edges: &[[f32; 4]],
+                shapes: &[record::Shape],
+                grad_stops: &[record::GradStop],
+                tex_quads: &[record::TexQuad],
+                size: (u32, u32),
+                from: u32,
+                above: &mut bool,
+                clip_cache: &mut record::ClipHashCache,
+                drawn: &mut Vec<DrawnEntry>,
+            ) {
+                record_drawn_step_inner(
+                    step,
+                    output_from_scene,
+                    axis_aligned,
+                    scene_from_target,
+                    draws,
+                    clips,
+                    edges,
+                    shapes,
+                    grad_stops,
+                    tex_quads,
+                    size,
+                    from,
+                    above,
+                    clip_cache,
+                    drawn,
+                );
+            }
+            // SAFETY: `fast_hasher::hw_aes_enabled()` verified AArch64 `aes`.
+            unsafe {
+                run_aes(
+                    step,
+                    output_from_scene,
+                    axis_aligned,
+                    scene_from_target,
+                    draws,
+                    clips,
+                    edges,
+                    shapes,
+                    grad_stops,
+                    tex_quads,
+                    size,
+                    from,
+                    above,
+                    clip_cache,
+                    drawn,
+                );
+            }
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            #[target_feature(enable = "aes,sse4.1")]
+            #[allow(clippy::too_many_arguments)]
+            unsafe fn run_aes(
+                step: &Step,
+                output_from_scene: &Matrix3,
+                axis_aligned: bool,
+                scene_from_target: Option<[[f32; 4]; 3]>,
+                draws: &[Draw],
+                clips: &[ClipRecord],
+                edges: &[[f32; 4]],
+                shapes: &[record::Shape],
+                grad_stops: &[record::GradStop],
+                tex_quads: &[record::TexQuad],
+                size: (u32, u32),
+                from: u32,
+                above: &mut bool,
+                clip_cache: &mut record::ClipHashCache,
+                drawn: &mut Vec<DrawnEntry>,
+            ) {
+                record_drawn_step_inner(
+                    step,
+                    output_from_scene,
+                    axis_aligned,
+                    scene_from_target,
+                    draws,
+                    clips,
+                    edges,
+                    shapes,
+                    grad_stops,
+                    tex_quads,
+                    size,
+                    from,
+                    above,
+                    clip_cache,
+                    drawn,
+                );
+            }
+            // SAFETY: `fast_hasher::hw_aes_enabled()` verified x86-64 `aes` + `sse4.1`.
+            unsafe {
+                run_aes(
+                    step,
+                    output_from_scene,
+                    axis_aligned,
+                    scene_from_target,
+                    draws,
+                    clips,
+                    edges,
+                    shapes,
+                    grad_stops,
+                    tex_quads,
+                    size,
+                    from,
+                    above,
+                    clip_cache,
+                    drawn,
+                );
+            }
+            return;
+        }
+    }
+    record_drawn_step_inner(
+        step,
+        output_from_scene,
+        axis_aligned,
+        scene_from_target,
+        draws,
+        clips,
+        edges,
+        shapes,
+        grad_stops,
+        tex_quads,
+        size,
+        from,
+        above,
+        clip_cache,
+        drawn,
+    );
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn record_drawn_step_inner(
+    step: &Step,
+    output_from_scene: &Matrix3,
+    axis_aligned: bool,
+    scene_from_target: Option<[[f32; 4]; 3]>,
+    draws: &[Draw],
+    clips: &[ClipRecord],
+    edges: &[[f32; 4]],
+    shapes: &[record::Shape],
+    grad_stops: &[record::GradStop],
+    tex_quads: &[record::TexQuad],
+    size: (u32, u32),
+    from: u32,
+    above: &mut bool,
+    clip_cache: &mut record::ClipHashCache,
+    drawn: &mut Vec<DrawnEntry>,
+) {
     match step {
         Step::Draws(batch) => {
             *above |= batch.first + batch.count >= from;
@@ -5262,9 +6697,7 @@ fn record_drawn_step(
                     if clip_ok && !record::pixels_empty(rect) {
                         let mut inner = record::FastHasher::new();
                         inner.write_u8(3);
-                        for c in sh.color {
-                            inner.write_u32(c.to_bits());
-                        }
+                        record::hash_f32_slice(&sh.color, &mut inner);
                         inner.write_u32(sh.params0[3].to_bits());
                         let opaque = from == 0 && sh.effective_alpha() >= 1.0 - 1e-4;
                         Some((rect, inner.finish(), opaque))
@@ -5541,6 +6974,9 @@ pub enum Client {
         sampled: SampledClient,
         /// The app's look, graded as the client is sampled.
         look: Option<Arc<Lut>>,
+        /// Current buffers of covered subsurfaces under this window: not drawn,
+        /// still credited as shown.
+        unseen: Vec<SampledClient>,
     },
     /// A buffer neither the composer nor GLES can read: not drawn, as the
     /// GLES pass leaves it out, and still counted as shown so the texture
@@ -5555,6 +6991,19 @@ pub enum Client {
     },
 }
 
+/// How a buffer's own colors, and its app's look when it `has_look`, become
+/// the scene's.
+fn source_grade(source: &crate::ExternalTextureSource, has_look: bool) -> record::ClientGrade {
+    let color = source.color();
+    let transform = color
+        .as_deref()
+        .and_then(|color| color.transform(denial_color::output_color::scene_encoding()));
+    let alpha = color
+        .as_deref()
+        .map_or_else(Default::default, |color| color.alpha);
+    record::ClientGrade::from_parts(transform, alpha, has_look)
+}
+
 impl Client {
     /// One buffer sampled as it is: the engine's frame damage reports what
     /// a new buffer changed (anything it cannot tell changes whole).
@@ -5566,16 +7015,7 @@ impl Client {
     /// `Client::Converted` was already graded by GLES.
     fn color_grade(&self) -> record::ClientGrade {
         match self {
-            Self::Image { sampled, look, .. } => {
-                let color = sampled.source.color();
-                let transform = color.as_deref().and_then(|color| {
-                    color.transform(denial_color::output_color::scene_encoding())
-                });
-                let alpha = color
-                    .as_deref()
-                    .map_or_else(Default::default, |color| color.alpha);
-                record::ClientGrade::from_parts(transform, alpha, look.is_some())
-            }
+            Self::Image { sampled, look, .. } => source_grade(&sampled.source, look.is_some()),
             Self::Merged { look, .. } => record::ClientGrade::from_parts(
                 None,
                 denial_color::color_space::AlphaMode::PremultipliedElectrical,
@@ -5583,6 +7023,13 @@ impl Client {
             ),
             Self::Missing | Self::Omitted(_) | Self::Converted { .. } => record::ClientGrade::None,
         }
+    }
+
+    /// Its colors are changed as it is drawn, which no plane would do.
+    fn graded(&self) -> bool {
+        !self.color_grade().is_none()
+            || matches!(self, Self::Merged { merged, .. }
+                if merged.layers.iter().any(|layer| !layer.color_grade().is_none()))
     }
 
     /// What the client's image holds: equal values, equal pixels.
@@ -5603,6 +7050,7 @@ impl Client {
             Self::Merged { merged, look, .. } => {
                 for layer in &merged.layers {
                     layer.sampled.hash_content(&mut content);
+                    layer.color_grade().hash_into(&mut content);
                     let values = layer.quad.iter().chain(layer.uv.iter().flatten());
                     for value in values.chain(&layer.limits).chain([&layer.opacity]) {
                         content.write_u32(value.to_bits());
@@ -5638,6 +7086,84 @@ pub trait Resolve {
     /// buffer the composer could not import or upload; None when GLES
     /// cannot read it either, so the GLES pass leaves it out too.
     fn copy(&mut self, sampled: &SampledClient) -> Result<Option<Arc<Image>>, Decline>;
+    /// Optional sub-surface unit damage rects (`[u, v, w, h]` in `[0, 1]`)
+    /// for `texture_id` during retained replay. Returning `None` damages the
+    /// client's full target bounds.
+    fn unit_damage(&self, _texture_id: i64) -> Option<&[[f64; 4]]> {
+        None
+    }
+}
+
+fn merged_layer_content(layer: &MergedLayer) -> u64 {
+    let mut content = record::FastHasher::new();
+    layer.sampled.hash_content(&mut content);
+    layer.color_grade().hash_into(&mut content);
+    let values = layer.quad.iter().chain(layer.uv.iter().flatten());
+    for value in values.chain(&layer.limits).chain([&layer.opacity]) {
+        content.write_u32(value.to_bits());
+    }
+    content.finish()
+}
+
+fn layers_cover_whole(layers: &[(bool, record::Layer)], size: (u32, u32)) -> bool {
+    if layers.iter().any(|&(opaque, ref placed)| opaque && placed.fills(size)) {
+        return true;
+    }
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let mut full_opaque = [[0.0f32; 4]; record::DRAW_LAYERS];
+    let mut count = 0usize;
+    for &(opaque, ref placed) in layers {
+        if !opaque || placed.opacity != 1.0 || count >= record::DRAW_LAYERS {
+            continue;
+        }
+        let [a, b, c] = placed.uv;
+        let d = [b[0] + c[0] - a[0], b[1] + c[1] - a[1]];
+        if ![a, b, c, d]
+            .iter()
+            .flatten()
+            .all(|value| (0.0..=1.0).contains(value))
+        {
+            continue;
+        }
+        full_opaque[count] = placed.quad;
+        count += 1;
+    }
+    for i in 0..count {
+        for j in (i + 1)..count {
+            let (a, b) = (full_opaque[i], full_opaque[j]);
+            let vertical = a[0] <= 0.0
+                && a[2] >= w
+                && b[0] <= 0.0
+                && b[2] >= w
+                && ((a[1] <= 0.0 && b[3] >= h && b[1] <= a[3])
+                    || (b[1] <= 0.0 && a[3] >= h && a[1] <= b[3]));
+            let horizontal = a[1] <= 0.0
+                && a[3] >= h
+                && b[1] <= 0.0
+                && b[3] >= h
+                && ((a[0] <= 0.0 && b[2] >= w && b[0] <= a[2])
+                    || (b[0] <= 0.0 && a[2] >= w && a[0] <= b[2]));
+            if vertical || horizontal {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct LayeredTrackInput {
+    sampled_texture_id: i64,
+    grade: record::ClientGrade,
+    opaque: bool,
+    generation: u64,
+    backing: Backing,
+    content: u64,
+}
+
+struct ResolvedLayers {
+    images: Vec<Arc<Image>>,
+    layers: Vec<record::Layer>,
+    track_inputs: Vec<LayeredTrackInput>,
 }
 
 /// What a texture or window entry samples.
@@ -5653,48 +7179,153 @@ struct ResolvedClient {
     grade: record::ClientGrade,
     /// Its pixels hide what lies under them.
     opaque: bool,
-    /// A native window drawn from its layers: their images and where each
-    /// lies in the window, lowest first.
-    layers: Option<(Vec<Arc<Image>>, Vec<record::Layer>)>,
+    /// Texture IDs of covered or transparent subsurfaces credited alongside
+    /// this client.
+    unseen_textures: Vec<i64>,
+    /// A native window drawn from its layers: their images, where each lies
+    /// in the window (lowest first), and per-layer replay tracking inputs.
+    layers: Option<ResolvedLayers>,
+}
+
+/// Adds one layer's images to those a layered draw samples in turn: its own
+/// and, for one sampled as its planes, its chroma's.
+fn push_layer(images: &mut Vec<Arc<Image>>, image: Arc<Image>) {
+    let chroma = image.chroma.as_ref().map(|chroma| Arc::clone(&chroma.image));
+    images.push(image);
+    images.extend(chroma);
 }
 
 impl ResolvedClient {
     /// Makes `draw`, which samples the client whole, sample a layered
-    /// client's layers: stores the records of its further layers in `draws`
-    /// and returns their images. None for a client that is one image.
-    fn layer(&mut self, draw: &mut Draw, draws: &mut Vec<Draw>) -> Result<Option<Layers>, Decline> {
-        let Some((images, layers)) = self.layers.take() else {
-            return Ok(None);
+    /// client's layers: stores the records of its further layers in `draws`,
+    /// with the layers' grades in `grades`, and returns their images plus optional retained-replay metadata. None
+    /// for a client that is one image.
+    fn layer(
+        &mut self,
+        draw: &mut Draw,
+        draws: &mut Vec<Draw>,
+        grades: &mut Vec<record::ColorGrade>,
+        strip_local: Option<[f32; 4]>,
+        target_size: (u32, u32),
+    ) -> Result<(Option<Layers>, Option<TrackedClientKind>, Option<LayerRegions>), Decline> {
+        let Some(ResolvedLayers {
+            images,
+            layers,
+            track_inputs,
+        }) = self.layers.take()
+        else {
+            return Ok((None, None, None));
         };
-        let (further, kept) = record::layered(draw, self.size, &layers).ok_or("layered window")?;
-        let mut kept = images
+        let strip = match (&self.placement.strip, strip_local) {
+            (Some(strip), Some(local)) => Some((local, [strip.texel[0] + 0.5, strip.texel[1] + 0.5])),
+            (Some(_), None) => return Err("layered strip transform"),
+            (None, _) => None,
+        };
+        let total_layers = layers.len();
+        let mut layer_bounds = Vec::with_capacity(total_layers);
+        for placed in &layers {
+            layer_bounds.push(draw.layer_target_bounds(target_size, self.size, placed.quad, strip));
+        }
+        let mut slots = Vec::with_capacity(record::DRAW_LAYERS);
+        for (image, layer) in images.iter().zip(&layers) {
+            slots.push(*layer);
+            if image.chroma.is_some() {
+                slots.push(layer.chroma(image.size));
+            }
+        }
+        let (mut further, kept_slots) =
+            record::layered(draw, self.size, &slots, strip).ok_or("layered window")?;
+        let mut kept_slots = kept_slots.into_iter();
+        let mut kept = [false; record::DRAW_LAYERS];
+        let mut tracked_layers = Vec::with_capacity(total_layers);
+        let mut kept_images = Vec::with_capacity(slots.len());
+        let mut regions = LayerRegions::default();
+        for (index, (((image, placed), track), target_bounds)) in images
             .into_iter()
-            .zip(kept)
-            .filter_map(|(image, kept)| kept.then_some(image));
-        // A window none of whose layers shows samples a stand-in, with no
-        // opacity.
-        if let Some(lowest) = kept.next() {
+            .zip(layers)
+            .zip(track_inputs)
+            .zip(layer_bounds)
+            .enumerate()
+        {
+            let is_kept = kept_slots.next().unwrap_or(false);
+            // The chroma lies where the luma does.
+            if image.chroma.is_some() && kept_slots.next() != Some(is_kept) {
+                return Err("layered chroma");
+            }
+            if !is_kept {
+                continue;
+            }
+            kept[index] = true;
+            if (regions.count as usize) < record::DRAW_LAYERS {
+                regions.items[regions.count as usize] = LayerRegion {
+                    bounds: target_bounds,
+                    content: track.content,
+                };
+                regions.count += 1;
+            }
+            record::grade_layer(&mut further, kept_images.len(), track.grade, grades);
+            let planes = image.chroma.as_ref().map(|chroma| chroma.matrix);
+            if let Some(matrix) = planes {
+                record::chroma_layer(&mut further, kept_images.len() + 1, matrix);
+            }
+            tracked_layers.push(TrackedLayerSpec {
+                sampled_texture_id: track.sampled_texture_id,
+                quad: placed.quad,
+                uv: placed.uv,
+                limits: placed.limits,
+                opacity: placed.opacity,
+                grade: track.grade,
+                size: image.size,
+                target_bounds,
+                opaque: track.opaque,
+                ycbcr: image.ycbcr.is_some(),
+                planes,
+                generation: track.generation,
+                backing: track.backing,
+            });
+            push_layer(&mut kept_images, image);
+        }
+        let mut kept_iter = kept_images.into_iter();
+        // The placeholder stands in, with no opacity, for layers the window
+        // does not have, or for all of them when none shows. Never the lowest
+        // layer: a YCbCr one would ask for its sampler in every binding.
+        let stand_in = Arc::clone(&self.image);
+        if let Some(lowest) = kept_iter.next() {
             self.image = lowest;
         }
-        let stand_in = &self.image;
         let images: [Arc<Image>; device::LAYERS] =
-            std::array::from_fn(|_| kept.next().unwrap_or_else(|| Arc::clone(stand_in)));
+            std::array::from_fn(|_| kept_iter.next().unwrap_or_else(|| Arc::clone(&stand_in)));
         draw.set_layers(draws.len() as u32);
         draws.extend(further);
-        Ok(Some(Arc::new(images)))
+        let tracked = (!tracked_layers.is_empty()).then_some(TrackedClientKind::Layered {
+            total_layers,
+            kept,
+            layers: tracked_layers,
+        });
+        Ok((
+            Some(Arc::new(images)),
+            tracked,
+            (regions.count > 0).then_some(regions),
+        ))
     }
 }
 
 impl MergedClient {
-    /// One draw can sample the layers themselves: they are few enough,
-    /// each lies in the window as a rectangle of its buffer, and
-    /// `placement` shows the window's image whole, as every window's does
-    /// (a cursor's may crop it).
-    fn layerable(&self, placement: &Placement) -> bool {
+    /// One draw can sample the layers themselves: they are few enough, one
+    /// that `gpu` samples as its planes counting twice, each lies in the
+    /// window as a rectangle of its buffer, and `placement` shows the
+    /// window's image whole, with or without an inset backing strip.
+    fn layerable(&self, gpu: &Gpu, placement: &Placement) -> bool {
         let whole = [0.0, 0.0, self.size.0 as f32, self.size.1 as f32];
-        placement.strip.is_none()
-            && placement.source == whole
+        let slots = |layer: &MergedLayer| match &layer.sampled.source {
+            crate::ExternalTextureSource::Dmabuf { dmabuf, .. } => {
+                1 + usize::from(gpu.samples_planes(dmabuf))
+            }
+            crate::ExternalTextureSource::Shm(_) => 1,
+        };
+        placement.source == whole
             && self.layers.len() <= record::DRAW_LAYERS
+            && self.layers.iter().map(slots).sum::<usize>() <= record::DRAW_LAYERS
             && self.layers.iter().all(|layer| {
                 record::Layer {
                     quad: layer.quad,
@@ -5734,6 +7365,11 @@ pub struct MergedLayer {
 }
 
 impl MergedLayer {
+    /// The grade of the layer's own colors; the window's look follows it.
+    fn color_grade(&self) -> record::ClientGrade {
+        source_grade(&self.sampled.source, false)
+    }
+
     /// The image pixels that show `rects` of the client's buffer, as bounds
     /// `[left, top, right, bottom]` one pixel wider, for filtering, and
     /// within the quad; None when the mapping is degenerate.
@@ -5940,34 +7576,16 @@ fn resolved_once(staged: &Staged, sampled: &SampledClient) -> Result<(), Decline
 impl SceneComposer {
     /// The image showing a client's pixels: its DMA-BUF imported, or its
     /// SHM pixels copied into an image of the texture's own (queued in
-    /// `uploads` unless the image holds them already).
-    ///
-    /// A YCbCr buffer samples through its conversion only where `converts`:
-    /// a draw of its own. Layered and merged draws share one layout for
-    /// every layer, so there GLES copies it to RGB.
+    /// `uploads` unless the image holds them already). A YCbCr buffer's
+    /// image samples through its conversion; for a layered draw, `planes`,
+    /// one without a conversion samples as its planes.
     fn client_image(
         &self,
         state: &mut State,
         view_id: i64,
         uploads: &mut Vec<Upload>,
         sampled: &SampledClient,
-        resolve: &mut dyn Resolve,
-        converts: bool,
-    ) -> Result<Resolved, Decline> {
-        match self.client_image_any(state, view_id, uploads, sampled, resolve)? {
-            Resolved::Read(image) if image.ycbcr.is_some() && !converts => {
-                Self::copied(resolve, sampled)
-            }
-            resolved => Ok(resolved),
-        }
-    }
-
-    fn client_image_any(
-        &self,
-        state: &mut State,
-        view_id: i64,
-        uploads: &mut Vec<Upload>,
-        sampled: &SampledClient,
+        planes: bool,
         resolve: &mut dyn Resolve,
     ) -> Result<Resolved, Decline> {
         let dmabuf = match &sampled.source {
@@ -5987,11 +7605,19 @@ impl SceneComposer {
         };
         let weak = dmabuf.weak();
         if let Some(import) = state.clients.get(&weak) {
+            if import.image.chroma.is_some() && !planes {
+                return Self::copied(resolve, sampled);
+            }
             return Ok(Resolved::Read(Arc::clone(&import.image)));
         }
         // A buffer keeps the matrix of its first import.
         let matrix = sampled.source.color().and_then(|color| color.ycbcr);
-        let image = match self.gpu.import(dmabuf, Usage::Sampled, matrix) {
+        let imported = if planes && self.gpu.samples_planes(dmabuf) {
+            self.gpu.import_planes(dmabuf, matrix)
+        } else {
+            self.gpu.import(dmabuf, Usage::Sampled, matrix)
+        };
+        let image = match imported {
             Ok(image) => image,
             Err(error) => {
                 tracing::debug!(%error, "client buffer copied by GLES for Stagecraft");
@@ -6077,11 +7703,12 @@ impl SceneComposer {
         staged: &mut Staged,
         merge_keys: &mut Vec<MergeKey>,
         client: Client,
+        allow_layered: bool,
         resolve: &mut dyn Resolve,
     ) -> Result<Option<ResolvedClient>, Decline> {
         let declared_opaque = client.declared_opaque();
         let grade = client.color_grade();
-        let whole = |image: Arc<Image>, placement, look, grade| {
+        let whole = |image: Arc<Image>, placement, look, grade, unseen_textures| {
             Some(ResolvedClient {
                 size: image.size,
                 opaque: image.opaque || declared_opaque,
@@ -6089,6 +7716,7 @@ impl SceneComposer {
                 placement,
                 look,
                 grade,
+                unseen_textures,
                 layers: None,
             })
         };
@@ -6098,29 +7726,38 @@ impl SceneComposer {
                 placement,
                 sampled,
                 look,
+                unseen,
             } => {
                 resolved_once(staged, &sampled)?;
+                for hidden in &unseen {
+                    resolved_once(staged, hidden)?;
+                }
                 match self.client_image(
                     state,
                     staged.view_id,
                     &mut staged.uploads,
                     &sampled,
+                    false,
                     resolve,
-                    true,
                 )? {
                     Resolved::Read(image) => {
+                        let unseen_textures = unseen.iter().map(|c| c.texture_id).collect();
                         staged.clients.push(sampled);
-                        Ok(whole(image, placement, look, grade))
+                        staged.credits.extend(unseen);
+                        Ok(whole(image, placement, look, grade, unseen_textures))
                     }
                     // GLES read it; the pool holds the buffer until a
                     // present follows that read.
                     Resolved::Copied(image) => {
+                        let unseen_textures = unseen.iter().map(|c| c.texture_id).collect();
                         staged.converted += 1;
                         staged.credits.push(sampled);
-                        Ok(whole(image, placement, look, grade))
+                        staged.credits.extend(unseen);
+                        Ok(whole(image, placement, look, grade, unseen_textures))
                     }
                     Resolved::Unreadable => {
                         staged.omitted.push(sampled);
+                        staged.credits.extend(unseen);
                         Ok(None)
                     }
                 }
@@ -6138,31 +7775,38 @@ impl SceneComposer {
                 resolved_once(staged, &sampled)?;
                 staged.converted += 1;
                 staged.credits.push(sampled);
-                Ok(whole(image, placement, None, record::ClientGrade::None))
+                Ok(whole(
+                    image,
+                    placement,
+                    None,
+                    record::ClientGrade::None,
+                    Vec::new(),
+                ))
             }
             Client::Merged {
                 placement,
                 merged,
                 look,
             } => {
-                if self.gpu.layered() && merged.layerable(&placement) {
+                if allow_layered && self.gpu.layered() && merged.layerable(&self.gpu, &placement) {
                     return self
                         .layered_client(state, staged, merged, placement, look, grade, resolve)
                         .map(Some);
                 }
                 let image = self.merged_image(state, staged, merge_keys, merged, resolve)?;
-                Ok(whole(image, placement, look, grade))
+                Ok(whole(image, placement, look, grade, Vec::new()))
             }
         }
     }
 
     /// Resolves one native window layer's buffer, crediting it to `staged`,
-    /// and returns `(image, opaque)`.
+    /// and returns `(image, opaque)`. `planes` as for `client_image`.
     fn resolve_layer_image(
         &self,
         state: &mut State,
         staged: &mut Staged,
         sampled: SampledClient,
+        planes: bool,
         resolve: &mut dyn Resolve,
     ) -> Result<(Arc<Image>, bool), Decline> {
         resolved_once(staged, &sampled)?;
@@ -6171,8 +7815,8 @@ impl SceneComposer {
             staged.view_id,
             &mut staged.uploads,
             &sampled,
+            planes,
             resolve,
-            false,
         )? {
                 Resolved::Read(image) => (image, false),
                 Resolved::Copied(image) => (image, true),
@@ -6222,20 +7866,39 @@ impl SceneComposer {
         });
         let mut images = Vec::with_capacity(merged.layers.len());
         let mut layers = Vec::with_capacity(merged.layers.len());
-        let mut opaque = false;
+        let mut track_inputs = Vec::with_capacity(merged.layers.len());
+        let mut coverage = Vec::with_capacity(merged.layers.len());
         for layer in merged.layers {
+            let layer_content = merged_layer_content(&layer);
+            let sampled_texture_id = layer.sampled.texture_id;
+            let generation = layer.sampled.generation;
+            let backing = Backing::of(&layer.sampled.source);
+            let grade = layer.color_grade();
             let (image, layer_opaque) =
-                self.resolve_layer_image(state, staged, layer.sampled, resolve)?;
+                self.resolve_layer_image(state, staged, layer.sampled, true, resolve)?;
             let placed = record::Layer {
                 quad: layer.quad,
                 uv: layer.uv,
                 limits: layer.limits,
                 opacity: layer.opacity,
             };
-            opaque |= layer_opaque && placed.fills(merged.size);
+            coverage.push((layer_opaque, placed));
             images.push(image);
             layers.push(placed);
+            track_inputs.push(LayeredTrackInput {
+                sampled_texture_id,
+                grade,
+                opaque: layer_opaque,
+                generation,
+                backing,
+                content: layer_content,
+            });
         }
+        let opaque = layers_cover_whole(&coverage, merged.size);
+        for hidden in &merged.unseen {
+            resolved_once(staged, hidden)?;
+        }
+        let unseen_textures = merged.unseen.iter().map(|c| c.texture_id).collect();
         staged.credits.extend(merged.unseen);
         staged.layered += 1;
         Ok(ResolvedClient {
@@ -6246,7 +7909,12 @@ impl SceneComposer {
             look,
             grade,
             opaque,
-            layers: Some((images, layers)),
+            unseen_textures,
+            layers: Some(ResolvedLayers {
+                images,
+                layers,
+                track_inputs,
+            }),
         })
     }
 
@@ -6260,6 +7928,10 @@ impl SceneComposer {
         merged: MergedClient,
         resolve: &mut dyn Resolve,
     ) -> Result<Arc<Image>, Decline> {
+        // A merged image holds the scene's colors in 8 bits.
+        if merged.layers.iter().any(|layer| !layer.color_grade().is_none()) {
+            return Err("color conversion");
+        }
         keys.clear();
         keys.extend(merged.layers.iter().map(MergeKey::new));
         // Shown twice in one frame: the first resolution stands.
@@ -6336,7 +8008,7 @@ impl SceneComposer {
         );
         let mut batches: Vec<Batch> = Vec::with_capacity(merged.layers.len());
         for layer in merged.layers {
-            let (input, _) = self.resolve_layer_image(state, staged, layer.sampled, resolve)?;
+            let (input, _) = self.resolve_layer_image(state, staged, layer.sampled, false, resolve)?;
             let draw = record::merged_layer(
                 merged.size,
                 layer.quad,
@@ -6421,10 +8093,10 @@ impl SceneComposer {
         Ok(image)
     }
 
-    /// Copies the engine's scene and builds its draws. `resolve` gives each
-    /// texture's image as the engine would paint it; `copyable` says whether
-    /// materials can copy from the view's output buffers. On success the
-    /// frame waits for its view's root present.
+    /// Borrows the engine's scene zero-copy and builds its draws. `resolve`
+    /// gives each texture's image as the engine would paint it; `copyable`
+    /// says whether materials can copy from the view's output buffers. On
+    /// success the frame waits for its view's root present.
     pub fn stage(
         &self,
         source: SceneSource<'_>,
@@ -6436,32 +8108,32 @@ impl SceneComposer {
         if state.broken || source.ticket() != state.ticket {
             return Err("stale ticket");
         }
-        let mut scene = std::mem::take(&mut state.scratch);
+        let ticket = source.ticket();
+        let mut scene_scratch = std::mem::take(&mut state.scratch);
         let mut staged = state.staged_scratch.take().unwrap_or_default();
         let mut stage_scratch = std::mem::take(&mut state.stage_scratch);
         // Looks that are gone; frames in flight keep their images.
         state.looks.retain(|(look, _)| look.strong_count() > 0);
         let result = (|| {
-            if !source.copy_into(&mut scene) {
-                return Err("scene Stagecraft cannot describe");
-            }
+            let scene = source
+                .borrow(&mut scene_scratch)
+                .ok_or("scene Stagecraft cannot describe")?;
+            let output_from_scene = scene.output_from_scene();
             let ndc_from_target = record::ndc_from_target(width, height);
-            let ndc_from_scene = ndc_from_target.then(&scene.output_from_scene);
-            let scene_from_target = scene
-                .output_from_scene
-                .inverse()
-                .ok_or("output transform")?;
+            let ndc_from_scene = ndc_from_target.then(&output_from_scene);
+            let scene_from_target = output_from_scene.inverse().ok_or("output transform")?;
+            let scene_from_target_rows = record::rows(&scene_from_target);
             let [direct_ndc0, direct_ndc1, _] = record::rows(&ndc_from_scene);
             staged.clear();
-            staged.view_id = scene.view_id;
-            staged.output_from_scene = scene.output_from_scene;
-            staged.scene_revision = scene.revision;
+            staged.view_id = scene.view_id();
+            staged.output_from_scene = output_from_scene;
+            staged.scene_revision = scene.revision();
             staged
                 .draws
-                .reserve(scene.entries.len() + scene.blits.len());
-            staged.edges.extend_from_slice(&scene.path_edges);
+                .reserve(scene.entry_count() + scene.total_blits());
+            staged.edges.extend_from_slice(scene.path_edges());
             staged.direct_ndc = [direct_ndc0, direct_ndc1];
-            staged.slices_rewritten = scene.rewritten.len() as u32;
+            staged.slices_rewritten = scene.rewritten().len() as u32;
             let observing =
                 denial_core::environment::planes() != denial_core::environment::Planes::Off;
             let mut observer = plane_candidates::Observer::default();
@@ -6501,7 +8173,7 @@ impl SceneComposer {
             // Each entry's clips, reduced to what the shaders evaluate and
             // stored once in the frame's clip buffer; consecutive entries
             // with the same clips share them.
-            let screen = record::screen_in_scene(&scene.output_from_scene, (width, height));
+            let screen = record::screen_in_scene(&output_from_scene, (width, height));
             // A 64th of a pixel: far below what an edge's coverage shows.
             let slack = screen.map_or(0.0, |screen| {
                 (screen[2] - screen[0]) / width.max(1) as f32 / 64.0
@@ -6517,15 +8189,16 @@ impl SceneComposer {
                 } = &mut stage_scratch;
                 reduced.clear();
                 open.clear();
+                let scene_clips = scene.clips();
                 let mut last_clips = ClipSpan::default();
                 let mut reduce = |range: std::ops::Range<usize>, records: &mut Vec<ClipRecord>| {
-                    record::reduce_clips(&scene.clips[range], screen, slack, reduced);
+                    record::reduce_clips(&scene_clips[range], screen, slack, reduced);
                     last_clips = record::intern_clips(reduced, last_clips, records);
                     last_clips
                 };
-                for entry in &scene.entries {
+                for entry in scene.entries() {
                 match entry {
-                    SceneEntry::Slice {
+                    BorrowedSceneEntry::Slice {
                         key,
                         bottom_up,
                         storage_width,
@@ -6535,16 +8208,16 @@ impl SceneComposer {
                         blits,
                     } => {
                         let slice = state.slices.get(&key.allocation).ok_or("unknown slice")?;
-                        if slice.image.size != (*storage_width, *storage_height) {
+                        if slice.image.size != (storage_width, storage_height) {
                             return Err("slice storage size");
                         }
                         let image = Arc::clone(&slice.image);
-                        let content = slice_content(key);
-                        staged.slices.push(*key);
-                        for blit in &scene.blits[blits.clone()] {
+                        let content = slice_content(&key);
+                        staged.slices.push(key);
+                        for blit in blits {
                             let mut draw =
-                                record::slice_blit(blit, image.size, *bottom_up, &ndc_from_target);
-                            record::fade(&mut draw, *opacity);
+                                record::slice_blit(blit, image.size, bottom_up, &ndc_from_target);
+                            record::fade(&mut draw, opacity);
                             if let Some(&(clips, opacity)) = open.last() {
                                 record::inside_material(
                                     &mut draw,
@@ -6561,33 +8234,32 @@ impl SceneComposer {
                                 content,
                                 false,
                                 &self.no_look,
-                                !*linear,
+                                !linear,
                             );
                         }
                     }
-                    SceneEntry::Direct(ranges) => {
+                    BorrowedSceneEntry::Direct(direct) => {
                         self.stage_direct(
-                            &scene,
+                            direct,
                             &mut staged,
                             direct_scratch,
                             open.last().copied(),
-                            ranges,
                         )?;
                     }
-                    SceneEntry::Texture {
+                    BorrowedSceneEntry::Texture {
                         texture_id,
                         bounds,
                         local,
                     } => {
                         let clips = reduce(local.clips.clone(), &mut staged.clips);
-                        let client = resolve.client(*texture_id, *bounds)?;
+                        let client = resolve.client(texture_id, *bounds)?;
                         if matches!(client, Client::Missing)
                             && !staged
                                 .missing_textures
                                 .iter()
-                                .any(|&(id, _)| id == *texture_id)
+                                .any(|&(id, _)| id == texture_id)
                         {
-                            staged.missing_textures.push((*texture_id, *bounds));
+                            staged.missing_textures.push((texture_id, *bounds));
                         }
                         let image_spec = match &client {
                             Client::Image { sampled, look, .. } => Some((
@@ -6600,8 +8272,7 @@ impl SceneComposer {
                         };
                         let content = client.content();
                         let tracked = client.damage_tracked();
-                        let has_grade = !client.color_grade().is_none();
-                        let plane = (observing && !has_grade)
+                        let plane = (observing && !client.graded())
                             .then(|| plane_candidates::source(&client))
                             .flatten();
                         let prev_converted = staged.converted;
@@ -6610,6 +8281,7 @@ impl SceneComposer {
                             &mut staged,
                             merge_keys,
                             client,
+                            true,
                             resolve,
                         )?
                         else {
@@ -6619,6 +8291,7 @@ impl SceneComposer {
                         let client_size = client.size;
                         let client_placement = client.placement;
                         let client_grade = client.grade;
+                        let client_look_weak = client.look.as_ref().map(Arc::downgrade);
                         let look_image =
                             self.look_image(&state, &mut staged, client.look.as_ref())?;
                         let mut draw = record::texture(
@@ -6630,14 +8303,6 @@ impl SceneComposer {
                         )
                         .ok_or("texture transform")?
                         .with_grade(client.grade, &mut staged.grades);
-                        let layers = client.layer(&mut draw, &mut staged.draws)?;
-                        let image = client.image;
-                        let shown_local = [
-                            client_placement.destination.left,
-                            client_placement.destination.top,
-                            client_placement.destination.right,
-                            client_placement.destination.bottom,
-                        ];
                         let strip_local = client_placement.strip.as_ref().map(|strip| {
                             [
                                 strip.destination.left,
@@ -6646,6 +8311,21 @@ impl SceneComposer {
                                 strip.destination.bottom,
                             ]
                         });
+                        let (layers, layered_track, layer_regions) = client.layer(
+                            &mut draw,
+                            &mut staged.draws,
+                            &mut staged.grades,
+                            strip_local,
+                            (width, height),
+                        )?;
+                        let unseen_textures = std::mem::take(&mut client.unseen_textures);
+                        let image = client.image;
+                        let shown_local = [
+                            client_placement.destination.left,
+                            client_placement.destination.top,
+                            client_placement.destination.right,
+                            client_placement.destination.bottom,
+                        ];
                         let cover = staged.note_cover(&draw, (width, height), || {
                             draw.why_no_cover(opaque, Some(shown_local), strip_local, (width, height))
                         });
@@ -6656,6 +8336,7 @@ impl SceneComposer {
                                 Some(shown_local),
                                 strip_local,
                                 true,
+                                false,
                                 cover,
                                 staged.draws.len() as u32,
                                 staged.glasses.len() as u32,
@@ -6667,7 +8348,7 @@ impl SceneComposer {
                         if staged.full_cover == Some(Some("clipped")) {
                             log_clipped_cover(
                                 "texture",
-                                *texture_id,
+                                texture_id,
                                 &scene,
                                 local,
                                 (width, height),
@@ -6675,9 +8356,12 @@ impl SceneComposer {
                             );
                         }
                         let index = staged.draws.len() as u32;
+                        if let Some(regions) = layer_regions {
+                            staged.layer_regions.push((index, regions));
+                        }
                         staged
                             .client_draws
-                            .push((crate::native_window::surface_texture(*texture_id), index));
+                            .push((crate::native_window::surface_texture(texture_id), index));
                         if opaque {
                             for cover in draw
                                 .opaque(Some(shown_local), strip_local, (width, height))
@@ -6690,27 +8374,46 @@ impl SceneComposer {
                                 draw = draw.with_opaque_client(true);
                             }
                         }
-                        if layers.is_none()
-                            && staged.converted == prev_converted
-                            && let Some((sampled_texture_id, generation, backing, look)) =
-                                image_spec
-                        {
-                            staged.tracked_clients.push(TrackedClientSpec {
-                                scene_texture_id: *texture_id,
-                                sampled_texture_id,
-                                bounds: *bounds,
-                                target_bounds: draw.bounds((width, height)),
-                                draw_index: index,
-                                image_ptr: Arc::as_ptr(&image) as usize,
-                                size: client_size,
-                                placement: client_placement,
-                                opaque,
-                                ycbcr: image.ycbcr.is_some(),
-                                grade: client_grade,
-                                look,
-                                generation,
-                                backing,
-                            });
+                        if staged.converted == prev_converted {
+                            if let Some(kind) = layered_track {
+                                staged.tracked_clients.push(TrackedClientSpec {
+                                    scene_texture_id: texture_id,
+                                    bounds: *bounds,
+                                    scene_from_texture: local.scene_from_local,
+                                    target_bounds: draw.bounds((width, height)),
+                                    draw_index: index,
+                                    size: client_size,
+                                    placement: client_placement,
+                                    grade: client_grade,
+                                    look: client_look_weak,
+                                    unseen_textures,
+                                    kind,
+                                });
+                            } else if layers.is_none()
+                                && let Some((sampled_texture_id, generation, backing, look)) =
+                                    image_spec
+                            {
+                                staged.tracked_clients.push(TrackedClientSpec {
+                                    scene_texture_id: texture_id,
+                                    bounds: *bounds,
+                                    scene_from_texture: local.scene_from_local,
+                                    target_bounds: draw.bounds((width, height)),
+                                    draw_index: index,
+                                    size: client_size,
+                                    placement: client_placement,
+                                    grade: client_grade,
+                                    look,
+                                    unseen_textures,
+                                    kind: TrackedClientKind::Single {
+                                        sampled_texture_id,
+                                        image_ptr: Arc::as_ptr(&image) as usize,
+                                        opaque,
+                                        ycbcr: image.ycbcr.is_some(),
+                                        generation,
+                                        backing,
+                                    },
+                                });
+                            }
                         }
                         let tracked = tracked && layers.is_none();
                         push(
@@ -6724,7 +8427,7 @@ impl SceneComposer {
                             local.sampling == Sampling::Nearest,
                         );
                     }
-                    SceneEntry::Window {
+                    BorrowedSceneEntry::Window {
                         texture_id,
                         texture_bounds,
                         texture_transform,
@@ -6734,16 +8437,16 @@ impl SceneComposer {
                         local,
                     } => {
                         let clips = reduce(local.clips.clone(), &mut staged.clips);
-                        let client = resolve.client(*texture_id, *texture_bounds)?;
+                        let client = resolve.client(texture_id, *texture_bounds)?;
                         if matches!(client, Client::Missing)
                             && !staged
                                 .missing_textures
                                 .iter()
-                                .any(|&(id, _)| id == *texture_id)
+                                .any(|&(id, _)| id == texture_id)
                         {
                             staged
                                 .missing_textures
-                                .push((*texture_id, *texture_bounds));
+                                .push((texture_id, *texture_bounds));
                         }
                         let image_spec = match &client {
                             Client::Image { sampled, look, .. } => Some((
@@ -6756,19 +8459,27 @@ impl SceneComposer {
                         };
                         let content = client.content();
                         let tracked = client.damage_tracked();
-                        let has_grade = !client.color_grade().is_none();
-                        let plane = (observing && !has_grade)
+                        let plane = (observing && !client.graded())
                             .then(|| plane_candidates::source(&client))
                             .flatten();
                         let prev_converted = staged.converted;
+                        let allow_layered = match &client {
+                            Client::Merged { placement, .. } => {
+                                placement.strip.is_none()
+                                    || record::window_strip(texture_transform, placement).is_some()
+                            }
+                            _ => true,
+                        };
                         let mut client = self.resolved_image(
                             &mut state,
                             &mut staged,
                             merge_keys,
                             client,
+                            allow_layered,
                             resolve,
                         )?;
                         let look = client.as_mut().and_then(|client| client.look.take());
+                        let look_weak = look.as_ref().map(Arc::downgrade);
                         let grade = client
                             .as_ref()
                             .map_or(record::ClientGrade::None, |client| client.grade);
@@ -6780,17 +8491,29 @@ impl SceneComposer {
                             &ndc_from_scene,
                             style,
                             texture_transform,
-                            *surface_opacity,
+                            surface_opacity,
                             client
                                 .as_ref()
                                 .map(|client| (&client.placement, client.size)),
                         )
                         .ok_or("window transform")?
                         .with_grade(grade, &mut staged.grades);
-                        let layers = match &mut client {
-                            Some(client) => client.layer(&mut draw, &mut staged.draws)?,
-                            None => None,
+                        let strip_local = client.as_ref().and_then(|client| {
+                            record::window_strip(texture_transform, &client.placement)
+                        });
+                        let (layers, layered_track, layer_regions) = match &mut client {
+                            Some(client) => client.layer(
+                                &mut draw,
+                                &mut staged.draws,
+                                &mut staged.grades,
+                                strip_local,
+                                (width, height),
+                            )?,
+                            None => (None, None, None),
                         };
+                        let unseen_textures = client
+                            .as_mut()
+                            .map_or_else(Vec::new, |client| std::mem::take(&mut client.unseen_textures));
                         let opaque = client.as_ref().is_some_and(|client| client.opaque);
                         let image = client.map(|client| (client.image, client.placement));
                         // A frame without a surface samples nothing; the
@@ -6814,7 +8537,7 @@ impl SceneComposer {
                                     style.material_bounds.as_ref(),
                                     local,
                                     clips,
-                                    &scene.output_from_scene,
+                                    &output_from_scene,
                                     (width, height),
                                 )?
                                 .map(|behind| (material, behind))
@@ -6830,21 +8553,29 @@ impl SceneComposer {
                             record::window_strip(texture_transform, placement)
                         });
                         let opaque_strip = opaque.then_some(strip_local).flatten();
-                        // An opaque client covering the whole window content at
-                        // full surface_opacity never enters window_glass.frag's
-                        // frost branch, so skip the material and its frost pass.
-                        let behind = if layers.is_none()
-                            && surface.is_some_and(|surf| {
-                                draw.opaque_covers_window_content(surf, opaque_strip)
-                            })
-                        {
+                        // An opaque client (single or layered) covering the
+                        // whole window content at full surface_opacity never
+                        // enters window_glass.frag's frost branch, so skip the
+                        // material and its frost pass.
+                        let behind = if surface.is_some_and(|surf| {
+                            draw.opaque_covers_window_content(surf, opaque_strip)
+                        }) {
                             None
                         } else {
                             behind
                         };
+                        let sub_cover_over_material = behind.is_some()
+                            && layers.is_some()
+                            && plane.as_ref().is_some_and(|p| p.has_sub_cover());
                         let cover =
                             staged.note_cover(&draw, (width, height), || match (&image, &behind) {
                                 (None, _) => Some("window without a client image"),
+                                (Some(_), Some(_)) if sub_cover_over_material => {
+                                    let shown = image.as_ref().and_then(|(_, placement)| {
+                                        record::window_surface(texture_transform, placement)
+                                    });
+                                    draw.why_no_cover(true, shown, strip_local, (width, height))
+                                }
                                 (Some(_), Some(_)) => Some("window over a material"),
                                 (Some(_), None) => draw.why_no_cover(
                                     opaque,
@@ -6866,6 +8597,7 @@ impl SceneComposer {
                                 shown,
                                 strip_local,
                                 upright,
+                                sub_cover_over_material,
                                 cover,
                                 staged.draws.len() as u32,
                                 staged.glasses.len() as u32,
@@ -6876,7 +8608,7 @@ impl SceneComposer {
                         if staged.full_cover == Some(Some("clipped")) {
                             log_clipped_cover(
                                 "window",
-                                *texture_id,
+                                texture_id,
                                 &scene,
                                 local,
                                 (width, height),
@@ -6884,33 +8616,56 @@ impl SceneComposer {
                             );
                         }
                         let draw_index = staged.draws.len() as u32;
+                        if let Some(regions) = layer_regions {
+                            staged.layer_regions.push((draw_index, regions));
+                        }
                         if let Some((img, placement)) = &image {
                             staged.client_draws.push((
-                                crate::native_window::surface_texture(*texture_id),
+                                crate::native_window::surface_texture(texture_id),
                                 draw_index,
                             ));
-                            if layers.is_none()
-                                && staged.converted == prev_converted
+                            if staged.converted == prev_converted
                                 && let Some(size) = client_size
-                                && let Some((sampled_texture_id, generation, backing, look_weak)) =
-                                    image_spec
                             {
-                                staged.tracked_clients.push(TrackedClientSpec {
-                                    scene_texture_id: *texture_id,
-                                    sampled_texture_id,
-                                    bounds: *texture_bounds,
-                                    target_bounds: draw.bounds((width, height)),
-                                    draw_index,
-                                    image_ptr: Arc::as_ptr(img) as usize,
-                                    size,
-                                    placement: *placement,
-                                    opaque,
-                                    ycbcr: img.ycbcr.is_some(),
-                                    grade,
-                                    look: look_weak,
-                                    generation,
-                                    backing,
-                                });
+                                if let Some(kind) = layered_track {
+                                    staged.tracked_clients.push(TrackedClientSpec {
+                                        scene_texture_id: texture_id,
+                                        bounds: *texture_bounds,
+                                        scene_from_texture: local.scene_from_local.then(texture_transform),
+                                        target_bounds: draw.bounds((width, height)),
+                                        draw_index,
+                                        size,
+                                        placement: *placement,
+                                        grade,
+                                        look: look_weak,
+                                        unseen_textures,
+                                        kind,
+                                    });
+                                } else if layers.is_none()
+                                    && let Some((sampled_texture_id, generation, backing, look)) =
+                                        image_spec
+                                {
+                                    staged.tracked_clients.push(TrackedClientSpec {
+                                        scene_texture_id: texture_id,
+                                        bounds: *texture_bounds,
+                                        scene_from_texture: local.scene_from_local.then(texture_transform),
+                                        target_bounds: draw.bounds((width, height)),
+                                        draw_index,
+                                        size,
+                                        placement: *placement,
+                                        grade,
+                                        look,
+                                        unseen_textures,
+                                        kind: TrackedClientKind::Single {
+                                            sampled_texture_id,
+                                            image_ptr: Arc::as_ptr(img) as usize,
+                                            opaque,
+                                            ycbcr: img.ycbcr.is_some(),
+                                            generation,
+                                            backing,
+                                        },
+                                    });
+                                }
                             }
                         }
                         let Some((material, behind)) = behind else {
@@ -6961,7 +8716,7 @@ impl SceneComposer {
                             }),
                         );
                     }
-                    SceneEntry::MaterialBegin { material, local } => {
+                    BorrowedSceneEntry::MaterialBegin { material, local } => {
                         if !copyable {
                             return Err("output buffer Stagecraft cannot copy");
                         }
@@ -6981,14 +8736,19 @@ impl SceneComposer {
                         }
                         let clips = reduce(local.clips.clone(), &mut staged.clips);
                         open.push((clips, local.opacity));
-                        // Drop any containing axis-aligned clips for the material
-                        // surface itself (e.g. PageView ClipRect around Quick
-                        // Tiles strictly inside the viewport), keeping the full
-                        // `clips` on `open` for child draws.
+                        // Drop viewport-covering hard clips, containing
+                        // axis-aligned clips, and any soft ClipRRect already
+                        // enforced by glass's own analytic rounded-box AA for
+                        // the material surface itself, keeping the full `clips`
+                        // on `open` for child draws.
+                        let glass_rrect = material.glass.as_ref().map(|g| (&g.shape, g.radii));
                         let material_clips = strip_containing_clips(
                             clips,
                             &local.scene_from_local,
                             &material.bounds,
+                            glass_rrect,
+                            &scene_from_target_rows,
+                            (width, height),
                             &mut staged.clips,
                             strip_clips,
                         );
@@ -6996,7 +8756,7 @@ impl SceneComposer {
                             material,
                             local,
                             material_clips,
-                            &scene.output_from_scene,
+                            &output_from_scene,
                             (width, height),
                         )?
                         else {
@@ -7030,14 +8790,18 @@ impl SceneComposer {
                             None,
                         );
                     }
-                    SceneEntry::MaterialEnd => {
+                    BorrowedSceneEntry::MaterialEnd => {
                         open.pop();
                     }
                 }
                 }
             }
             cull_with_scratch(&mut staged, (width, height), &mut stage_scratch);
-            batch_direct_steps(&mut staged, self.gpu.bindless_slots() > 0);
+            batch_direct::batch_direct_steps_with_scratch(
+                &mut staged,
+                self.gpu.bindless_slots() > 0,
+                &mut stage_scratch.batch_direct,
+            );
             if observing {
                 if staged.full_cover.is_none() {
                     plane_candidates::split_leading_fullscreen_steps(&mut staged, (width, height));
@@ -7060,7 +8824,7 @@ impl SceneComposer {
         })();
         stage_scratch.clear_handles();
         state.stage_scratch = stage_scratch;
-        state.scratch = scene;
+        state.scratch = scene_scratch;
         match result {
             Ok(()) => {
                 if state.full_covers.get(&staged.view_id) != Some(&staged.full_cover) {
@@ -7078,7 +8842,6 @@ impl SceneComposer {
                     }
                 }
                 state.remove_retained(staged.view_id);
-                let ticket = state.scratch.ticket;
                 if let Some((_, mut displaced)) = state.staged.replace((ticket, staged)) {
                     displaced.clear();
                     state.staged_scratch = Some(displaced);
@@ -7093,23 +8856,20 @@ impl SceneComposer {
         }
     }
 
-    /// Stages one `SceneEntry::Direct` slice into `staged`: wraps borrowed
+    /// Stages one borrowed `ENTRY_DIRECT` slice into `staged`: wraps borrowed
     /// Impeller images, folds axis-aligned clips on the CPU, splits large
     /// hollow borders / rounded-clip solid sheets / wavy paths into fast-path
     /// interiors plus strips, and emits merged `Shapes` / `TexQuads` steps.
     fn stage_direct(
         &self,
-        scene: &Scene,
+        direct: BorrowedDirectSlice<'_>,
         staged: &mut Staged,
         scratch: &mut DirectScratch,
         mat_open: Option<(ClipSpan, f32)>,
-        ranges: &DirectRanges,
     ) -> Result<(), Decline> {
         let mat_opacity = mat_open.map_or(1.0, |(_, op)| op);
         let edge_base = staged.edges.len() as u32;
-        staged
-            .edges
-            .extend_from_slice(&scene.direct_edges[ranges.edges.clone()]);
+        staged.edges.extend_from_slice(direct.edges);
 
         // Convert slice-local clips into ClipRecords; fold axis-aligned rect
         // clips and interior rrect clips on the CPU so shapes and text quads
@@ -7126,7 +8886,7 @@ impl SceneComposer {
             tex_runs,
         } = scratch;
         local_clips.clear();
-        local_clips.extend(scene.direct_clips[ranges.clips.clone()].iter().map(|c| {
+        local_clips.extend(direct.clips.iter().map(|c| {
             match c.kind {
                 0 => ClipRecord::rect(c.rect),
                 1 => ClipRecord::rrect(
@@ -7202,7 +8962,7 @@ impl SceneComposer {
         };
 
         // Wrap borrowed Impeller Vulkan images zero-copy.
-        let raw_imgs = &scene.direct_images[ranges.images.clone()];
+        let raw_imgs = direct.images;
         wrapped_imgs.clear();
         wrapped_imgs.reserve(raw_imgs.len());
         for di in raw_imgs {
@@ -7233,8 +8993,8 @@ impl SceneComposer {
 
         // Build Shape records (splitting large hollow stroked borders, rounded-clip
         // solid rects, and wavy path fills into fast interiors plus strips).
-        let raw_stops = &scene.direct_grad_stops[ranges.grad_stops.clone()];
-        let raw_shapes = &scene.direct_shapes[ranges.shapes.clone()];
+        let raw_stops = direct.grad_stops;
+        let raw_shapes = direct.shapes;
         shape_runs.clear();
         shape_runs.reserve(raw_shapes.len());
         strip_buf.clear();
@@ -7267,7 +9027,7 @@ impl SceneComposer {
                 ),
             };
             let run_start = staged.shapes.len() as u32;
-            let Some(cspan) = fold_direct_clips(
+            let Some(mut cspan) = fold_direct_clips(
                 ds.clip_first,
                 ds.clip_count,
                 &mut sh.quad,
@@ -7279,6 +9039,53 @@ impl SceneComposer {
                 shape_runs.push((run_start, run_start));
                 continue;
             };
+            // Drop any soft ClipRRect that encloses this antialiased rounded
+            // shape's own outer boundary (such as ShellBackdropBlur's
+            // ClipRRect around a tile's matching drawRRect).
+            if !cspan.is_empty()
+                && sh.flags[0] == record::SHAPE_KIND_RRECT
+                && sh.params0[1] > 0.5
+            {
+                let half_stroke = (sh.params0[0] * 0.5).max(0.0);
+                let outer_rect = [
+                    sh.rect[0] - half_stroke,
+                    sh.rect[1] - half_stroke,
+                    sh.rect[2] + half_stroke,
+                    sh.rect[3] + half_stroke,
+                ];
+                let expand_r = |rx: f32, ry: f32| {
+                    if rx > 0.0 && ry > 0.0 {
+                        [rx + half_stroke, ry + half_stroke]
+                    } else {
+                        [rx, ry]
+                    }
+                };
+                let outer_radii = [
+                    expand_r(sh.radii_top[0], sh.radii_top[1]),
+                    expand_r(sh.radii_top[2], sh.radii_top[3]),
+                    expand_r(sh.radii_bottom[0], sh.radii_bottom[1]),
+                    expand_r(sh.radii_bottom[2], sh.radii_bottom[3]),
+                ];
+                let c0 = cspan.first as usize;
+                let c1 = c0 + cspan.count as usize;
+                if staged.clips[c0..c1]
+                    .iter()
+                    .any(|cl| cl.encloses_scene_rrect(outer_rect, outer_radii))
+                {
+                    let mut filtered = Vec::with_capacity(cspan.count as usize);
+                    filtered.extend(
+                        staged.clips[c0..c1]
+                            .iter()
+                            .copied()
+                            .filter(|cl| !cl.encloses_scene_rrect(outer_rect, outer_radii)),
+                    );
+                    cspan = record::intern_clip_records(
+                        &filtered,
+                        ClipSpan::default(),
+                        &mut staged.clips,
+                    );
+                }
+            }
             if ds.grad_count > 0 {
                 let g0 = ds.grad_first as usize;
                 let g1 = (g0 + ds.grad_count as usize).min(raw_stops.len());
@@ -7316,7 +9123,7 @@ impl SceneComposer {
         }
 
         // Build TexQuad records.
-        let raw_tex = &scene.direct_tex_quads[ranges.tex_quads.clone()];
+        let raw_tex = direct.tex_quads;
         tex_runs.clear();
         tex_runs.reserve(raw_tex.len());
         for dt in raw_tex {
@@ -7385,7 +9192,7 @@ impl SceneComposer {
             let len = runs[i1 - 1].1 - start;
             (len > 0).then_some((start, len))
         };
-        for st in &scene.direct_steps[ranges.steps.clone()] {
+        for st in direct.steps {
             if st.count == 0 {
                 continue;
             }
@@ -7441,19 +9248,20 @@ impl SceneComposer {
 fn log_clipped_cover(
     kind: &str,
     texture_id: i64,
-    scene: &Scene,
+    scene: &BorrowedScene<'_>,
     local: &denial_flutter_engine::scene::EntryLocal,
     size: (u32, u32),
     bounds: &Rect,
 ) {
     static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
+        let output_from_scene = scene.output_from_scene();
         info!(
             kind,
             texture_id,
-            clips = ?&scene.clips[local.clips.clone()],
-            screen = ?record::screen_in_scene(&scene.output_from_scene, size),
-            output_from_scene = ?scene.output_from_scene,
+            clips = ?&scene.clips()[local.clips.clone()],
+            screen = ?record::screen_in_scene(&output_from_scene, size),
+            output_from_scene = ?output_from_scene,
             scene_from_local = ?local.scene_from_local,
             ?bounds,
             "a clipped client over the whole output"
@@ -7461,13 +9269,19 @@ fn log_clipped_cover(
     }
 }
 
-/// Drops any axis-aligned clips in `clips` that strictly contain `bounds`
-/// mapped through `scene_from_local`, returning the tighter clip span (or
-/// `clips` unchanged when none drop or the transform is projective).
+/// Drops viewport-covering hard rect clips, axis-aligned clips that strictly
+/// contain `bounds`, and (for a glass surface) soft `ClipRRect` clips that
+/// enclose its rounded shape once mapped through `scene_from_local`, returning
+/// the tighter clip span (or `clips` unchanged when none drop or the transform
+/// is projective).
+#[allow(clippy::too_many_arguments)]
 fn strip_containing_clips(
     clips: ClipSpan,
     scene_from_local: &Matrix3,
     bounds: &Rect,
+    glass_rrect: Option<(&Rect, [[f32; 2]; 4])>,
+    scene_from_target: &[[f32; 4]; 3],
+    target_size: (u32, u32),
     records: &mut Vec<ClipRecord>,
     scratch: &mut Vec<ClipRecord>,
 ) -> ClipSpan {
@@ -7499,9 +9313,43 @@ fn strip_containing_clips(
         sb = sb.max(sy);
     }
     let sbox = [sl, st, sr, sb];
+    let scene_rrect = glass_rrect.and_then(|(grect, gradii)| {
+        let sx = m[0] * inv_w;
+        let sy = m[4] * inv_w;
+        if m[1] != 0.0
+            || m[3] != 0.0
+            || sx <= 0.0
+            || sy <= 0.0
+            || (sx - sy).abs() > 1e-4 * sx.max(sy)
+        {
+            return None;
+        }
+        let tx = m[2] * inv_w;
+        let ty = m[5] * inv_w;
+        let rect = [
+            sx * grect.left + tx,
+            sy * grect.top + ty,
+            sx * grect.right + tx,
+            sy * grect.bottom + ty,
+        ];
+        if rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return None;
+        }
+        let limit = ((rect[2] - rect[0]).min(rect[3] - rect[1])) * 0.5;
+        let radii = gradii.map(|[rx, ry]| {
+            let r = (rx * sx).min(ry * sy).clamp(0.0, limit);
+            [r, r]
+        });
+        Some((rect, radii))
+    });
+    let drops = |cl: &ClipRecord| {
+        cl.covers_target(scene_from_target, target_size)
+            || cl.contains_scene_quad(sbox)
+            || scene_rrect.is_some_and(|(r, rad)| cl.encloses_scene_rrect(r, rad))
+    };
     let c0 = clips.first as usize;
     let c1 = c0 + clips.count as usize;
-    if !records[c0..c1].iter().any(|cl| cl.contains_scene_quad(sbox)) {
+    if !records[c0..c1].iter().any(drops) {
         return clips;
     }
     scratch.clear();
@@ -7509,7 +9357,7 @@ fn strip_containing_clips(
         records[c0..c1]
             .iter()
             .copied()
-            .filter(|cl| !cl.contains_scene_quad(sbox)),
+            .filter(|cl| !drops(cl)),
     );
     record::intern_clip_records(scratch, ClipSpan::default(), records)
 }
@@ -7655,7 +9503,7 @@ fn fold_clip_slice(
     mut uv_rect: Option<&mut [f32; 4]>,
     kept: &mut Vec<ClipRecord>,
 ) -> bool {
-    for (i, &cl) in clips.iter().enumerate() {
+    for (i, cl) in clips.iter().enumerate() {
         let fold = match inscribed {
             Some(pre) => cl.fold_quad_with_inscribed(
                 quad,
@@ -7668,7 +9516,11 @@ fn fold_clip_slice(
         match fold {
             record::ClipFold::Culled => return false,
             record::ClipFold::Drop => {}
-            record::ClipFold::Keep => kept.push(cl),
+            record::ClipFold::Keep => {
+                if !kept.iter().any(|prev| prev == cl) {
+                    kept.push(*cl);
+                }
+            }
         }
     }
     true
@@ -8545,368 +10397,9 @@ fn tex_batch_bucket(
 /// within each `(layer, bucket)`) collapses alternating grids into a handful
 /// of instanced draw calls while keeping every overlapping pixel pair in exact
 /// original paint order.
+#[cfg(test)]
 fn batch_direct_steps(staged: &mut Staged, has_bindless: bool) {
-    if staged.steps.len() < 2 && staged.shapes.len() < 2 && staged.tex_quads.len() < 2 {
-        return;
-    }
-    let has_direct = staged
-        .steps
-        .iter()
-        .any(|s| matches!(s, Step::Shapes { .. } | Step::TexQuads { .. }));
-    if !has_direct {
-        return;
-    }
-
-    #[derive(Clone, Copy)]
-    enum ItemRef {
-        Shape(u32),
-        TexQuad { idx: u32, step_idx: usize },
-    }
-    struct DirectItem {
-        item: ItemRef,
-        rect: [f32; 4],
-        bucket: (u8, u64),
-        orig: u32,
-        layer: u32,
-    }
-    struct BatchLayer {
-        union: [f32; 4],
-        members: Vec<usize>,
-    }
-
-    const MAX_CHUNK: usize = 512;
-
-    // Identify contiguous direct-step runs and plan any profitable reorders.
-    enum RunPlan {
-        Passthrough(usize, usize),
-        Reordered(Vec<ItemRef>),
-    }
-
-    let mut run_plans: Vec<RunPlan> = Vec::new();
-    let mut any_reordered = false;
-    let mut items: Vec<DirectItem> = Vec::new();
-    let mut layers: Vec<BatchLayer> = Vec::new();
-    let mut order: Vec<usize> = Vec::new();
-
-    let mut cursor = 0usize;
-    while cursor < staged.steps.len() {
-        if !matches!(
-            staged.steps[cursor],
-            Step::Shapes { .. } | Step::TexQuads { .. }
-        ) {
-            let start = cursor;
-            cursor += 1;
-            while cursor < staged.steps.len()
-                && !matches!(
-                    staged.steps[cursor],
-                    Step::Shapes { .. } | Step::TexQuads { .. }
-                )
-            {
-                cursor += 1;
-            }
-            run_plans.push(RunPlan::Passthrough(start, cursor));
-            continue;
-        }
-        let run_start = cursor;
-        while cursor < staged.steps.len()
-            && matches!(
-                staged.steps[cursor],
-                Step::Shapes { .. } | Step::TexQuads { .. }
-            )
-        {
-            cursor += 1;
-        }
-        let run_end = cursor;
-
-        items.clear();
-        for (offset, step) in staged.steps[run_start..run_end].iter().enumerate() {
-            let step_idx = run_start + offset;
-            match step {
-                Step::Shapes { first, count } => {
-                    for idx in *first..*first + *count {
-                        let s = &staged.shapes[idx as usize];
-                        if s.quad == [0.0; 4] {
-                            continue;
-                        }
-                        let orig = items.len() as u32;
-                        items.push(DirectItem {
-                            item: ItemRef::Shape(idx),
-                            rect: pad_direct_quad(s.quad),
-                            bucket: shape_batch_bucket(s, &staged.clips),
-                            orig,
-                            layer: 0,
-                        });
-                    }
-                }
-                Step::TexQuads {
-                    image,
-                    nearest,
-                    first,
-                    count,
-                    ..
-                } => {
-                    for idx in *first..*first + *count {
-                        let tq = &staged.tex_quads[idx as usize];
-                        if tq.quad == [0.0; 4] {
-                            continue;
-                        }
-                        let orig = items.len() as u32;
-                        items.push(DirectItem {
-                            item: ItemRef::TexQuad { idx, step_idx },
-                            rect: pad_direct_quad(tq.quad),
-                            bucket: tex_batch_bucket(tq, image.view, *nearest, has_bindless),
-                            orig,
-                            layer: 0,
-                        });
-                    }
-                }
-                _ => unreachable!(),
-            }
-        }
-
-        if items.len() < 2 {
-            run_plans.push(RunPlan::Passthrough(run_start, run_end));
-            continue;
-        }
-
-        let mut orig_runs = 1usize;
-        for w in items.windows(2) {
-            if w[0].bucket != w[1].bucket {
-                orig_runs += 1;
-            }
-        }
-        if orig_runs <= 2 && run_end - run_start <= 2 {
-            run_plans.push(RunPlan::Passthrough(run_start, run_end));
-            continue;
-        }
-
-        let mut reordered_refs: Vec<ItemRef> = Vec::with_capacity(items.len());
-        let mut new_runs = 0usize;
-        let mut last_bucket: Option<(u8, u64)> = None;
-
-        for chunk_start in (0..items.len()).step_by(MAX_CHUNK) {
-            let chunk_end = (chunk_start + MAX_CHUNK).min(items.len());
-            layers.clear();
-            for idx in chunk_start..chunk_end {
-                let rect = items[idx].rect;
-                let bucket = items[idx].bucket;
-                let mut target_layer = 0usize;
-                for l_idx in (0..layers.len()).rev() {
-                    if l_idx < target_layer {
-                        break;
-                    }
-                    if !rects_overlap_f32(rect, layers[l_idx].union) {
-                        continue;
-                    }
-                    let mut diff_hit = false;
-                    let mut same_hit = false;
-                    for &member in &layers[l_idx].members {
-                        if rects_overlap_f32(rect, items[member].rect) {
-                            if items[member].bucket != bucket {
-                                diff_hit = true;
-                                break;
-                            }
-                            same_hit = true;
-                        }
-                    }
-                    if diff_hit {
-                        target_layer = l_idx + 1;
-                        break;
-                    }
-                    if same_hit {
-                        target_layer = target_layer.max(l_idx);
-                    }
-                }
-                items[idx].layer = target_layer as u32;
-                if target_layer == layers.len() {
-                    layers.push(BatchLayer {
-                        union: rect,
-                        members: vec![idx],
-                    });
-                } else {
-                    let u = &mut layers[target_layer].union;
-                    u[0] = u[0].min(rect[0]);
-                    u[1] = u[1].min(rect[1]);
-                    u[2] = u[2].max(rect[2]);
-                    u[3] = u[3].max(rect[3]);
-                    layers[target_layer].members.push(idx);
-                }
-            }
-
-            order.clear();
-            order.extend(chunk_start..chunk_end);
-            order.sort_unstable_by_key(|&i| (items[i].layer, items[i].bucket, items[i].orig));
-            for &i in &order {
-                let b = items[i].bucket;
-                if last_bucket != Some(b) {
-                    new_runs += 1;
-                    last_bucket = Some(b);
-                }
-                reordered_refs.push(items[i].item);
-            }
-        }
-
-        if new_runs < orig_runs {
-            any_reordered = true;
-            run_plans.push(RunPlan::Reordered(reordered_refs));
-        } else {
-            run_plans.push(RunPlan::Passthrough(run_start, run_end));
-        }
-    }
-
-    if !any_reordered {
-        return;
-    }
-
-    let old_steps = std::mem::take(&mut staged.steps);
-    let old_shapes = std::mem::take(&mut staged.shapes);
-    let old_tex_quads = std::mem::take(&mut staged.tex_quads);
-    staged.shapes.reserve(old_shapes.len());
-    staged.tex_quads.reserve(old_tex_quads.len());
-    staged.steps.reserve(old_steps.len());
-
-    let push_shape = |steps: &mut Vec<Step>, shapes: &mut Vec<record::Shape>, sh: record::Shape| {
-        let idx = shapes.len() as u32;
-        shapes.push(sh);
-        if let Some(Step::Shapes { first, count }) = steps.last_mut()
-            && *first + *count == idx
-        {
-            *count += 1;
-        } else {
-            steps.push(Step::Shapes {
-                first: idx,
-                count: 1,
-            });
-        }
-    };
-    let push_tex = |steps: &mut Vec<Step>,
-                    tex_quads: &mut Vec<record::TexQuad>,
-                    tq: record::TexQuad,
-                    image: &Arc<device::Image>,
-                    nearest: bool,
-                    content: u64| {
-        let idx = tex_quads.len() as u32;
-        tex_quads.push(tq);
-        if let Some(Step::TexQuads {
-            image: prev_img,
-            nearest: prev_nearest,
-            first,
-            count,
-            ..
-        }) = steps.last_mut()
-            && prev_img.view == image.view
-            && *prev_nearest == nearest
-            && *first + *count == idx
-        {
-            *count += 1;
-        } else {
-            steps.push(Step::TexQuads {
-                image: Arc::clone(image),
-                nearest,
-                first: idx,
-                count: 1,
-                content,
-            });
-        }
-    };
-
-    for plan in run_plans {
-        match plan {
-            RunPlan::Passthrough(start, end) => {
-                for step in &old_steps[start..end] {
-                    match step {
-                        Step::Shapes { first, count } => {
-                            let new_first = staged.shapes.len() as u32;
-                            let end_i = (*first + *count) as usize;
-                            staged
-                                .shapes
-                                .extend_from_slice(&old_shapes[*first as usize..end_i]);
-                            if *count > 0 {
-                                if let Some(Step::Shapes {
-                                    first: pf,
-                                    count: pc,
-                                }) = staged.steps.last_mut()
-                                    && *pf + *pc == new_first
-                                {
-                                    *pc += *count;
-                                } else {
-                                    staged.steps.push(Step::Shapes {
-                                        first: new_first,
-                                        count: *count,
-                                    });
-                                }
-                            }
-                        }
-                        Step::TexQuads {
-                            image,
-                            nearest,
-                            first,
-                            count,
-                            content,
-                        } => {
-                            let new_first = staged.tex_quads.len() as u32;
-                            let end_i = (*first + *count) as usize;
-                            staged
-                                .tex_quads
-                                .extend_from_slice(&old_tex_quads[*first as usize..end_i]);
-                            if *count > 0 {
-                                if let Some(Step::TexQuads {
-                                    image: pi,
-                                    nearest: pn,
-                                    first: pf,
-                                    count: pc,
-                                    ..
-                                }) = staged.steps.last_mut()
-                                    && pi.view == image.view
-                                    && *pn == *nearest
-                                    && *pf + *pc == new_first
-                                {
-                                    *pc += *count;
-                                } else {
-                                    staged.steps.push(Step::TexQuads {
-                                        image: Arc::clone(image),
-                                        nearest: *nearest,
-                                        first: new_first,
-                                        count: *count,
-                                        content: *content,
-                                    });
-                                }
-                            }
-                        }
-                        other => staged.steps.push(clone_step(other)),
-                    }
-                }
-            }
-            RunPlan::Reordered(refs) => {
-                for item in refs {
-                    match item {
-                        ItemRef::Shape(idx) => {
-                            push_shape(&mut staged.steps, &mut staged.shapes, old_shapes[idx as usize]);
-                        }
-                        ItemRef::TexQuad { idx, step_idx } => {
-                            let Step::TexQuads {
-                                image,
-                                nearest,
-                                content,
-                                ..
-                            } = &old_steps[step_idx]
-                            else {
-                                unreachable!("tex quad item references Step::TexQuads");
-                            };
-                            push_tex(
-                                &mut staged.steps,
-                                &mut staged.tex_quads,
-                                old_tex_quads[idx as usize],
-                                image,
-                                *nearest,
-                                *content,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
+    batch_direct::batch_direct_steps(staged, has_bindless);
 }
 
 #[cfg(test)]
@@ -8966,15 +10459,14 @@ fn cull_after_frosts_from_with_scratch(
             }
         };
     // Subtracts all covers in `above` from `bounds` (clamped to `target`).
-    // Returns `Some((_, 0))` if fully covered, `Some((pieces, len))` (1..=6
+    // Returns `Some((_, 0))` if fully covered, `Some((pieces, len))` (1..=24
     // rects on the stack) if the exposed pieces save at least
-    // `MIN_MATERIAL_SPARED` pixels (for example the 4 thin bevel border strips
-    // around a full-screen rounded glass shade), or `None` if nothing
-    // meaningful can be clipped.
+    // `MIN_MATERIAL_SPARED` (and at least 4096 px per piece), or `None` if
+    // nothing meaningful can be clipped.
     let clip_against = |above: &[[i32; 4]],
                         bounds: [i32; 4],
                         split: &mut RectSplitScratch|
-     -> Option<([[i32; 4]; 6], usize)> {
+     -> Option<([[i32; 4]; 24], usize)> {
         let clamped = record::pixels_intersect(bounds, target);
         if record::pixels_empty(clamped) || above.is_empty() {
             return None;
@@ -8983,7 +10475,7 @@ fn cull_after_frosts_from_with_scratch(
             .iter()
             .any(|&cover| record::pixels_contain(cover, clamped))
         {
-            return Some(([[0; 4]; 6], 0));
+            return Some(([[0; 4]; 24], 0));
         }
         if !above.iter().any(|&c| record::pixels_overlap(clamped, c)) {
             return None;
@@ -8999,11 +10491,11 @@ fn cull_after_frosts_from_with_scratch(
         subtract_sorted_holes_into(
             clamped.map(|v| v as f32),
             &mut split.holes,
-            8,
+            24,
             &mut split.pieces,
             &mut split.pieces_next,
         );
-        let mut out = [[0i32; 4]; 6];
+        let mut out = [[0i32; 4]; 24];
         let mut kept_count = 0usize;
         let mut kept_area = 0i64;
         for &p in &split.pieces {
@@ -9019,7 +10511,8 @@ fn cull_after_frosts_from_with_scratch(
         if kept_count == 0 {
             return Some((out, 0));
         }
-        if kept_count <= out.len() && rect_area(clamped) - kept_area >= MIN_MATERIAL_SPARED {
+        let min_spared = MIN_MATERIAL_SPARED.max(kept_count as i64 * 4096);
+        if kept_count <= out.len() && rect_area(clamped) - kept_area >= min_spared {
             return Some((out, kept_count));
         }
         None
@@ -9149,10 +10642,21 @@ fn cull_after_frosts_from_with_scratch(
                             push_cover(above, cover);
                         }
                     }
-                } else if glass.is_opaque_flat()
-                    && let Some(cover) = staged.flat_covers[material.record as usize]
-                {
-                    push_cover(above, cover);
+                } else if glass.is_opaque_flat() {
+                    let mut pushed = false;
+                    for cover in glass
+                        .opaque_inscribed_rects(&staged.clips, &staged.edges, size)
+                        .into_iter()
+                        .flatten()
+                    {
+                        push_cover(above, cover);
+                        pushed = true;
+                    }
+                    if !pushed
+                        && let Some(cover) = staged.flat_covers[material.record as usize]
+                    {
+                        push_cover(above, cover);
+                    }
                 }
                 kept.push(Step::Material(material));
             }
@@ -9282,6 +10786,7 @@ fn fold_glass_flat_overlays_from_with_scratch(
             new_steps.push(step);
             continue;
         }
+        let mut full_glass_fold: Option<(u32, [f32; 4], [f32; 4], ClipSpan, [f32; 4])> = None;
         let mut flat_fold: Option<(u32, [i32; 4])> = None;
         if let Step::Material(mat) = &step
             && mat.window.is_none()
@@ -9289,19 +10794,125 @@ fn fold_glass_flat_overlays_from_with_scratch(
             && mat.visible.is_empty()
         {
             let g = &staged.glasses[mat.record as usize];
-            if g.is_opaque_flat()
-                && !g.has_overlay()
-                && let Some(fr) = staged.flat_covers[mat.record as usize]
-                && (i64::from(fr[2] - fr[0]) * i64::from(fr[3] - fr[1])) >= 64 * 64
-            {
-                flat_fold = Some((mat.record, fr));
+            if g.is_opaque_flat() && !g.has_overlay() {
+                if g.is_mode_glass()
+                    && let Some((g_rect, g_radii)) = g.target_glass_shape()
+                {
+                    full_glass_fold =
+                        Some((mat.record, g_rect, g_radii, g.clip_span(), g.quad_bounds()));
+                }
+                if let Some(fr) = staged.flat_covers[mat.record as usize]
+                    && (i64::from(fr[2] - fr[0]) * i64::from(fr[3] - fr[1])) >= 64 * 64
+                {
+                    flat_fold = Some((mat.record, fr));
+                }
             }
         }
         new_steps.push(step);
-        let Some((record, flat_rect)) = flat_fold else {
+        if full_glass_fold.is_none() && flat_fold.is_none() {
+            continue;
+        }
+        let Some(&(_, Step::Shapes { first, count })) = iter.peek() else {
             continue;
         };
-        let Some(&(_, Step::Shapes { first, count })) = iter.peek() else {
+        // Full-glass overlay fold: when the first overlapping shape after a
+        // standalone `MODE_GLASS` is a matching translucent AA filled RRect
+        // with identical clips, fold it directly into `Glass.overlay`
+        // (`FEATURE_OVERLAY`, mathematically identical pixel-for-pixel
+        // including the 1px AA edge), eliminating the entire Shape draw.
+        if let Some((record, g_rect, g_radii, g_clips, g_quad)) = full_glass_fold {
+            let g_bounds = record::pixels_intersect(
+                [
+                    g_quad[0].floor() as i32 - 1,
+                    g_quad[1].floor() as i32 - 1,
+                    g_quad[2].ceil() as i32 + 1,
+                    g_quad[3].ceil() as i32 + 1,
+                ],
+                target,
+            );
+            let upright = m[1] == 0.0 && m[3] == 0.0 && m[6] == 0.0 && m[7] == 0.0 && m[8] == 1.0;
+            if upright && !record::pixels_empty(g_bounds) {
+                let (sx, sy) = (m[0].abs(), m[4].abs());
+                let mut matched_full: Option<(u32, [f32; 4])> = None;
+                for si in first..first + count {
+                    let sh = staged.shapes[si as usize];
+                    if sh.quad == [0.0; 4] {
+                        continue;
+                    }
+                    let (bf, bi) = scene_quad_to_target(&staged.output_from_scene, sh.quad);
+                    let b = record::pixels_intersect(bi, target);
+                    if !record::pixels_overlap(b, g_bounds) {
+                        continue;
+                    }
+                    // First shape overlapping this glass: fold if it is a
+                    // matching translucent filled RRect (AA or non-AA clipped
+                    // by the glass's own rounded boundary) with equivalent
+                    // remaining clips.
+                    let sh_scene_radii = [
+                        [sh.radii_top[0], sh.radii_top[1]],
+                        [sh.radii_top[2], sh.radii_top[3]],
+                        [sh.radii_bottom[0], sh.radii_bottom[1]],
+                        [sh.radii_bottom[2], sh.radii_bottom[3]],
+                    ];
+                    let g_clip_slice = &staged.clips
+                        [g_clips.first as usize..(g_clips.first + g_clips.count) as usize];
+                    let sh_clip_slice = &staged.clips
+                        [sh.aux[0] as usize..(sh.aux[0] + sh.flags[1]) as usize];
+                    let clips_match = sh_clip_slice
+                        .iter()
+                        .filter(|cl| !cl.encloses_scene_rrect(sh.rect, sh_scene_radii))
+                        .eq(g_clip_slice.iter());
+                    let a = sh.effective_alpha();
+                    if sh.flags[0] == record::SHAPE_KIND_RRECT
+                        && sh.flags[2] == 0
+                        && sh.params0[0] <= 0.0
+                        && clips_match
+                        && a > 0.0
+                        && a < 1.0 - 1e-4
+                    {
+                        let (sh_rect, _) = scene_quad_to_target(&staged.output_from_scene, sh.rect);
+                        let rect_matches = (0..4).all(|k| (sh_rect[k] - g_rect[k]).abs() <= 0.15);
+                        let target_f = [0.0, 0.0, size.0 as f32, size.1 as f32];
+                        let quad_covered = record::intersect(bf, target_f)
+                            .is_some_and(|bf_vis| {
+                                (0..4).all(|k| (bf_vis[k] - g_quad[k]).abs() <= 1.5)
+                            });
+                        let mut sh_radii = [
+                            [sh.radii_top[0] * sx, sh.radii_top[1] * sy],
+                            [sh.radii_top[2] * sx, sh.radii_top[3] * sy],
+                            [sh.radii_bottom[0] * sx, sh.radii_bottom[1] * sy],
+                            [sh.radii_bottom[2] * sx, sh.radii_bottom[3] * sy],
+                        ];
+                        if m[0] < 0.0 {
+                            sh_radii.swap(0, 1);
+                            sh_radii.swap(3, 2);
+                        }
+                        if m[4] < 0.0 {
+                            sh_radii.swap(0, 3);
+                            sh_radii.swap(1, 2);
+                        }
+                        let radii_match = sh_radii
+                            .into_iter()
+                            .zip(g_radii)
+                            .all(|([rx, ry], gr)| (rx - gr).abs() <= 0.15 && (ry - gr).abs() <= 0.15);
+                        if rect_matches && quad_covered && radii_match {
+                            let op = sh.params0[3];
+                            matched_full = Some((
+                                si,
+                                [sh.color[0] * op, sh.color[1] * op, sh.color[2] * op, a],
+                            ));
+                        }
+                    }
+                    break;
+                }
+                if let Some((si, premul)) = matched_full {
+                    staged.glasses[record as usize].set_overlay(premul);
+                    staged.shapes[si as usize].quad = [0.0; 4];
+                    continue;
+                }
+            }
+        }
+        let Some((record, flat_rect)) = flat_fold else {
             continue;
         };
         let mut folded_at: Option<(u32, bool, [f32; 4])> = None;
@@ -9401,24 +11012,26 @@ fn fold_glass_flat_overlays_from_with_scratch(
 /// [`plan_direct_source_frosts_from`] without a hardware underlay.
 #[cfg(test)]
 fn plan_direct_source_frosts(staged: &mut Staged, size: (u32, u32)) {
-    plan_direct_source_frosts_with(staged, size, None, true);
+    plan_direct_source_frosts_with(staged, size, None, true, true);
 }
 
 /// Identifies fresh compute frosts whose entire read region sits directly over
 /// a single opaque upright client window (or opaque texture/slice draw) with
-/// no intervening draws, shapes, or materials overlapping `plan.region`.
+/// no intervening draws, shapes, or materials overlapping `plan.region` (other
+/// than uniform translucent dim scrims peeled into `Glass`'s frost affine).
 ///
 /// Marks `m.direct_source = Some(...)` so `frost_downsample.comp` /
 /// `frost_fused.comp` sample the client/source image directly without drawing
 /// it to the render target or backdrop buffer first. With a hardware
 /// `underlay` (`(split_step, image)`), a frost at or above `split_step` that
 /// finds nothing in between samples the baked underlay image instead.
+#[cfg(test)]
 fn plan_direct_source_frosts_from(
     staged: &mut Staged,
     size: (u32, u32),
     underlay: Option<(usize, &Arc<Image>)>,
 ) {
-    plan_direct_source_frosts_with(staged, size, underlay, true);
+    plan_direct_source_frosts_with(staged, size, underlay, true, true);
 }
 
 fn plan_direct_source_frosts_with(
@@ -9426,6 +11039,7 @@ fn plan_direct_source_frosts_with(
     size: (u32, u32),
     underlay: Option<(usize, &Arc<Image>)>,
     require_frost: bool,
+    allow_dim: bool,
 ) {
     for step in &mut staged.steps {
         if let Step::Material(m) = step {
@@ -9435,6 +11049,7 @@ fn plan_direct_source_frosts_with(
     if staged.glasses.is_empty() {
         return;
     }
+    let axis_aligned = is_axis_aligned(&staged.output_from_scene);
     let target = [0, 0, size.0 as i32, size.1 as i32];
     let scene_from_target = staged.output_from_scene.inverse().map(|m| {
         [
@@ -9446,7 +11061,7 @@ fn plan_direct_source_frosts_with(
     let step_count = staged.steps.len();
     let underlay_split = underlay.map_or(0, |(split, _)| split);
     for m_idx in 0..step_count {
-        let region = match &staged.steps[m_idx] {
+        let (m_record, region, can_peel_dim) = match &staged.steps[m_idx] {
             Step::Material(m)
                 if m.fresh
                     && m.frozen.is_none()
@@ -9454,7 +11069,16 @@ fn plan_direct_source_frosts_with(
                     && (!require_frost || m.frost.is_some())
                     && material::uses_fused_compute(&m.plan) =>
             {
-                m.plan.region
+                let peel = allow_dim
+                    && axis_aligned
+                    && m.window.is_none()
+                    && staged
+                        .backdrop_tokens
+                        .get(m.record as usize)
+                        .copied()
+                        .flatten()
+                        .is_none();
+                (m.record, m.plan.region, peel)
             }
             _ => continue,
         };
@@ -9467,6 +11091,7 @@ fn plan_direct_source_frosts_with(
             0
         };
         let mut found: Option<DirectFrostSource> = None;
+        let mut peeled_dim = DimTransform::IDENTITY;
         let mut blocked = false;
         'scan: for prev_idx in (min_scan..m_idx).rev() {
             match &staged.steps[prev_idx] {
@@ -9479,16 +11104,46 @@ fn plan_direct_source_frosts_with(
                     }
                 }
                 Step::Shapes { first, count } => {
-                    for si in *first..*first + *count {
+                    for si in (*first..*first + *count).rev() {
                         let sh = &staged.shapes[si as usize];
                         if sh.quad == [0.0; 4] {
                             continue;
                         }
                         let (_, bi) = scene_quad_to_target(&staged.output_from_scene, sh.quad);
-                        if record::pixels_overlap(record::pixels_intersect(bi, target), region) {
-                            blocked = true;
-                            break 'scan;
+                        if !record::pixels_overlap(record::pixels_intersect(bi, target), region) {
+                            continue;
                         }
+                        if can_peel_dim && sh.is_flat_solid_rect() {
+                            let a = sh.effective_alpha().clamp(0.0, 1.0);
+                            let op = sh.params0[3].clamp(0.0, 1.0);
+                            let bias = [sh.color[0] * op, sh.color[1] * op, sh.color[2] * op];
+                            if a <= 0.5
+                                && peeled_dim.scale * (1.0 - a) >= 0.5
+                                && bias[0] >= 0.0
+                                && bias[1] >= 0.0
+                                && bias[2] >= 0.0
+                                && bias[0] <= a + 1e-6
+                                && bias[1] <= a + 1e-6
+                                && bias[2] <= a + 1e-6
+                                && let Some(inner_scene) = record::intersect(sh.rect, sh.quad)
+                                && record::pixels_contain(
+                                    scene_rect_inner_cover(
+                                        &staged.output_from_scene,
+                                        inner_scene,
+                                        target,
+                                    ),
+                                    region,
+                                )
+                            {
+                                peeled_dim = peeled_dim.over(DimTransform {
+                                    scale: 1.0 - a,
+                                    bias,
+                                });
+                                continue;
+                            }
+                        }
+                        blocked = true;
+                        break 'scan;
                     }
                 }
                 Step::TexQuads { first, count, .. } => {
@@ -9559,10 +11214,29 @@ fn plan_direct_source_frosts_with(
                 force_opaque: true,
             });
         }
-        if let Some(src) = found
-            && let Step::Material(m) = &mut staged.steps[m_idx]
-        {
-            m.direct_source = Some(src);
+        if let Some(src) = found {
+            if let Step::Material(m) = &mut staged.steps[m_idx] {
+                m.direct_source = Some(src);
+            }
+            if !peeled_dim.approx_eq(DimTransform::IDENTITY) {
+                staged.glasses[m_record as usize]
+                    .set_frost_affine(peeled_dim.scale, peeled_dim.bias);
+                for step in &staged.steps[m_idx + 1..] {
+                    if let Step::Material(other) = step
+                        && other.shared_with_leader == Some(m_record)
+                    {
+                        staged.glasses[other.record as usize]
+                            .set_frost_affine(peeled_dim.scale, peeled_dim.bias);
+                    }
+                }
+                if let Some(meta) = staged
+                    .frost_meta
+                    .get_mut(m_record as usize)
+                    .and_then(Option::as_mut)
+                {
+                    meta.dim = DimTransform::IDENTITY;
+                }
+            }
         }
     }
 }
@@ -10016,6 +11690,160 @@ fn plan_chained_frosts_with(
     }
 }
 
+/// Reuses cached chained frosts across frames when their parent frost and flat
+/// shading did not change (even if the parent sheet slid or resized), and
+/// expands a chained group frost once to match a full-screen parent frost so
+/// sliding tiles reuse one screen-space chained frost with zero reallocations.
+fn resolve_cached_chained_frosts(
+    state: &State,
+    gpu: &Gpu,
+    staged: &mut Staged,
+    size: (u32, u32),
+    min_step: usize,
+) -> Result<(), String> {
+    let full_region = [0, 0, size.0 as i32, size.1 as i32];
+    let step_count = staged.steps.len();
+    for child_idx in min_step..step_count {
+        let (child_record, child_plan, chain) = match &staged.steps[child_idx] {
+            Step::Material(m) if m.fresh && m.frost.is_some() => match m.chain_from {
+                Some(chain) => (m.record, m.plan, chain),
+                None => continue,
+            },
+            _ => continue,
+        };
+        let (parent_record, parent_plan, parent_made, parent_fresh) =
+            match &staged.steps[chain.parent_step] {
+                Step::Material(p) => (p.record, p.plan, p.made, p.fresh),
+                _ => continue,
+            };
+        let parent_glass = &staged.glasses[parent_record as usize];
+        let mut parent_flat = parent_glass.flat_pass();
+        if let Some(&ov) = staged.flat_overlays.get(parent_record as usize)
+            && ov[3] > 0.0
+        {
+            parent_flat.overlay = ov;
+        }
+        let mut h = record::FastHasher::new();
+        h.write_u64(parent_made);
+        record::hash_f32_slice(&parent_glass.frost_map(), &mut h);
+        record::hash_f32_slice(&parent_flat.frost_limits, &mut h);
+        record::hash_f32_slice(&parent_flat.color_r, &mut h);
+        record::hash_f32_slice(&parent_flat.color_g, &mut h);
+        record::hash_f32_slice(&parent_flat.color_b, &mut h);
+        record::hash_f32_slice(&parent_flat.overlay, &mut h);
+        record::hash_f32_slice(&[parent_flat.mat_op, parent_flat.op], &mut h);
+        h.write_u32(parent_flat.apply_color);
+        record::hash_f32_slice(&chain.extra_overlay, &mut h);
+        h.write_u32(child_plan.halvings);
+        record::hash_f32_slice(&child_plan.sigma, &mut h);
+        record::hash_f32_slice(&child_plan.radius, &mut h);
+        let chain_fp = h.finish();
+
+        let cache_key = staged
+            .frost_meta
+            .get(child_record as usize)
+            .and_then(|m| m.as_ref())
+            .map_or(FrostKey::Record(child_record), |m| m.cache_key);
+        let cached = state.frosts.get(&(staged.view_id, cache_key));
+
+        if !parent_fresh
+            && let Some(cached) = cached
+            && !cached.stale
+            && cached.chained_key == Some(chain_fp)
+            && cached.plan.covers(&child_plan)
+        {
+            let frost = Arc::clone(&cached.frost);
+            let cached_plan = cached.plan;
+            let cached_made = cached.made;
+            let storage = frost.last_storage();
+            staged.glasses[child_record as usize].place_frost(&cached_plan, storage);
+            if let Step::Material(m) = &mut staged.steps[child_idx] {
+                m.plan = cached_plan;
+                m.frost = Some(Arc::clone(&frost));
+                m.fresh = false;
+                m.chain_from = None;
+                m.below = cached.below;
+                m.made = cached_made;
+            }
+            for step in &mut staged.steps[child_idx + 1..] {
+                if let Step::Material(other) = step
+                    && other.shared_with_leader == Some(child_record)
+                {
+                    staged.glasses[other.record as usize].place_frost(&cached_plan, storage);
+                    other.plan = cached_plan;
+                    other.frost = Some(Arc::clone(&frost));
+                    other.fresh = false;
+                    other.made = cached_made;
+                }
+            }
+            if let Some(meta) = staged
+                .frost_meta
+                .get_mut(child_record as usize)
+                .and_then(Option::as_mut)
+            {
+                meta.below_snapshot = Arc::clone(&cached.below_snapshot);
+                meta.dim = cached.dim;
+                meta.glass_hash = cached.glass_hash;
+                meta.chained_key = Some(chain_fp);
+            }
+            continue;
+        }
+
+        // Expand a chained group frost (or repeating chained frost) once to the
+        // parent's full-screen region so sliding children reuse one cached
+        // chained frost across the entire animation without reallocating.
+        let want_expand = child_plan.halvings >= 2
+            && parent_plan.region == full_region
+            && child_plan.region != full_region
+            && (matches!(cache_key, FrostKey::Group(_))
+                || cached.is_some_and(|c| !c.stale && c.chained_key == Some(chain_fp)));
+        if want_expand
+            && let Some(whole_plan) = child_plan.with_region(full_region, size)
+            && whole_plan.covers(&child_plan)
+            && material::uses_chain_compute(&whole_plan)
+        {
+            let p_cov = parent_plan.covered();
+            let c_cov = whole_plan.covered();
+            if p_cov[0] <= c_cov[0] + 1e-3
+                && p_cov[1] <= c_cov[1] + 1e-3
+                && p_cov[2] >= c_cov[2] - 1e-3
+                && p_cov[3] >= c_cov[3] - 1e-3
+            {
+                let frost = match cached {
+                    Some(c) if c.frost.fits(&whole_plan) => Arc::clone(&c.frost),
+                    _ => {
+                        staged.frosts_allocated += 1;
+                        Arc::new(Frost::with_room(gpu, whole_plan)?)
+                    }
+                };
+                let storage = frost.last_storage();
+                staged.glasses[child_record as usize].place_frost(&whole_plan, storage);
+                if let Step::Material(m) = &mut staged.steps[child_idx] {
+                    m.plan = whole_plan;
+                    m.frost = Some(Arc::clone(&frost));
+                }
+                for step in &mut staged.steps[child_idx + 1..] {
+                    if let Step::Material(other) = step
+                        && other.shared_with_leader == Some(child_record)
+                    {
+                        staged.glasses[other.record as usize].place_frost(&whole_plan, storage);
+                        other.plan = whole_plan;
+                        other.frost = Some(Arc::clone(&frost));
+                    }
+                }
+            }
+        }
+        if let Some(meta) = staged
+            .frost_meta
+            .get_mut(child_record as usize)
+            .and_then(Option::as_mut)
+        {
+            meta.chained_key = Some(chain_fp);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod retained_scene_tests {
     use super::*;
@@ -10046,19 +11874,23 @@ mod retained_scene_tests {
         staged.clients.push(sampled);
         staged.tracked_clients.push(TrackedClientSpec {
             scene_texture_id: 42,
-            sampled_texture_id: 42,
             bounds,
+            scene_from_texture: Matrix3::IDENTITY,
             target_bounds: [0, 0, 400, 300],
             draw_index: 0,
-            image_ptr: 0x1000,
             size: (2, 2),
             placement,
-            opaque: true,
-            ycbcr: false,
             grade: record::ClientGrade::None,
             look: None,
-            generation: 1,
-            backing,
+            unseen_textures: Vec::new(),
+            kind: TrackedClientKind::Single {
+                sampled_texture_id: 42,
+                image_ptr: 0x1000,
+                opaque: true,
+                ycbcr: false,
+                generation: 1,
+                backing,
+            },
         });
         staged
     }
@@ -10078,10 +11910,11 @@ mod retained_scene_tests {
         converted.converted = 1;
         assert!(!RetainedScene::is_eligible(&converted));
 
-        // Layered multi-surface native windows are disqualified.
+        // Layered multi-surface native windows are eligible for pure-Vulkan
+        // retained replay without waking Flutter.
         let mut layered = eligible_staged_scene();
         layered.layered = 1;
-        assert!(!RetainedScene::is_eligible(&layered));
+        assert!(RetainedScene::is_eligible(&layered));
 
         // Direct-drawn textured quads (e.g. status bar glyphs/icons) are
         // eligible for zero-Flutter scene retention via refcounted Arc<Image>.
@@ -10119,6 +11952,16 @@ mod retained_scene_tests {
         credited.credits.push(sample_shm_client(99, 1));
         assert!(!RetainedScene::is_eligible(&credited));
 
+        // Unseen subsurfaces tracked on a client (such as a covered carrier or
+        // hidden placeholder surface) stay eligible once credited 1-to-1.
+        let mut unseen_tracked = eligible_staged_scene();
+        unseen_tracked.tracked_clients[0].unseen_textures.push(99);
+        unseen_tracked.credits.push(sample_shm_client(99, 1));
+        assert!(RetainedScene::is_eligible(&unseen_tracked));
+        // An additional untracked credit still disqualifies retention.
+        unseen_tracked.credits.push(sample_shm_client(100, 1));
+        assert!(!RetainedScene::is_eligible(&unseen_tracked));
+
         // Scenes with no client textures have nothing to replay.
         let mut no_clients = eligible_staged_scene();
         no_clients.clients.clear();
@@ -10133,6 +11976,274 @@ mod retained_scene_tests {
         assert!(RetainedScene::is_eligible(&with_shapes));
     }
 
+    fn dummy_direct_dmabuf(width: u32, height: u32) -> Dmabuf {
+        use smithay::backend::allocator::dmabuf::DmabufFlags;
+        let mut builder = Dmabuf::builder(
+            (width as i32, height as i32),
+            Fourcc::Xrgb8888,
+            Modifier::Linear,
+            DmabufFlags::empty(),
+        );
+        let fd: std::os::fd::OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
+        assert!(builder.add_plane(fd, 0, width * 4));
+        builder.build().expect("dummy dmabuf")
+    }
+
+    fn dummy_direct(
+        size: (u32, u32),
+        overlay: Option<[i32; 4]>,
+        strip: Option<[i32; 4]>,
+        underlay: Option<(usize, u64)>,
+        transparent: bool,
+    ) -> plane_candidates::Direct {
+        plane_candidates::Direct {
+            buffer: plane_candidates::PlaneBuffer {
+                dmabuf: dummy_direct_dmabuf(size.0, size.1),
+                guard: None,
+                source: [0.0, 0.0, size.0 as f32, size.1 as f32],
+                target: [0, 0, size.0 as i32, size.1 as i32],
+                ycbcr: None,
+            },
+            overlay,
+            overlay_extra: None,
+            strip,
+            output_height: size.1,
+            transparent,
+            cover: 0,
+            cover_layer: None,
+            cover_over_material: false,
+            key: None,
+            band_keys: [None; plane_candidates::MAX_OVERLAY_BANDS],
+            kept: false,
+            underlay,
+            underlay_baked: false,
+            held: None,
+        }
+    }
+
+    #[test]
+    fn eligibility_distinguishes_direct_bypass_strip_and_underlay() {
+        let size = (400, 300);
+        let whole = [0, 0, 400, 300];
+        let strip_rect = [0, 260, 400, 300];
+
+        // Bare client direct scanout belongs to Track 3A direct bypass, not retained replay.
+        let mut bare = eligible_staged_scene();
+        bare.direct = Some(dummy_direct(size, None, None, None, false));
+        assert!(!RetainedScene::is_eligible(&bare));
+
+        // Client + static overlay direct scanout also belongs to direct bypass.
+        let mut client_overlay = eligible_staged_scene();
+        client_overlay.direct = Some(dummy_direct(size, Some(strip_rect), None, None, true));
+        assert!(!RetainedScene::is_eligible(&client_overlay));
+
+        // Inset backing strip + overlay is eligible for retained replay.
+        let mut strip = eligible_staged_scene();
+        strip.direct = Some(dummy_direct(
+            size,
+            Some(strip_rect),
+            Some(strip_rect),
+            None,
+            true,
+        ));
+        assert!(RetainedScene::is_eligible(&strip));
+
+        // Hardware static underlay + transparent single overlay is eligible for retained replay.
+        let mut underlay = eligible_staged_scene();
+        underlay.direct = Some(dummy_direct(
+            size,
+            Some(whole),
+            None,
+            Some((1, 0xCAFE_BABEu64)),
+            true,
+        ));
+        assert!(RetainedScene::is_eligible(&underlay));
+
+        // Malformed underlays (no overlay, opaque overlay, extra band, or strip hybrid) reject.
+        let mut ul_no_overlay = eligible_staged_scene();
+        ul_no_overlay.direct = Some(dummy_direct(size, None, None, Some((1, 0xCAFE)), true));
+        assert!(!RetainedScene::is_eligible(&ul_no_overlay));
+
+        let mut ul_opaque = eligible_staged_scene();
+        ul_opaque.direct = Some(dummy_direct(
+            size,
+            Some(whole),
+            None,
+            Some((1, 0xCAFE)),
+            false,
+        ));
+        assert!(!RetainedScene::is_eligible(&ul_opaque));
+
+        let mut ul_extra = eligible_staged_scene();
+        let mut extra_direct = dummy_direct(size, Some(whole), None, Some((1, 0xCAFE)), true);
+        extra_direct.overlay_extra = Some([0, 0, 64, 32]);
+        ul_extra.direct = Some(extra_direct);
+        assert!(!RetainedScene::is_eligible(&ul_extra));
+
+        let mut ul_strip_hybrid = eligible_staged_scene();
+        ul_strip_hybrid.direct = Some(dummy_direct(
+            size,
+            Some(whole),
+            Some(strip_rect),
+            Some((1, 0xCAFE)),
+            true,
+        ));
+        assert!(!RetainedScene::is_eligible(&ul_strip_hybrid));
+    }
+
+    #[test]
+    fn underlay_state_matches_enforces_size_baked_key_and_active_epoch() {
+        let size = (1920, 1080);
+        let split = 2;
+        let key = 0xDEAD_BEEF_1234_5678u64;
+
+        // Exact match passes.
+        assert!(underlay_state_matches(
+            Some(size),
+            Some((key, 10)),
+            Some((split, key, 1)),
+            size,
+            split,
+            key
+        ));
+
+        // Missing or resized underlay image fails.
+        assert!(!underlay_state_matches(
+            None,
+            Some((key, 10)),
+            Some((split, key, 1)),
+            size,
+            split,
+            key
+        ));
+        assert!(!underlay_state_matches(
+            Some((1280, 720)),
+            Some((key, 10)),
+            Some((split, key, 1)),
+            size,
+            split,
+            key
+        ));
+
+        // Missing or stale baked key fails.
+        assert!(!underlay_state_matches(
+            Some(size),
+            None,
+            Some((split, key, 1)),
+            size,
+            split,
+            key
+        ));
+        assert!(!underlay_state_matches(
+            Some(size),
+            Some((key ^ 1, 10)),
+            Some((split, key, 1)),
+            size,
+            split,
+            key
+        ));
+
+        // Missing active epoch, mismatched split_step, or mismatched epoch key fails.
+        assert!(!underlay_state_matches(
+            Some(size),
+            Some((key, 10)),
+            None,
+            size,
+            split,
+            key
+        ));
+        assert!(!underlay_state_matches(
+            Some(size),
+            Some((key, 10)),
+            Some((split + 1, key, 1)),
+            size,
+            split,
+            key
+        ));
+        assert!(!underlay_state_matches(
+            Some(size),
+            Some((key, 10)),
+            Some((split, key ^ 2, 1)),
+            size,
+            split,
+            key
+        ));
+    }
+
+    #[test]
+    fn partly_drawn_underlay_keeps_underlay_retained_while_partly_drawn_and_unaccount_drop_it() {
+        let lut = test_lut();
+        let size = (400, 300);
+        let whole = [0, 0, 400, 300];
+        let strip_rect = [0, 260, 400, 300];
+        let key = 0x55AA_55AAu64;
+
+        let make_underlay_retained = |view_id: i64| {
+            let mut r = populated_retained_scene(view_id, 55, &lut);
+            r.size = size;
+            r.direct = Some(RetainedDirect {
+                kind: RetainedDirectKind::Underlay {
+                    split_step: 1,
+                    underlay_key: key,
+                },
+                serial: 3,
+                template: dummy_direct(size, Some(whole), None, Some((1, key)), true),
+            });
+            r
+        };
+        let make_strip_retained = |view_id: i64| {
+            let mut r = populated_retained_scene(view_id, 56, &lut);
+            r.size = size;
+            r.direct = Some(RetainedDirect {
+                kind: RetainedDirectKind::Strip {
+                    cover_client_idx: 0,
+                    cover_layer_idx: None,
+                },
+                serial: 4,
+                template: dummy_direct(size, Some(strip_rect), Some(strip_rect), None, true),
+            });
+            r
+        };
+
+        let mut state = State::default();
+        state.underlay_active_epoch.insert(-1, (1, key, 7));
+        state.underlay_overlay_epoch.insert(10, (-1, 7));
+        state.set_retained(-1, Some(make_underlay_retained(-1)));
+
+        // `partly_drawn_underlay` retains the underlay scene and active epoch.
+        state.partly_drawn_underlay(-1);
+        assert!(state.retained.contains_key(&-1));
+        assert_eq!(state.underlay_active_epoch.get(&-1), Some(&(1, key, 7)));
+
+        // Non-underlay `partly_drawn` drops an underlay retained scene and clears its epoch.
+        state.partly_drawn(-1);
+        assert!(!state.retained.contains_key(&-1));
+        assert!(!state.underlay_active_epoch.contains_key(&-1));
+        assert!(state.underlay_overlay_epoch.is_empty());
+
+        // Conversely, `partly_drawn` keeps a Strip retained scene, whereas
+        // `partly_drawn_underlay` drops a Strip retained scene.
+        state.set_retained(-2, Some(make_strip_retained(-2)));
+        state.partly_drawn(-2);
+        assert!(state.retained.contains_key(&-2));
+        state.partly_drawn_underlay(-2);
+        assert!(!state.retained.contains_key(&-2));
+
+        // `unaccount` always drops an underlay retained scene and clears underlay epochs.
+        state.underlay_active_epoch.insert(-3, (1, key, 9));
+        state.underlay_overlay_epoch.insert(11, (-3, 9));
+        state.set_retained(-3, Some(make_underlay_retained(-3)));
+        state.unaccount(-3);
+        assert!(!state.retained.contains_key(&-3));
+        assert!(!state.underlay_active_epoch.contains_key(&-3));
+        assert!(state.underlay_overlay_epoch.is_empty());
+
+        // Without an imported underlay image in `state.underlays`, `underlay_replay_valid` is false.
+        state.underlay_baked.insert(-4, (key, 1));
+        state.underlay_active_epoch.insert(-4, (1, key, 1));
+        assert!(!state.underlay_replay_valid(-4, size, 1, key));
+    }
+
     #[test]
     fn retained_client_tracks_direct_and_native_window_textures() {
         let sampled = sample_shm_client(55, 2);
@@ -10145,18 +12256,22 @@ mod retained_scene_tests {
         let merged_id = (1_i64 << 62) | 55;
         let client = RetainedClient {
             scene_texture_id: merged_id,
-            sampled_texture_id: 55,
             bounds,
+            scene_from_texture: Matrix3::IDENTITY,
             target_bounds: [10, 20, 210, 120],
             visible: true,
             size: (2, 2),
             placement: Placement::new(bounds, (2, 2), None).expect("placement"),
-            opaque: true,
-            ycbcr: false,
             grade: record::ClientGrade::None,
             look: None,
-            last_generation: 2,
-            last_backing: Backing::of(&sampled.source),
+            unseen_textures: Vec::new(),
+            kind: RetainedClientKind::Single {
+                sampled_texture_id: 55,
+                opaque: true,
+                ycbcr: false,
+                last_generation: 2,
+                last_backing: Backing::of(&sampled.source),
+            },
         };
         let retained = RetainedScene {
             id: 1,
@@ -10202,6 +12317,106 @@ mod retained_scene_tests {
         // A dirty missing texture (by scene or surface ID) forces Flutter fallback.
         assert!(!retained.tracks_all_textures(&[55, (1_i64 << 62) | 88]));
         assert!(!retained.tracks_all_textures(&[55, 88]));
+
+        // A layered native window tracks its window ID plus every kept layer's
+        // surface texture ID (such as Firefox's root SHM and WebRender DMA-BUF).
+        let child = sample_shm_client(58, 3);
+        let layered_client = RetainedClient {
+            scene_texture_id: merged_id,
+            bounds,
+            scene_from_texture: Matrix3::IDENTITY,
+            target_bounds: [10, 20, 210, 120],
+            visible: true,
+            size: (2, 2),
+            placement: Placement::new(bounds, (2, 2), None).expect("placement"),
+            grade: record::ClientGrade::None,
+            look: None,
+            unseen_textures: vec![61, 62],
+            kind: RetainedClientKind::Layered {
+                total_layers: 2,
+                kept: [true, true, false, false],
+                layers: vec![
+                    RetainedLayerState {
+                        sampled_texture_id: 55,
+                        quad: [0.0, 0.0, 2.0, 2.0],
+                        uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                        limits: [0.0, 0.0, 1.0, 1.0],
+                        opacity: 1.0,
+                        grade: record::ClientGrade::None,
+                        size: (2, 2),
+                        target_bounds: [0, 0, 2, 2],
+                        opaque: false,
+                        ycbcr: false,
+                        planes: None,
+                        last_generation: 2,
+                        last_backing: Backing::of(&sampled.source),
+                    },
+                    RetainedLayerState {
+                        sampled_texture_id: 58,
+                        quad: [0.0, 0.0, 2.0, 2.0],
+                        uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                        limits: [0.0, 0.0, 1.0, 1.0],
+                        opacity: 1.0,
+                        grade: record::ClientGrade::None,
+                        size: (2, 2),
+                        target_bounds: [0, 0, 2, 2],
+                        opaque: false,
+                        ycbcr: false,
+                        planes: None,
+                        last_generation: 3,
+                        last_backing: Backing::of(&child.source),
+                    },
+                ],
+            },
+        };
+        assert!(layered_client.tracks_texture(merged_id));
+        assert!(layered_client.tracks_texture(55));
+        assert!(layered_client.tracks_texture(58));
+        assert!(layered_client.tracks_texture(61));
+        assert!(layered_client.tracks_texture(62));
+        assert!(!layered_client.tracks_texture(99));
+    }
+
+    #[test]
+    fn layers_cover_whole_recognizes_tiling_opaque_pairs() {
+        let uv = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        let limits = [0.0, 0.0, 1.0, 1.0];
+        let layer = |quad: [f32; 4], opacity: f32| record::Layer {
+            quad,
+            uv,
+            limits,
+            opacity,
+        };
+        let size = (1220, 2712);
+        // Single full-window opaque layer covers whole.
+        assert!(layers_cover_whole(
+            &[(true, layer([0.0, 0.0, 1220.0, 2712.0], 1.0))],
+            size,
+        ));
+        // Two vertically tiling opaque layers (top chrome + WebRender page) cover whole.
+        assert!(layers_cover_whole(
+            &[
+                (true, layer([0.0, 0.0, 1220.0, 190.0], 1.0)),
+                (true, layer([0.0, 190.0, 1220.0, 2712.0], 1.0)),
+            ],
+            size,
+        ));
+        // Gap between the two layers does not cover whole.
+        assert!(!layers_cover_whole(
+            &[
+                (true, layer([0.0, 0.0, 1220.0, 180.0], 1.0)),
+                (true, layer([0.0, 190.0, 1220.0, 2712.0], 1.0)),
+            ],
+            size,
+        ));
+        // Non-opaque top layer + opaque bottom layer does not cover whole.
+        assert!(!layers_cover_whole(
+            &[
+                (false, layer([0.0, 0.0, 1220.0, 2712.0], 1.0)),
+                (true, layer([0.0, 190.0, 1220.0, 2712.0], 1.0)),
+            ],
+            size,
+        ));
     }
 
     #[test]
@@ -10212,7 +12427,7 @@ mod retained_scene_tests {
         };
         let slice_image = Arc::new(123u32);
         let retained_ref = Arc::clone(&slice_image);
-        let mut slices = HashMap::new();
+        let mut slices = HashMap::default();
         slices.insert(
             key.allocation,
             Slice {
@@ -10257,18 +12472,22 @@ mod retained_scene_tests {
         };
         let client = RetainedClient {
             scene_texture_id: texture_id,
-            sampled_texture_id: texture_id,
             bounds,
+            scene_from_texture: Matrix3::IDENTITY,
             target_bounds: [10, 20, 210, 120],
             visible: true,
             size: (2, 2),
             placement: Placement::new(bounds, (2, 2), None).expect("placement"),
-            opaque: true,
-            ycbcr: false,
             grade: record::ClientGrade::None,
             look: Some(Arc::downgrade(lut)),
-            last_generation: 3,
-            last_backing: Backing::of(&sampled.source),
+            unseen_textures: Vec::new(),
+            kind: RetainedClientKind::Single {
+                sampled_texture_id: texture_id,
+                opaque: true,
+                ycbcr: false,
+                last_generation: 3,
+                last_backing: Backing::of(&sampled.source),
+            },
         };
         RetainedScene {
             id: 9,
@@ -10518,9 +12737,12 @@ mod retained_scene_tests {
         let sampled = sample_shm_client(42, 7);
         let mut scratch = ReplayScratch::default();
         scratch.client_images.reserve(4);
-        scratch
-            .updates
-            .push((sampled.texture_id, sampled.generation, Backing::of(&sampled.source)));
+        scratch.updates.push(ReplayClientUpdate::Single(
+            sampled.texture_id,
+            sampled.generation,
+            Backing::of(&sampled.source),
+            Vec::new(),
+        ));
         let images_cap = scratch.client_images.capacity();
         let updates_cap = scratch.updates.capacity();
         assert!(images_cap >= 4);
@@ -10536,7 +12758,7 @@ mod retained_scene_tests {
 
     #[test]
     fn client_import_retention_tracks_submits_per_view() {
-        let mut view_serials = HashMap::new();
+        let mut view_serials = HashMap::default();
         view_serials.insert(1, 10);
         // Many composed frames on another output must not evict view 1's imports
         // while view 1 is in direct scanout.
@@ -11042,6 +13264,246 @@ mod retained_scene_tests {
         for s in &staged.shapes[8..12] {
             assert_eq!(s.flags[0], record::SHAPE_KIND_PATH);
         }
+    }
+
+    #[test]
+    fn sliding_shade_sheet_strips_viewport_clips_folds_rrect_overlay_and_chains_child() {
+        let size = (1220u32, 2712u32);
+        let output_from_scene = Matrix3([1.0, 0.0, 0.0, 0.0, -1.0, size.1 as f32, 0.0, 0.0, 1.0]);
+        let scene_from_target = output_from_scene.inverse().expect("invertible");
+        let scene_from_target_rows = record::rows(&scene_from_target);
+        let sheet_radii = [[0.0, 0.0], [0.0, 0.0], [48.0, 48.0], [48.0, 48.0]];
+
+        for offset_y in [-400.0f32, 0.0f32] {
+            let mut staged = Staged::default();
+            staged.output_from_scene = output_from_scene;
+            let shape_rect = [0.0, offset_y, 1220.0, offset_y + 2712.0];
+            let vis_top = offset_y.max(0.0);
+            let vis_bot = (offset_y + 2712.0).min(2712.0);
+
+            let screen_clip = denial_flutter_engine::scene::Clip {
+                scene_to_clip: Matrix3::IDENTITY,
+                rect: Rect {
+                    left: 0.0,
+                    top: 0.0,
+                    right: 1220.0,
+                    bottom: 2712.0,
+                },
+                radii: [[0.0; 2]; 4],
+                path: None,
+            };
+            let sheet_rrect_clip = denial_flutter_engine::scene::Clip {
+                scene_to_clip: Matrix3::IDENTITY,
+                rect: Rect {
+                    left: shape_rect[0],
+                    top: shape_rect[1],
+                    right: shape_rect[2],
+                    bottom: shape_rect[3],
+                },
+                radii: sheet_radii,
+                path: None,
+            };
+            let raw_clips = record::intern_clips(
+                &[screen_clip, sheet_rrect_clip],
+                ClipSpan::default(),
+                &mut staged.clips,
+            );
+            let mut parent_mat = record::tests::glass_material(shape_rect, sheet_radii);
+            parent_mat.bounds = Rect {
+                left: 0.0,
+                top: vis_top,
+                right: 1220.0,
+                bottom: vis_bot,
+            };
+            parent_mat.sigma = [30.1, 30.1];
+            let glass_rrect = parent_mat.glass.as_ref().map(|g| (&g.shape, g.radii));
+            let mut scratch_clips = Vec::new();
+            let stripped = strip_containing_clips(
+                raw_clips,
+                &Matrix3::IDENTITY,
+                &parent_mat.bounds,
+                glass_rrect,
+                &scene_from_target_rows,
+                size,
+                &mut staged.clips,
+                &mut scratch_clips,
+            );
+            assert!(
+                stripped.is_empty(),
+                "viewport ClipRect and matching sheet ClipRRect must both drop at offset_y={offset_y}"
+            );
+            let parent_draw = record::material(
+                &parent_mat,
+                &record::tests::plain_local(),
+                stripped,
+                &output_from_scene,
+                size,
+            )
+            .expect("valid sheet glass")
+            .expect("visible sheet glass");
+
+            // Background RRect painted immediately inside the sheet: Flutter's
+            // BoxDecoration emits `aa = false` so `stage_direct` keeps the
+            // matching soft ClipRRect on `bg` while `strip_containing_clips`
+            // drops it from `r0`. Full-glass folding must still fold `bg`.
+            let mut bg = record::Shape::rrect(
+                shape_rect,
+                sheet_radii,
+                [0.05, 0.06, 0.08, 0.375],
+                0.0,
+                false,
+            );
+            let bg_clip = record::intern_clips(
+                &[sheet_rrect_clip],
+                ClipSpan::default(),
+                &mut staged.clips,
+            );
+            bg = bg.with_clips(bg_clip);
+            bg.quad = [0.0, vis_top, 1220.0, vis_bot];
+            staged.shapes.push(bg);
+
+            // Chained child tile sitting on the upper half of the sheet.
+            let tile_rect = [48.0, (offset_y + 420.0).max(40.0), 580.0, (offset_y + 620.0).max(240.0)];
+            let mut child_mat = record::tests::glass_material(tile_rect, [[48.0, 48.0]; 4]);
+            child_mat.sigma = [45.2, 45.2];
+            let child_draw = record::material(
+                &child_mat,
+                &record::tests::plain_local(),
+                ClipSpan::default(),
+                &output_from_scene,
+                size,
+            )
+            .expect("valid child tile")
+            .expect("visible child tile");
+
+            let mut parent_glass = parent_draw.glass;
+            parent_glass.place_frost(&parent_draw.plan, (80, 176));
+            staged.glasses = vec![parent_glass, child_draw.glass];
+            staged.outputs = vec![parent_draw.output, child_draw.output];
+            staged.steps.push(Step::Material(MaterialStep {
+                record: 0,
+                plan: parent_draw.plan,
+                frost: None,
+                fresh: true,
+                below: 0,
+                made: 0,
+                window: None,
+                frozen: None,
+                shared_with_leader: None,
+                chain_from: None,
+                direct_source: None,
+                visible: Vec::new(),
+            }));
+            staged.steps.push(Step::Shapes { first: 0, count: 1 });
+            staged.steps.push(Step::Material(MaterialStep {
+                record: 1,
+                plan: child_draw.plan,
+                frost: None,
+                fresh: true,
+                below: 0,
+                made: 0,
+                window: None,
+                frozen: None,
+                shared_with_leader: None,
+                chain_from: None,
+                direct_source: None,
+                visible: Vec::new(),
+            }));
+
+            let mut submit_scratch = SubmitScratch::default();
+            fold_glass_flat_overlays_from_with_scratch(&mut staged, size, 0, &mut submit_scratch);
+            assert!(
+                staged.glasses[0].has_overlay(),
+                "sheet background RRect must fold into r0.overlay at offset_y={offset_y}"
+            );
+            assert_eq!(
+                staged.shapes[0].quad,
+                [0.0; 4],
+                "folded background RRect must be elided at offset_y={offset_y}"
+            );
+
+            plan_chained_frosts_with(&mut staged, size, 0, false);
+            let child_step = staged
+                .steps
+                .iter()
+                .find_map(|s| match s {
+                    Step::Material(m) if m.record == 1 => Some(m),
+                    _ => None,
+                })
+                .expect("child step");
+            assert!(
+                child_step.chain_from.is_some(),
+                "child tile must chain from sheet after background RRect fold at offset_y={offset_y}"
+            );
+        }
+    }
+
+    #[test]
+    fn push_replay_client_damage_maps_subrects_and_falls_back_cleanly() {
+        let bounds = Rect {
+            left: 0.0,
+            top: 0.0,
+            right: 800.0,
+            bottom: 600.0,
+        };
+        let scene_from_texture = Matrix3([1.0, 0.0, 100.0, 0.0, 1.0, 50.0, 0.0, 0.0, 1.0]);
+        let client = RetainedClient {
+            scene_texture_id: 7,
+            bounds,
+            scene_from_texture,
+            target_bounds: [100, 50, 900, 650],
+            visible: true,
+            size: (800, 600),
+            placement: Placement::new(bounds, (800, 600), None).expect("placement"),
+            grade: record::ClientGrade::None,
+            look: None,
+            unseen_textures: Vec::new(),
+            kind: RetainedClientKind::Single {
+                sampled_texture_id: 7,
+                opaque: true,
+                ycbcr: false,
+                last_generation: 1,
+                last_backing: Backing::of(&sample_shm_client(7, 1).source),
+            },
+        };
+
+        // Sub-surface damage maps into scene coords, expands by 2 px, and clamps to target_bounds.
+        let mut out = Vec::new();
+        assert!(push_replay_client_damage(
+            &Matrix3::IDENTITY,
+            &client,
+            Some(&[[0.0, 0.25, 0.5, 0.25]]),
+            &mut out,
+        ));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].left, 100.0);
+        assert_eq!(out[0].top, 198.0);
+        assert_eq!(out[0].right, 502.0);
+        assert_eq!(out[0].bottom, 352.0);
+
+        // None (whole surface changed) damages full target_bounds.
+        out.clear();
+        assert!(push_replay_client_damage(
+            &Matrix3::IDENTITY,
+            &client,
+            None,
+            &mut out,
+        ));
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            (out[0].left, out[0].top, out[0].right, out[0].bottom),
+            (100.0, 50.0, 900.0, 650.0)
+        );
+
+        // Empty unit damage emits zero rects.
+        out.clear();
+        assert!(push_replay_client_damage(
+            &Matrix3::IDENTITY,
+            &client,
+            Some(&[]),
+            &mut out,
+        ));
+        assert!(out.is_empty());
     }
 }
 

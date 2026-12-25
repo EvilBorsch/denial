@@ -38,8 +38,9 @@ class ReferenceInputLayoutCoordinator {
     double topInset = 0.0,
     bool appsMoving = false,
     bool resizeApps = false,
-    bool splitKeyboard = true,
+    required OskShape keyboardShape,
     DenialWindow? overLockWindow,
+    DenialWindow? lockCameraWindow,
     HomeWidgetRegionsSnapshot homeWidgetRegions =
         HomeWidgetRegionsSnapshot.empty,
     Offset sceneOrigin = Offset.zero,
@@ -62,22 +63,36 @@ class ReferenceInputLayoutCoordinator {
       viewSize,
       resolvedEdgePanelProgress,
       shortcuts: shortcuts,
-      split: splitKeyboard,
+      shape: keyboardShape,
     );
     List<Rect> softwareKeyboardRegions({required bool scrollStripVisible}) =>
-        ReferenceShellMetrics.softwareKeyboardRegions(
-          viewSize,
-          progress: resolvedEdgePanelProgress,
-          scrollStripVisible: scrollStripVisible,
-          shortcuts: shortcuts,
-          split: splitKeyboard,
-        );
-    // The calls app's window over the lock screen takes its touches; the
-    // keyboard stays with the lock screen.
+        <Rect>[
+          ...ReferenceShellMetrics.softwareKeyboardRegions(
+            viewSize,
+            progress: resolvedEdgePanelProgress,
+            scrollStripVisible: scrollStripVisible,
+            shortcuts: shortcuts,
+            shape: keyboardShape,
+          ),
+          for (final region in interactions.keepEditorFocusRegions)
+            if (!region
+                .shift(-_sceneOrigin)
+                .intersect(Offset.zero & viewSize)
+                .isEmpty)
+              region.shift(-_sceneOrigin).intersect(Offset.zero & viewSize),
+        ];
+    // The window over the lock screen takes its touches; the keyboard stays
+    // with the lock screen. The camera keeps the gestures that leave it.
     if (state.lockLayerVisible && overLockWindow != null) {
+      final leaves = overLockWindow == lockCameraWindow;
       _publishInputLayout(
         viewSize: viewSize,
-        shellRegions: const <Rect>[],
+        shellRegions: <Rect>[
+          if (leaves) ReferenceShellMetrics.gestureRect(viewSize),
+        ],
+        edgeSwipeRegions: leaves
+            ? _backGestureRegions(viewSize, viewSize.height)
+            : const <InputEdgeSwipeRegion>[],
         windows: _inputRegionsForWindow(
           window: overLockWindow,
           viewSize: viewSize,
@@ -125,8 +140,14 @@ class ReferenceInputLayoutCoordinator {
           overlay.geometry!.size,
           resolvedEdgePanelProgress,
           shortcuts: shortcuts,
-          split: splitKeyboard,
+          shape: keyboardShape,
         ),
+        keyboardTop: ReferenceShellMetrics.edgePanelRect(
+          viewSize,
+          resolvedEdgePanelProgress,
+          shortcuts: shortcuts,
+          shape: keyboardShape,
+        ).top,
       );
       _publishInputLayout(
         viewSize: viewSize,
@@ -182,9 +203,9 @@ class ReferenceInputLayoutCoordinator {
         homeWidgetRegions.interactiveRegions.isNotEmpty;
     final scrollStripVisible = state.keyboardScrollStripVisible;
     // Over a full-screen app the status strip lets touches through and
-    // claims only a pull down from the top edge; the tucked gesture pills'
-    // strip only a swipe up from the bottom edge, which brings them back.
-    final statusEdge = state.statusBarHidden;
+    // claims only a pull down from the top edge, the tucked gesture pills'
+    // strip only a swipe up from the bottom edge: they bring them back.
+    final statusEdge = state.statusBarTucked;
     final pillsEdge = state.gesturePillsTucked;
     final shellRegions = <Rect>[
       if (shellOwnsCanvas && !homeWidgetsInteractive)
@@ -205,7 +226,7 @@ class ReferenceInputLayoutCoordinator {
           ReferenceShellMetrics.edgePanelScrollStripRect(
             viewSize,
             shortcuts: shortcuts,
-            split: splitKeyboard,
+            shape: keyboardShape,
           ),
       ] else ...[
         if (!statusEdge) ReferenceShellMetrics.statusRect(viewSize),
@@ -264,7 +285,22 @@ class ReferenceInputLayoutCoordinator {
     _publishInputLayout(
       viewSize: viewSize,
       shellRegions: shellRegions,
-      windows: inputRegions,
+      windows: <InputWindowRegion>[
+        // Clear of the apps' own popups, as on the desktop.
+        for (final popup in state.mobilePopupSurfaces)
+          InputWindowRegion(
+            window: popup,
+            surfaceId: popup.objectId,
+            rect: popup.geometry!.shift(
+              -_sceneOrigin - Offset(0, contentOffset),
+            ),
+            sourceRect: popup.contentCoordinateRect,
+            z: 1000000000,
+            hitTest: !appsMoving,
+            geometryLocked: true,
+          ),
+        ...inputRegions,
+      ],
       sharedWidgetRegions: homeWidgetsInteractive
           ? homeWidgetRegions.interactiveRegions
           : const <InputWidgetRegion>[],
@@ -275,6 +311,7 @@ class ReferenceInputLayoutCoordinator {
       edgeSwipeRegions: edgeSwipeRegions,
       keyboardCapture: quickSettingsActive || interactions.capturesKeyboard,
       exclusiveShellMode: interactions.compositorExclusive,
+      observeClientPointerPresses: interactions.observesClientPointerPresses,
     );
   }
 
@@ -437,6 +474,7 @@ class ReferenceInputLayoutCoordinator {
         const <InputEdgeSwipeRegion>[],
     bool keyboardCapture = false,
     bool exclusiveShellMode = false,
+    bool observeClientPointerPresses = false,
   }) {
     if (viewSize.width <= 0 || viewSize.height <= 0) {
       return;
@@ -462,6 +500,7 @@ class ReferenceInputLayoutCoordinator {
       visibleSurfaceIds: visibleSurfaceIds.toList(growable: false),
       keyboardCapture: keyboardCapture,
       exclusiveShellMode: exclusiveShellMode,
+      observeClientPointerPresses: observeClientPointerPresses,
       mobilePresentation: true,
     );
     if (_lastInputLayoutSnapshot?.hasSameRoutingAs(snapshot) ?? false) {

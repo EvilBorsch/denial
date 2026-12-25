@@ -47,7 +47,9 @@ class ReferenceShellState {
     required this.edgePanelDragActive,
     required this.edgePanelScrollActive,
     required this.oskShortcuts,
+    required this.keyboardFieldRides,
     required this.gesturePillsRevealed,
+    required this.statusBarRevealed,
     required this.lockLayerVisible,
     required this.foregroundObjectId,
     required this.launchingObjectId,
@@ -72,7 +74,9 @@ class ReferenceShellState {
       edgePanelDragActive: false,
       edgePanelScrollActive: false,
       oskShortcuts: false,
+      keyboardFieldRides: false,
       gesturePillsRevealed: false,
+      statusBarRevealed: false,
       lockLayerVisible: platform.locked,
       foregroundObjectId: platform.foregroundObjectId,
       launchingObjectId: null,
@@ -154,9 +158,18 @@ class ReferenceShellState {
   /// a landscape one always has them at its sides.
   final bool oskShortcuts;
 
+  /// The field the keyboard types into rides above it, with its content laid
+  /// out around the keys, as the app drawer's search: nothing under the
+  /// keyboard needs the scroll strip.
+  final bool keyboardFieldRides;
+
   /// A swipe from the bottom edge brought the gesture pills back over a
   /// full-screen app, for a while: see [gesturePillsTucked].
   final bool gesturePillsRevealed;
+
+  /// A swipe from the top edge brought the status bar back over a
+  /// full-screen app, for a while: see [statusBarTucked].
+  final bool statusBarRevealed;
   final bool lockLayerVisible;
   final int? foregroundObjectId;
   final int? launchingObjectId;
@@ -190,7 +203,9 @@ class ReferenceShellState {
     bool? edgePanelDragActive,
     bool? edgePanelScrollActive,
     bool? oskShortcuts,
+    bool? keyboardFieldRides,
     bool? gesturePillsRevealed,
+    bool? statusBarRevealed,
     bool? lockLayerVisible,
     int? foregroundObjectId,
     bool clearForegroundObjectId = false,
@@ -231,7 +246,9 @@ class ReferenceShellState {
       edgePanelScrollActive:
           edgePanelScrollActive ?? this.edgePanelScrollActive,
       oskShortcuts: oskShortcuts ?? this.oskShortcuts,
+      keyboardFieldRides: keyboardFieldRides ?? this.keyboardFieldRides,
       gesturePillsRevealed: gesturePillsRevealed ?? this.gesturePillsRevealed,
+      statusBarRevealed: statusBarRevealed ?? this.statusBarRevealed,
       lockLayerVisible: lockLayerVisible ?? this.lockLayerVisible,
       foregroundObjectId: nextForegroundObjectId,
       launchingObjectId: clearLaunchingObjectId
@@ -301,6 +318,7 @@ class ReferenceShellState {
   /// it, so the strip, its thumb and its input region are not there.
   bool get keyboardScrollStripVisible =>
       edgePanelVisible &&
+      !keyboardFieldRides &&
       !(inputWindow != null &&
           primaryWindowHandlesKeyboard &&
           !quickSettingsEngaged);
@@ -313,9 +331,21 @@ class ReferenceShellState {
     return primaryWindow;
   }
 
-  /// The app on screen asked for full screen: the status bar steps aside,
-  /// and its strip only pulls the shade down from the top edge.
+  /// The surfaces the compositor places on its own that show over the apps:
+  /// an input method's popup and the menus of X11 apps.
+  List<DenialWindow> get mobilePopupSurfaces =>
+      lockLayerVisible || launchTransitionActive || overviewVisible
+      ? const <DenialWindow>[]
+      : positionedPopupSurfaces;
+
+  /// The app on screen asked for full screen: the status bar and the gesture
+  /// pills step aside.
   bool get statusBarHidden => inputWindow?.fullscreen ?? false;
+
+  /// The status bar is out of sight over a full-screen app: touches at the
+  /// top go to the app, and a swipe down from the edge only brings the bar
+  /// back ([statusBarRevealed]). A swipe on it then pulls the shade down.
+  bool get statusBarTucked => statusBarHidden && !statusBarRevealed;
 
   /// Over a full-screen app the gesture pills step aside with the status
   /// bar, as Android's immersive mode: touches at the bottom go to the app,

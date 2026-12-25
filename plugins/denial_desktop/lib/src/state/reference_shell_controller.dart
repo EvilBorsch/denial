@@ -22,7 +22,7 @@ import 'deck_order.dart';
 import 'reference_shell_state.dart';
 import 'input_deck.dart';
 import 'left_app.dart';
-import 'osk_split.dart';
+import 'osk_shape.dart';
 import 'over_lock_window.dart';
 import 'phone_desk.dart';
 import 'phone_desk_input.dart';
@@ -63,6 +63,23 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   /// only [ReferenceShellState.edgePanelDragged].
   ValueListenable<double> get edgePanelDrag => _edgePanelDrag;
   final _edgePanelDrag = ValueNotifier(0.0);
+
+  /// How far the keyboard stands above the view's bottom edge as it is drawn,
+  /// in logical pixels: under the finger, and while its spring runs. What
+  /// rides on the keyboard follows this. [edgePanelSink] is not in it.
+  ValueListenable<double> get edgePanelExtent => _edgePanelExtent;
+  final _edgePanelExtent = ValueNotifier(0.0);
+
+  /// The keyboard panel's own layer reports [edgePanelExtent] here.
+  void reportEdgePanelExtent(double extent) => _edgePanelExtent.value = extent;
+
+  /// How far a sheet that slides away takes the keyboard down with it, in
+  /// logical pixels. The keyboard counts as open until the sheet lets it go
+  /// or [dismissEdgePanel] closes it; it goes back to 0 once it is closed.
+  ValueListenable<double> get edgePanelSink => _edgePanelSink;
+  final _edgePanelSink = ValueNotifier(0.0);
+
+  void sinkEdgePanel(double pixels) => _edgePanelSink.value = pixels;
 
   /// How far the mobile viewport is lifted above the open keyboard by the
   /// right-edge scroll strip, in logical pixels. Moving layers listen to it
@@ -268,6 +285,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       _closingApps.clear();
       _gesturePillsTuckTimer?.cancel();
       _gesturePillsTuckTimer = null;
+      _statusBarTuckTimer?.cancel();
+      _statusBarTuckTimer = null;
       unawaited(_textInputStateSubscription?.cancel());
       _textInputStateSubscription = null;
       unawaited(_shellActionSubscription?.cancel());
@@ -473,10 +492,11 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   StreamSubscription<DenialShellActionEvent>? _shellActionSubscription;
   StreamSubscription<DenialWindowEvent>? _windowEventSubscription;
 
-  /// How long gesture pills brought back over a full-screen app wait,
-  /// untouched, before they step aside again.
-  static const Duration _gesturePillsRevealTime = Duration(seconds: 3);
+  /// How long gesture pills or a status bar brought back over a full-screen
+  /// app wait, untouched, before they step aside again.
+  static const Duration _fullscreenRevealTime = Duration(seconds: 3);
   Timer? _gesturePillsTuckTimer;
+  Timer? _statusBarTuckTimer;
 
   void _resetBuildFields() {
     _lastTextInput = null;
@@ -514,6 +534,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     _appSwitchOrderTimer = null;
     _gesturePillsTuckTimer?.cancel();
     _gesturePillsTuckTimer = null;
+    _statusBarTuckTimer?.cancel();
+    _statusBarTuckTimer = null;
     _legacyTextInputAppIds.clear();
     _backgroundLaunchAppIds.clear();
     _pendingSplit = null;
@@ -2017,6 +2039,8 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     }
 
     _endFingerGesture();
+    // A sheet that still slides away holds only the keyboard it brought.
+    _edgePanelSink.value = 0.0;
     state = state.copyWith(
       edgePanelVisible: true,
       edgePanelDragged: false,
@@ -2123,12 +2147,53 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
 
   void _scheduleGesturePillsTuck() {
     _gesturePillsTuckTimer?.cancel();
-    _gesturePillsTuckTimer = Timer(_gesturePillsRevealTime, () {
+    _gesturePillsTuckTimer = Timer(_fullscreenRevealTime, () {
       _gesturePillsTuckTimer = null;
       if (state.gesturePillsRevealed) {
         state = state.copyWith(gesturePillsRevealed: false);
       }
     });
+  }
+
+  /// A swipe from the top edge over a full-screen app brings the status bar
+  /// back without opening the shade; it steps aside again unless a finger
+  /// takes it in time.
+  void revealStatusBar() {
+    if (!state.statusBarTucked) return;
+    state = state.copyWith(statusBarRevealed: true);
+    _scheduleStatusBarTuck();
+  }
+
+  /// A finger on the revealed bar keeps it; lifting it starts the wait again.
+  void holdStatusBar(bool held) {
+    if (!state.statusBarRevealed) return;
+    _statusBarTuckTimer?.cancel();
+    _statusBarTuckTimer = null;
+    if (!held) _scheduleStatusBarTuck();
+  }
+
+  /// A swipe up on the revealed bar sends it away at once.
+  void tuckStatusBar() {
+    _statusBarTuckTimer?.cancel();
+    _statusBarTuckTimer = null;
+    if (state.statusBarRevealed) {
+      state = state.copyWith(statusBarRevealed: false);
+    }
+  }
+
+  void _scheduleStatusBarTuck() {
+    _statusBarTuckTimer?.cancel();
+    _statusBarTuckTimer = Timer(_fullscreenRevealTime, tuckStatusBar);
+  }
+
+  /// The shell's focused field rides on the keyboard: see
+  /// [ReferenceShellState.keyboardFieldRides].
+  void setKeyboardFieldRides(bool rides) {
+    // A field that leaves with the whole shell reports after it.
+    if (!ref.mounted || state.keyboardFieldRides == rides) {
+      return;
+    }
+    state = state.copyWith(keyboardFieldRides: rides);
   }
 
   void setOskShortcuts(bool shown) {
@@ -2289,8 +2354,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
       topInset: topInset,
       appsMoving: _deck.presenting.value,
       resizeApps: ref.read(shellSettingsProvider).osk.resizeApps,
-      splitKeyboard: ref.read(oskSplitProvider),
+      keyboardShape: ref.read(oskShapeProvider),
       overLockWindow: ref.read(overLockWindowProvider),
+      lockCameraWindow: ref.read(lockCameraWindowProvider),
       homeWidgetRegions: ref.read(homeWidgetRegionsProvider),
       sceneOrigin: split?.phoneRect.topLeft ?? Offset.zero,
       composer: split == null ? null : ref.read(phoneDeskInputComposerProvider),

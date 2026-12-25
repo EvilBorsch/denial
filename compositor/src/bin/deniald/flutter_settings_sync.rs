@@ -112,6 +112,15 @@ pub(super) fn synchronize_flutter_window_management(
     }
     // Also drain here when handing off or replacing the Flutter runtime.
     synchronize_flutter_window_commands(runtime, events)?;
+    // Flush any floating-drag pointer sample before window placement events so
+    // a fast motion-and-release batch updates Dart's snap zone before Move End.
+    if let Some((x, y)) = events
+        .wayland
+        .as_mut()
+        .and_then(wayland_frontend::WaylandFrontend::take_drag_position_update)
+    {
+        runtime.send_cursor_position(x, y)?;
+    }
     if events.window_events.pending.is_empty() {
         return Ok(());
     }
@@ -553,6 +562,20 @@ pub(super) fn synchronize_settings(
             events.queue_workspace_action(monitor_id, workspace_id);
         }
         events.scene_sync.mark_dirty();
+    }
+    if std::mem::take(&mut events.ring_settings_sync_pending) {
+        let (revision, document) = {
+            let settings = &events.frontend().settings;
+            (settings.revision(), settings.document_json())
+        };
+        match document {
+            Ok(document) => {
+                runtime.send_settings_document_response(0, revision, Some(&document), None)?;
+            }
+            Err(error) => {
+                warn!(%error, "could not serialize Denial settings after ring volume update");
+            }
+        }
     }
     publish_settings_document(events)?;
     synchronize_committed_theme(runtime, events)?;
@@ -1200,6 +1223,7 @@ fn apply_control_shortcut_update(
 const fn shortcut_input_kind_name(kind: native_shortcut::ShortcutInputKind) -> &'static str {
     match kind {
         native_shortcut::ShortcutInputKind::Key => "key",
+        native_shortcut::ShortcutInputKind::Pointer => "pointer",
         native_shortcut::ShortcutInputKind::Gesture => "gesture",
     }
 }
@@ -1217,6 +1241,7 @@ const fn shortcut_input_category_name(
         native_shortcut::ShortcutInputCategory::Hardware => "hardware",
         native_shortcut::ShortcutInputCategory::Special => "special",
         native_shortcut::ShortcutInputCategory::Gesture => "gesture",
+        native_shortcut::ShortcutInputCategory::Pointer => "pointer",
     }
 }
 

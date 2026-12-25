@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../launcher/home_grid_geometry.dart';
+import '../launcher/widgets/app_icon_slot.dart';
 import '../launcher/widgets/home_item_icon.dart';
 import '../launcher/widgets/home_tiles.dart';
 import '../launcher/widgets/launcher_icon.dart';
@@ -1338,18 +1339,21 @@ Rect shellSearchGlobalRect(BuildContext? context) {
 
 /// An app in the tablet's grid, as home draws it. A tap starts it, out of
 /// its icon.
-class _TouchAppTile extends StatelessWidget {
+class _TouchAppTile extends ConsumerWidget {
   const _TouchAppTile({super.key, required this.app, required this.onLaunch});
 
   final ShellSearchApp app;
   final ShellSearchAppCallback onLaunch;
 
   @override
-  Widget build(BuildContext context) => GestureDetector(
+  Widget build(BuildContext context, WidgetRef ref) => GestureDetector(
     behavior: HitTestBehavior.opaque,
     onTap: () => onLaunch(
       app,
-      HomeTileMetrics.iconRectIn(shellSearchGlobalRect(context)),
+      HomeTileMetrics.iconRectIn(
+        shellSearchGlobalRect(context),
+        ref.read(homeIconSizeProvider),
+      ),
     ),
     child: HomeGridItemCard(item: app.item),
   );
@@ -1388,7 +1392,11 @@ class _DesktopAppTileState extends State<_DesktopAppTile> {
     if (app.localApp case final local?) {
       icon = LauncherIcon(icon: local.icon);
     } else {
-      icon = DeferredAppIcon(iconPath: app.desktopApp?.iconPath);
+      icon = AppIconSlot(
+        app: app.desktopApp,
+        path: app.desktopApp?.iconPath,
+        original: DeferredAppIcon(iconPath: app.desktopApp?.iconPath),
+      );
     }
     final lit = selected || _hovered;
     return Semantics(

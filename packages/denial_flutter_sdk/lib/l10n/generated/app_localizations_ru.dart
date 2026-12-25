@@ -32,6 +32,30 @@ class AppLocalizationsRu extends AppLocalizations {
       'При обмене местами столбцов из одного окна на том же рабочем пространстве и экране сохранять ширину каждого окна. На вертикальных лентах сохраняется высота. Разделённые столбцы остаются прежнего размера.';
 
   @override
+  String get shellMotionApps => 'Открытие и закрытие приложений';
+
+  @override
+  String get shellMotionHomeArrival => 'Главный экран после разблокировки';
+
+  @override
+  String get shellMotionUnlock => 'Уход экрана блокировки';
+
+  @override
+  String get shellPieceAppIcons => 'Значки приложений';
+
+  @override
+  String get shellPieceLevelOverlay => 'Громкость и яркость';
+
+  @override
+  String get shellPieceLockClock => 'Часы экрана блокировки';
+
+  @override
+  String get shellPieceMediaSeekBar => 'Полоса перемотки';
+
+  @override
+  String get shellPieceTopOverlay => 'Верх экрана';
+
+  @override
   String get shellPresentationDesktop => 'Настольный режим';
 
   @override
@@ -1365,6 +1389,9 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
+  String get rotateScreen => 'Повернуть экран';
+
+  @override
   String get quickSettingsAutoRotate => 'Автоповорот';
 
   @override
@@ -1457,6 +1484,12 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get quickSettingsSettingsUnavailable => 'Настройки недоступны.';
+
+  @override
+  String get quickSettingsNightLight => 'Ночной свет';
+
+  @override
+  String get quickSettingsNightLightSun => 'От заката до рассвета';
 
   @override
   String get quickSettingsSilent => 'Тихий';
@@ -2951,6 +2984,179 @@ class AppLocalizationsRu extends AppLocalizations {
   String get settingsWorkspaceSwitchingVertical => 'Вертикальное';
 
   @override
+  String get themeAppIconColors => 'Цвета значков приложений';
+
+  @override
+  String get themeAppIconPack => 'Набор значков приложений';
+
+  @override
+  String get themeColorsAccent => 'Акцентный';
+
+  @override
+  String get themeColorsGlass => 'Стекло';
+
+  @override
+  String get themeColorsGray => 'Серые';
+
+  @override
+  String get themeColorsOriginal => 'Исходные';
+
+  @override
+  String get themeColorsTinted => 'Оттенки акцента';
+
+  @override
+  String get themeIsland => 'Остров';
+
+  @override
+  String get themeIslandDown => 'Положение';
+
+  @override
+  String get themeIslandDownDescription =>
+      'Сдвигайте, пока кольцо не окажется вокруг камеры. Только в вертикальном положении.';
+
+  @override
+  String get themeIslandGlass => 'Стекло и в свёрнутом виде';
+
+  @override
+  String get themeIslandGlassDescription =>
+      'Для камеры под экраном. Работает, только если прозрачный материал — стекло.';
+
+  @override
+  String get themeIslandMusic => 'Музыка';
+
+  @override
+  String get themeIslandNotifications => 'Уведомления';
+
+  @override
+  String get themeIslandOngoing => 'Звонки, запись и фонарик';
+
+  @override
+  String get themeIslandPower => 'Зарядка и разблокировка';
+
+  @override
+  String get themeIslandSize => 'Размер';
+
+  @override
+  String get themeIslandStopRecording => 'Остановить';
+
+  @override
+  String get themeIslandTurnOff => 'Выключить';
+
+  @override
+  String get themeIslandUnlocked => 'Разблокировано';
+
+  @override
+  String get themeMotionArc => 'По дуге';
+
+  @override
+  String get themeMotionBouncy => 'Упруго';
+
+  @override
+  String get themeMotionBurst => 'Вспышка';
+
+  @override
+  String get themeMotionCalm => 'Спокойно';
+
+  @override
+  String get themeMotionCurtain => 'Занавес';
+
+  @override
+  String get themeMotionDeal => 'Раздача карт';
+
+  @override
+  String get themeMotionDown => 'Вниз';
+
+  @override
+  String get themeMotionFall => 'Падение';
+
+  @override
+  String get themeMotionFlip => 'Переворот';
+
+  @override
+  String get themeMotionFromBelow => 'Снизу';
+
+  @override
+  String get themeMotionFromMiddle => 'Из середины';
+
+  @override
+  String get themeMotionGather => 'Сбор';
+
+  @override
+  String get themeMotionGrow => 'Увеличение';
+
+  @override
+  String get themeMotionLeft => 'Влево';
+
+  @override
+  String get themeMotionPop => 'Появление';
+
+  @override
+  String get themeMotionQuick => 'Быстро';
+
+  @override
+  String get themeMotionRain => 'Дождь';
+
+  @override
+  String get themeMotionRight => 'Вправо';
+
+  @override
+  String get themeMotionRise => 'Подъём';
+
+  @override
+  String get themeMotionShrink => 'Уменьшение';
+
+  @override
+  String get themeMotionSides => 'С боков';
+
+  @override
+  String get themeMotionWhirl => 'Вихрь';
+
+  @override
+  String get themeOnHandhelds => 'На телефонах и планшетах.';
+
+  @override
+  String get themeOriginal => 'Denial';
+
+  @override
+  String get themeShapeCircle => 'Круг';
+
+  @override
+  String get themeShapeCookie => 'Печенье';
+
+  @override
+  String get themeShapeFlower => 'Цветок';
+
+  @override
+  String get themeShapeHexagon => 'Шестиугольник';
+
+  @override
+  String get themeShapeRounded => 'Скруглённый квадрат';
+
+  @override
+  String get themeShapeSquare => 'Квадрат';
+
+  @override
+  String get themeShapeSquircle => 'Сквиркл';
+
+  @override
+  String get themeShapeTeardrop => 'Капля';
+
+  @override
+  String get themeStyleDial => 'Циферблат';
+
+  @override
+  String get themeStyleGlow => 'Сияние';
+
+  @override
+  String get themeStyleRing => 'Кольцо';
+
+  @override
+  String get themeStyleSlim => 'Тонкая';
+
+  @override
+  String get themeStyleWave => 'Волна';
+
+  @override
   String workspaceLabel(int workspace) {
     return 'Рабочее пространство $workspace';
   }
@@ -3768,6 +3974,30 @@ class AppLocalizationsRu extends AppLocalizations {
   String get callVolumeTitle => 'Громкость вызова';
 
   @override
+  String get alarmVolumeTitle => 'Громкость будильника';
+
+  @override
+  String get ringVolumeTitle => 'Громкость звонка';
+
+  @override
+  String get quickSettingsSound => 'Звук';
+
+  @override
+  String get quickSettingsCall => 'Вызов';
+
+  @override
+  String get quickSettingsMedia => 'Медиа';
+
+  @override
+  String get quickSettingsNotificationVolume => 'Сигналы';
+
+  @override
+  String get quickSettingsAlarm => 'Будильник';
+
+  @override
+  String get quickSettingsRing => 'Звонок';
+
+  @override
   String get volumeTitle => 'Громкость';
 
   @override
@@ -3885,6 +4115,18 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get wallpaperMobileHorizontalPosition => 'По горизонтали';
+
+  @override
+  String get wallpaperMobilePlace => 'Где установить';
+
+  @override
+  String get wallpaperMobilePlaceBoth => 'Везде';
+
+  @override
+  String get wallpaperMobilePlaceHome => 'Главный экран';
+
+  @override
+  String get wallpaperMobilePlaceLock => 'Экран блокировки';
 
   @override
   String get wallpaperMobilePosition => 'Положение';
@@ -5245,12 +5487,25 @@ class AppLocalizationsRu extends AppLocalizations {
   String get lockPinAfterRestart => 'После перезапуска нужен PIN';
 
   @override
+  String get lockPinAfterFingerprints =>
+      'Слишком много неудачных попыток по отпечатку';
+
+  @override
   String get lockEnterPin => 'Введите PIN-код';
 
   @override
   String lockEnterPinToOpen(String applicationName) {
     return 'Введите PIN-код, чтобы открыть $applicationName';
   }
+
+  @override
+  String get lockShortcutFlashlight => 'Фонарик';
+
+  @override
+  String get lockShortcutCamera => 'Камера';
+
+  @override
+  String get lockCameraLeave => 'Вернуться к экрану блокировки';
 
   @override
   String lockPinProgress(int entered, int length) {
@@ -5939,4 +6194,19 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get homeWidgetNeedsSetup => 'Нажмите для настройки';
+
+  @override
+  String get selectionActionCopy => 'Копировать';
+
+  @override
+  String get selectionActionCut => 'Вырезать';
+
+  @override
+  String get selectionActionPaste => 'Вставить';
+
+  @override
+  String get selectionActionSelectAll => 'Выбрать всё';
+
+  @override
+  String get selectionActionDismiss => 'Скрыть действия с выделением';
 }

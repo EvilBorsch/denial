@@ -31,6 +31,7 @@ use denial_core::portal_protocol::{
 use denial_core::topology::OutputTransform;
 
 use super::atomic_file::{self, AtomicFileError};
+use super::system_controls::Ringing;
 use super::window_layout::{
     DEFAULT_SCROLLING_COLUMN_FRACTION, MIN_SCROLLING_COLUMN_FRACTION, WindowLayoutKind,
 };
@@ -41,6 +42,17 @@ pub(super) const MIN_WORKSPACE_COUNT: u8 = 2;
 pub(super) const MAX_WORKSPACE_COUNT: u8 = 9;
 pub(super) const DEFAULT_WORKSPACE_COUNT: u8 = 4;
 pub(super) const DEFAULT_CALLS_APP: &str = "org.denialwm.Calls";
+/// Where the volume of `ringing` is under `sound`, and the least it can be:
+/// an alarm at 0 would wake nobody. Phonewave's denial-sounds has the same.
+fn ringing_volume_key(ringing: Ringing) -> (&'static str, f64) {
+    match ringing {
+        Ringing::Call => ("ringVolume", 0.0),
+        Ringing::Alarm => ("alarmVolume", 0.15),
+    }
+}
+
+pub(super) const DEFAULT_CLOCK_APP: &str = "org.denialwm.Clock";
+pub(super) const DEFAULT_CAMERA_APP: &str = "org.denialwm.Camera";
 const MAX_SETTINGS_BYTES: usize = 256 * 1024;
 const MAX_APPLICATION_ENVIRONMENT_ENTRIES: usize = 256;
 const MAX_APPLICATION_ENVIRONMENT_APPLICATIONS: usize = 256;
@@ -915,6 +927,8 @@ struct TypedSettings {
     resize_apps_above_keyboard: bool,
     /// `automation.protocols`, read on every virtual pointer event.
     automation_protocols: bool,
+    /// `power.phoneScreenWithMonitor`, read on every event-loop iteration.
+    phone_screen_with_monitor: bool,
     window_layout_kind: WindowLayoutKind,
     scrolling_layout_default_column_width: f64,
     workspace_settings: WorkspaceSettings,
@@ -1086,6 +1100,14 @@ fn run_settings_persist_worker(
             guard = changed.wait(guard).unwrap_or_else(PoisonError::into_inner);
             continue;
         }
+        if let Some(effective) = guard.pending_effective.take() {
+            drop(guard);
+            if let Some(runtime_path) = runtime_path {
+                publish_effective(runtime_path, &effective);
+            }
+            guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+            continue;
+        }
         if !guard.closing
             && let Some(deadline) = guard.debounce_until
         {
@@ -1100,7 +1122,6 @@ fn run_settings_persist_worker(
         }
         let pending_write = guard.pending_write.take();
         let pending_theme = guard.pending_theme.take();
-        let pending_effective = guard.pending_effective.take();
         let known_disk = guard.last_disk_bytes.clone();
         guard.debounce_until = None;
         if pending_write.is_some() {
@@ -1127,9 +1148,6 @@ fn run_settings_persist_worker(
                     );
                 }
             }
-        }
-        if let (Some(runtime_path), Some(effective)) = (runtime_path, pending_effective) {
-            publish_effective(runtime_path, &effective);
         }
         if let (Some(syncer), Some(theme)) = (&theme_syncer, pending_theme) {
             syncer.apply(theme);
@@ -1412,6 +1430,12 @@ impl SettingsManager {
         self.typed.automation_protocols
     }
 
+    /// The phone's built-in panel stays on beside a monitor. Off, a monitor
+    /// that shows the desktop covers the panel as a closed lid does.
+    pub(super) fn phone_screen_with_monitor(&self) -> bool {
+        self.typed.phone_screen_with_monitor
+    }
+
     pub(super) fn cursor_size(&self) -> u32 {
         parse_cursor_size(&self.document).unwrap_or(DEFAULT_CURSOR_SIZE)
     }
@@ -1537,6 +1561,18 @@ impl SettingsManager {
         self.lock_screen_flag("fingerprintWhileDark")
     }
 
+    /// Whose picture the always-on display shows
+    /// (`lockScreen.alwaysOnContent` and `lockScreen.alwaysOnApp`).
+    pub(super) fn always_on_picture(&self) -> AlwaysOnPicture {
+        let lock = self.document.get("lockScreen").and_then(Value::as_object);
+        let text = |key| lock.and_then(|lock| lock.get(key)).and_then(Value::as_str);
+        match text("alwaysOnContent") {
+            Some("wallpaper" | "clock") => AlwaysOnPicture::Shell,
+            Some("app") => AlwaysOnPicture::App(text("alwaysOnApp").unwrap_or_default().to_owned()),
+            _ => AlwaysOnPicture::Newest,
+        }
+    }
+
     /// A live wallpaper pauses while an app shows over it, translucent or
     /// not (`appearance.pauseLiveWallpaperUnderApps`). Off by default.
     pub(super) fn pause_wallpaper_under_apps(&self) -> bool {
@@ -1596,6 +1632,15 @@ impl SettingsManager {
             .unwrap_or(false)
     }
 
+    /// Night light (`display.nightLight`): off by default.
+    pub(super) fn night_light(&self) -> super::night_light::NightLightSettings {
+        super::night_light::NightLightSettings::from_document(
+            self.document
+                .get("display")
+                .and_then(|display| display.get("nightLight")),
+        )
+    }
+
     /// The desktop entry of the calls app, the one app whose call window may
     /// show over the lock screen while its call notification stands.
     pub(super) fn calls_app(&self) -> &str {
@@ -1606,6 +1651,110 @@ impl SettingsManager {
             .and_then(Value::as_str)
             .filter(|app| !app.is_empty())
             .unwrap_or(DEFAULT_CALLS_APP)
+    }
+
+    /// The desktop entry of the clock app whose ringing alarm window may show
+    /// over the lock screen while its `alarm.ringing` notification stands.
+    pub(super) fn clock_app(&self) -> &str {
+        self.document
+            .get("lockScreen")
+            .and_then(Value::as_object)
+            .and_then(|lock| lock.get("clockApp"))
+            .and_then(Value::as_str)
+            .filter(|app| !app.is_empty())
+            .unwrap_or(DEFAULT_CLOCK_APP)
+    }
+
+    /// The desktop entry of the app the lock screen's camera button opens. It
+    /// shows over the lock screen on the terms of [`super::lock_camera`].
+    pub(super) fn camera_app(&self) -> &str {
+        self.document
+            .get("lockScreen")
+            .and_then(Value::as_object)
+            .and_then(|lock| lock.get("cameraApp"))
+            .and_then(Value::as_str)
+            .map(|app| app.strip_suffix(".desktop").unwrap_or(app))
+            .filter(|app| !app.is_empty())
+            .unwrap_or(DEFAULT_CAMERA_APP)
+    }
+
+    /// How loud `ringing` is, 0 to 1: `sound.ringVolume` for calls,
+    /// `sound.alarmVolume` for alarms and timers.
+    pub(super) fn ringing_volume(&self, ringing: Ringing) -> f64 {
+        const DEFAULT: f64 = 0.8;
+        let (key, least) = ringing_volume_key(ringing);
+        self.document
+            .get("sound")
+            .and_then(|sound| sound.get(key))
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+            .unwrap_or(DEFAULT)
+            .clamp(least, 1.0)
+    }
+
+    /// The sound of notifications (`sound.notificationTone`): empty for the
+    /// default, `none`, `denial:NAME`, or a file's absolute path.
+    pub(super) fn notification_tone(&self) -> &str {
+        self.document
+            .get("sound")
+            .and_then(|sound| sound.get("notificationTone"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    }
+
+    /// How loud notifications sound (`sound.notificationVolume`, 0 to 1,
+    /// default 0.6).
+    pub(super) fn notification_volume(&self) -> f64 {
+        const DEFAULT_NOTIFICATION_VOLUME: f64 = 0.6;
+        self.document
+            .get("sound")
+            .and_then(|sound| sound.get("notificationVolume"))
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+            .map_or(DEFAULT_NOTIFICATION_VOLUME, |value| value.clamp(0.0, 1.0))
+    }
+
+    /// Whether notifications hold back popups and sound
+    /// (`notifications.doNotDisturb`).
+    pub(super) fn do_not_disturb(&self) -> bool {
+        self.document
+            .get("notifications")
+            .and_then(|notifications| notifications.get("doNotDisturb"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Persists a new volume of `ringing` (0 to 1, quantized to whole percents)
+    /// and returns `(previous, applied)`.
+    pub(super) fn set_ringing_volume(
+        &mut self,
+        ringing: Ringing,
+        level: f64,
+    ) -> Result<(f64, f64), SettingsError> {
+        let (key, least) = ringing_volume_key(ringing);
+        let previous = self.ringing_volume(ringing);
+        let applied = (level.clamp(least, 1.0) * 100.0).round() / 100.0;
+        if (applied - previous).abs() < 1e-6
+            && self
+                .document
+                .get("sound")
+                .and_then(Value::as_object)
+                .and_then(|sound| sound.get(key))
+                .is_some()
+        {
+            return Ok((previous, applied));
+        }
+        let mut document = self.document.clone();
+        document.insert("revision".to_owned(), Value::from(self.next_revision()?));
+        if !document.get("sound").is_some_and(Value::is_object) {
+            document.insert("sound".to_owned(), Value::Object(Map::new()));
+        }
+        if let Some(sound) = document.get_mut("sound").and_then(Value::as_object_mut) {
+            sound.insert(key.to_owned(), Value::from(applied));
+        }
+        let prepared = self.prepare(document, self.typed.clone())?;
+        self.commit(prepared)?;
+        Ok((previous, applied))
     }
 
     /// Where a shoulder trigger touches for an app: a fraction of the phone's
@@ -1892,6 +2041,7 @@ impl SettingsManager {
         let focus_follows_cursor = parse_focus_follows_cursor(&incoming)?;
         let resize_apps_above_keyboard = parse_resize_apps_above_keyboard(&incoming)?;
         let automation_protocols = parse_automation_protocols(&incoming)?;
+        let phone_screen_with_monitor = parse_phone_screen_with_monitor(&incoming)?;
         let (prediction_languages, active_prediction_language) =
             parse_prediction_languages(&incoming)?;
         self.prepare_against(
@@ -1902,6 +2052,7 @@ impl SettingsManager {
                 focus_follows_cursor,
                 resize_apps_above_keyboard,
                 automation_protocols,
+                phone_screen_with_monitor,
                 window_layout_kind,
                 scrolling_layout_default_column_width,
                 workspace_settings,
@@ -1912,6 +2063,29 @@ impl SettingsManager {
             },
             self.persisted_bytes.clone(),
             layers,
+        )
+    }
+
+    /// Moves the rotation lock to `rotation`, as the device is held now.
+    pub(super) fn prepare_locked_rotation(
+        &self,
+        rotation: OutputTransform,
+    ) -> Result<PreparedSettingsUpdate, SettingsError> {
+        let mut document = self.document.clone();
+        document.insert("revision".to_owned(), Value::from(self.next_revision()?));
+        document.insert(
+            "rotationLock".to_owned(),
+            serde_json::json!({
+                "enabled": true,
+                "orientation": rotation_degrees(rotation),
+            }),
+        );
+        self.prepare(
+            document,
+            TypedSettings {
+                locked_sensor_rotation: Some(rotation),
+                ..self.typed.clone()
+            },
         )
     }
 
@@ -2273,6 +2447,30 @@ impl SettingsManager {
     }
 }
 
+/// Whose picture the always-on display shows beside the clock.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) enum AlwaysOnPicture {
+    /// No choice made: the newest app that offers one.
+    #[default]
+    Newest,
+    /// No app's: the shell shows the wallpaper or the clock alone.
+    Shell,
+    /// The app with this desktop entry id; without its picture, the clock
+    /// alone.
+    App(String),
+}
+
+impl AlwaysOnPicture {
+    /// Whether the always-on surface with this layer namespace may show.
+    pub(super) fn allows(&self, namespace: &str) -> bool {
+        match self {
+            Self::Newest => true,
+            Self::Shell => false,
+            Self::App(app) => !app.is_empty() && app == namespace,
+        }
+    }
+}
+
 pub(super) struct PreparedSettingsUpdate {
     target: PathBuf,
     temporary: Option<PathBuf>,
@@ -2615,6 +2813,7 @@ fn parse_document_map(
     let focus_follows_cursor = parse_focus_follows_cursor(&document)?;
     let resize_apps_above_keyboard = parse_resize_apps_above_keyboard(&document)?;
     let automation_protocols = parse_automation_protocols(&document)?;
+    let phone_screen_with_monitor = parse_phone_screen_with_monitor(&document)?;
     migrate_idle_timeouts(&mut document);
     let suspend_migrated = migrate_suspend_after_screen_off(&mut document);
     let migrated = suspend_migrated
@@ -2667,6 +2866,7 @@ fn parse_document_map(
             focus_follows_cursor,
             resize_apps_above_keyboard,
             automation_protocols,
+            phone_screen_with_monitor,
             window_layout_kind: window_layout,
             scrolling_layout_default_column_width,
             workspace_settings,
@@ -2869,6 +3069,7 @@ fn default_document(mobile: bool) -> (Map<String, Value>, u64, TypedSettings) {
         focus_follows_cursor: false,
         resize_apps_above_keyboard: false,
         automation_protocols: false,
+        phone_screen_with_monitor: true,
         window_layout_kind: WindowLayoutKind::Stacking,
         scrolling_layout_default_column_width: DEFAULT_SCROLLING_COLUMN_FRACTION,
         workspace_settings: WorkspaceSettings::default(),
@@ -3347,6 +3548,21 @@ fn parse_focus_follows_cursor(document: &Map<String, Value>) -> Result<bool, Set
         None => Ok(false),
         Some(value) => value.as_bool().ok_or_else(|| {
             SettingsError::Document("layout.focusFollowsCursor must be a boolean".to_owned())
+        }),
+    }
+}
+
+/// `power.phoneScreenWithMonitor`: on when absent, so the phone's screen
+/// turns off beside a monitor only when someone asks for it.
+fn parse_phone_screen_with_monitor(document: &Map<String, Value>) -> Result<bool, SettingsError> {
+    match document
+        .get("power")
+        .and_then(Value::as_object)
+        .and_then(|power| power.get("phoneScreenWithMonitor"))
+    {
+        None => Ok(true),
+        Some(value) => value.as_bool().ok_or_else(|| {
+            SettingsError::Document("power.phoneScreenWithMonitor must be a boolean".to_owned())
         }),
     }
 }
