@@ -19,9 +19,9 @@
 //!   Denial sets on frame fences raise the clock from there for any frame that
 //!   needs more. The shell's own motion has a level of its own,
 //!   [`SHELL_MOTION_CLOCK`].
-//! - On drivers that ignore fence deadlines (panthor), nothing would raise the
-//!   clock from the lower level, so the floor stays at the highest operating
-//!   point.
+//! - On drivers that ignore fence deadlines (panthor, and msm in a kernel
+//!   without [`MSM_DEADLINE_LEAD`]), nothing would raise the clock from the
+//!   lower level, so the floor stays at the highest operating point.
 //!
 //! Identical swipes on a Motorola Edge 70 at 120 Hz (Adreno, 259 to 1150 MHz,
 //! 2026-12-24), as frames dropped and battery power:
@@ -66,6 +66,11 @@ const DEVFREQ: &str = "/sys/class/devfreq";
 const GPU_DRIVERS: &[&str] = &["adreno", "panfrost", "panthor"];
 /// Those among them that ignore fence deadlines.
 const WITHOUT_DEADLINES: &[&str] = &["panthor"];
+/// За сколько микросекунд до срока msm поднимает частоту; 0 — не поднимает.
+/// Параметр появился в ядре планшета вместе с исправлением этих сроков. Без
+/// него msm перестаёт их замечать после 256 кадров, когда номер кадра
+/// переходит через 2^32, и опоздавшему кадру частоту не поднимет никто.
+const MSM_DEADLINE_LEAD: &str = "/sys/module/msm/parameters/deadline_lead_us";
 
 /// The clock the GPU holds while the shell itself moves, under a finger or in
 /// an animation. Input alone, such as scrolling an application, holds half.
@@ -156,10 +161,10 @@ impl GpuFloor {
     /// Finds the first GPU devfreq device Denial may raise. Returns `None`
     /// without a log line when the system has no such GPU at all.
     pub(super) fn discover() -> Option<Self> {
-        Self::discover_in(Path::new(DEVFREQ))
+        Self::discover_in(Path::new(DEVFREQ), Path::new(MSM_DEADLINE_LEAD))
     }
 
-    fn discover_in(devfreq: &Path) -> Option<Self> {
+    fn discover_in(devfreq: &Path, msm_deadline_lead: &Path) -> Option<Self> {
         let mut entries = fs::read_dir(devfreq)
             .ok()?
             .flatten()
@@ -189,7 +194,11 @@ impl GpuFloor {
             let Ok(frequencies) = fs::read_to_string(device.join("available_frequencies")) else {
                 continue;
             };
-            let deadlines = !WITHOUT_DEADLINES.iter().any(|known| driver == *known);
+            let deadlines = if driver == "adreno" {
+                fs::read_to_string(msm_deadline_lead).is_ok_and(|lead| lead.trim() != "0")
+            } else {
+                !WITHOUT_DEADLINES.iter().any(|known| driver == *known)
+            };
             let max_freq = File::open(device.join("max_freq")).ok();
             let devfreq = SysfsDevfreq { min_freq, max_freq };
             if let Some(floor) = Self::new(device, devfreq, &frequencies, deadlines) {
@@ -560,7 +569,18 @@ mod tests {
             ] {
                 fs::create_dir_all(root.join(directory)).unwrap();
             }
-            Self(root)
+            let sysfs = Self(root);
+            fs::write(sysfs.deadline_lead(), "1000\n").unwrap();
+            sysfs
+        }
+
+        /// The msm module's parameter in a kernel whose deadlines work.
+        fn deadline_lead(&self) -> PathBuf {
+            self.0.join("deadline_lead_us")
+        }
+
+        fn discover(&self) -> Option<GpuFloor> {
+            GpuFloor::discover_in(&self.0.join("devfreq"), &self.deadline_lead())
         }
 
         fn device(&self, name: &str, driver: &str, minimum: &str) -> PathBuf {
@@ -588,7 +608,7 @@ mod tests {
         // Sorted first, but not a GPU: left alone.
         let storage = sysfs.device("1d84000.ufshc", "ufshcd-qcom", "300000000\n");
         let gpu = sysfs.device("3d00000.gpu", "adreno", "684000000\n");
-        let mut floor = GpuFloor::discover_in(&sysfs.0.join("devfreq")).unwrap();
+        let mut floor = sysfs.discover().unwrap();
         assert_eq!(floor.device, gpu);
         assert_eq!((floor.input, floor.top), (HALF, HIGHEST));
         assert!(fs::read_to_string(gpu.join("min_freq"))
@@ -602,12 +622,29 @@ mod tests {
         assert_eq!(floor.current(), Some(HALF));
     }
 
+    /// The tablet with the kernel it had before the deadlines were fixed, and
+    /// with the fixed one switched off: half the clock would have to do for
+    /// every frame.
+    #[test]
+    fn an_adreno_whose_deadlines_do_not_work_holds_its_highest_point() {
+        for lead in [None, Some("0\n")] {
+            let sysfs = SysfsFixture::new();
+            sysfs.device("3d00000.gpu", "adreno", "160000000\n");
+            fs::remove_file(sysfs.deadline_lead()).unwrap();
+            if let Some(lead) = lead {
+                fs::write(sysfs.deadline_lead(), lead).unwrap();
+            }
+            let floor = sysfs.discover().unwrap();
+            assert_eq!((floor.input, floor.shell), (HIGHEST, HIGHEST), "{lead:?}");
+        }
+    }
+
     #[test]
     fn discovery_skips_a_gpu_without_operating_points() {
         let sysfs = SysfsFixture::new();
         let gpu = sysfs.device("3d00000.gpu", "adreno", "684000000\n");
         fs::write(gpu.join("available_frequencies"), "\n").unwrap();
-        assert!(GpuFloor::discover_in(&sysfs.0.join("devfreq")).is_none());
+        assert!(sysfs.discover().is_none());
         assert_eq!(
             fs::read_to_string(gpu.join("min_freq")).unwrap(),
             "684000000\n"
