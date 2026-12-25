@@ -638,7 +638,12 @@ impl IoUringPoller {
         let notifier_fd = self.notifier.as_raw_fd();
         let current_thread = std::thread::current().id();
 
-        let mut start: Option<Instant> = None;
+        // Часы идут с начала ожидания. Если срок истёк в том же вызове, который
+        // отправил заявки, ядро возвращает их число, а не ETIME, и о конце срока
+        // можно узнать только по часам.
+        let limit = timeout
+            .filter(|t| !t.is_zero())
+            .map(|total| (total, Instant::now()));
         let mut remaining = timeout;
 
         loop {
@@ -672,9 +677,8 @@ impl IoUringPoller {
                         timed_out = true;
                     }
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => {
-                        if let Some(total) = timeout.filter(|t| !t.is_zero()) {
-                            let s = *start.get_or_insert_with(Instant::now);
-                            remaining = Some(total.saturating_sub(s.elapsed()));
+                        if let Some((total, start)) = limit {
+                            remaining = Some(total.saturating_sub(start.elapsed()));
                             if remaining == Some(Duration::ZERO) {
                                 timed_out = true;
                             }
@@ -718,9 +722,8 @@ impl IoUringPoller {
 
             // Woke up solely for stale/cancelled CQEs or an internal cross-thread wake;
             // adjust remaining timeout and continue waiting.
-            if let Some(total) = timeout.filter(|t| !t.is_zero()) {
-                let s = *start.get_or_insert_with(Instant::now);
-                let rem = total.saturating_sub(s.elapsed());
+            if let Some((total, start)) = limit {
+                let rem = total.saturating_sub(start.elapsed());
                 if rem.is_zero() {
                     return Ok(0);
                 }

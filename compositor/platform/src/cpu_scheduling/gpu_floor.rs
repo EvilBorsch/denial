@@ -195,7 +195,14 @@ impl GpuFloor {
                 continue;
             };
             let deadlines = if driver == "adreno" {
-                fs::read_to_string(msm_deadline_lead).is_ok_and(|lead| lead.trim() != "0")
+                match fs::read_to_string(msm_deadline_lead) {
+                    Ok(lead) => lead.trim() != "0",
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read whether msm keeps fence deadlines");
+                        false
+                    }
+                }
             } else {
                 !WITHOUT_DEADLINES.iter().any(|known| driver == *known)
             };

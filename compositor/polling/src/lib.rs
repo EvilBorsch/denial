@@ -426,16 +426,17 @@ impl EpollPoller {
     }
 
     fn wait_exclusive(&self, events: &mut Events, timeout: Option<Duration>) -> io::Result<usize> {
-        // Lazily sample `Instant::now()` only if `EINTR` actually interrupts the wait.
-        let mut start: Option<Instant> = None;
+        // Часы идут с начала ожидания, иначе прерванное сигналом ждёт срок заново.
+        let limit = timeout
+            .filter(|t| !t.is_zero())
+            .map(|total| (total, Instant::now()));
         let mut remaining = timeout;
         loop {
             match self.epoll_wait(&mut events.list, remaining) {
                 Ok(()) => break,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                    if let Some(total) = timeout.filter(|t| !t.is_zero()) {
-                        let s = *start.get_or_insert_with(Instant::now);
-                        remaining = Some(total.saturating_sub(s.elapsed()));
+                    if let Some((total, start)) = limit {
+                        remaining = Some(total.saturating_sub(start.elapsed()));
                     }
                 }
                 Err(error) => return Err(error),
@@ -662,6 +663,71 @@ mod tests {
                     "backend={backend:?} micros={micros}"
                 );
             }
+        }
+    }
+
+    /// A level source that fired is armed again by the next wait itself. That
+    /// wait used to start its timeout over: the shell's timers ran twice as long.
+    #[test]
+    fn a_timeout_after_an_event_is_not_waited_twice() {
+        let timeout = Duration::from_millis(200);
+        for backend in BACKENDS {
+            let poller = Poller::new_with_backend(backend).unwrap();
+            let (read, write) = pipe();
+            // SAFETY: `read` outlives its registration.
+            unsafe {
+                poller
+                    .add_with_mode(&read, Event::readable(1), PollMode::Level)
+                    .unwrap();
+            }
+            put(&write);
+            assert_eq!(ready(&poller).len(), 1, "{backend:?}");
+            take(&read);
+            let mut events = Events::new();
+            let start = Instant::now();
+            assert_eq!(poller.wait(&mut events, Some(timeout)).unwrap(), 0);
+            let waited = start.elapsed();
+            assert!(
+                waited >= timeout && waited < timeout * 3 / 2,
+                "{backend:?}: {waited:?}"
+            );
+            poller.delete(&read).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_signal_does_not_extend_the_timeout() {
+        extern "C" fn ignore(_: libc::c_int) {}
+        // SAFETY: The handler does nothing, and a zeroed `sigaction` with it set
+        // is valid; without SA_RESTART the signal interrupts the wait.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = ignore as *const () as libc::sighandler_t;
+            assert_eq!(
+                libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()),
+                0
+            );
+        }
+        let timeout = Duration::from_millis(200);
+        for backend in BACKENDS {
+            let poller = Poller::new_with_backend(backend).unwrap();
+            // SAFETY: Always succeeds.
+            let waiter = unsafe { libc::pthread_self() };
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    std::thread::sleep(timeout * 3 / 4);
+                    // SAFETY: The waiting thread joins this one before it ends.
+                    assert_eq!(unsafe { libc::pthread_kill(waiter, libc::SIGUSR1) }, 0);
+                });
+                let mut events = Events::new();
+                let start = Instant::now();
+                assert_eq!(poller.wait(&mut events, Some(timeout)).unwrap(), 0);
+                let waited = start.elapsed();
+                assert!(
+                    waited >= timeout && waited < timeout * 3 / 2,
+                    "{backend:?}: {waited:?}"
+                );
+            });
         }
     }
 
