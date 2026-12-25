@@ -834,8 +834,14 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
 
   /// A finger may swipe across the letters, with or without an editor:
   /// never in a secret field, nor in one an input method composes.
+  /// Модель свайпа в deniald знает только латиницу: по другим буквам она
+  /// вставила бы английское слово.
   bool get _swipes {
-    if (widget.onSwipe == null || _layer != _OskLayer.letters) return false;
+    if (widget.onSwipe == null ||
+        _layer != _OskLayer.letters ||
+        !_layout.isLatin) {
+      return false;
+    }
     final input = _input;
     if (input == null || !input.active) return true;
     return !input.inputMethod &&

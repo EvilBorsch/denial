@@ -42,6 +42,15 @@ class _FakeOskBridge extends DenialBridge {
     sync: true,
   );
   int nextKeyboardLayoutCalls = 0;
+  int swipePredictions = 0;
+
+  @override
+  void requestSwipePrediction({
+    required int serial,
+    required List<double> x,
+    required List<double> y,
+    required List<int> milliseconds,
+  }) => swipePredictions += 1;
 
   @override
   Stream<DenialKeyboardConfiguration> get keyboardConfigurations =>
@@ -223,6 +232,52 @@ void main() {
       expect(bridge.nextKeyboardLayoutCalls, 1);
       expect(find.text('й'), findsOneWidget);
       expect(language(), isNot(before));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
+
+  testWidgets(
+    'a finger travelling over the letters writes a word in Latin and none in '
+    'Russian, which deniald has no swipe model for',
+    (tester) async {
+      final bridge = _FakeOskBridge(
+        const DenialKeyboardConfiguration(
+          revision: 1,
+          layouts: [
+            DenialKeyboardLayout(layout: 'us', displayName: 'English (US)'),
+            DenialKeyboardLayout(layout: 'ru', displayName: 'Russian'),
+          ],
+          options: [],
+          repeatDelayMs: 600,
+          repeatRateHz: 25,
+          activeLayout: 0,
+        ),
+      );
+      addTearDown(bridge.close);
+      final container = await mountOsk(tester, bridge);
+
+      Future<void> glide(String from, String to) async {
+        final start = tester.getCenter(find.text(from));
+        final path = tester.getCenter(find.text(to)) - start;
+        final finger = await tester.startGesture(start);
+        for (var step = 0; step < 10; step += 1) {
+          await finger.moveBy(path / 10);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await finger.up();
+        await tester.pumpAndSettle();
+      }
+
+      await glide('q', 'p');
+      expect(bridge.swipePredictions, 1);
+
+      bridge.nextKeyboardLayout();
+      await tester.pumpAndSettle();
+      await glide('й', 'з');
+      expect(bridge.swipePredictions, 1);
 
       await tester.pumpWidget(const SizedBox.shrink());
       container.dispose();
