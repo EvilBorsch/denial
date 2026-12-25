@@ -58,7 +58,9 @@ DenialWindow phoneWindow(
     height: texture ? (frame.height + frame.top).round() : 0,
     surfaceX: 0,
     surfaceY: 0,
-    surfaceWidth: texture ? frame.width : 0,
+    // Split View reads the width an app has taken; without a height nothing
+    // is painted, which flutter_tester could not do.
+    surfaceWidth: frame.width,
     surfaceHeight: texture ? frame.height + frame.top : 0,
     textureSourceX: 0,
     textureSourceY: 0,

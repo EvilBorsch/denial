@@ -38,6 +38,8 @@ void main() {
     final container = _container(transport);
     await pumpEventQueue();
     expect(container.read(shellSettingsProvider).power.stayAwake, isTrue);
+    // The shell declares its defaults once, a write of its own.
+    final declared = transport.writes;
 
     container.read(shellSettingsProvider.notifier).setStayAwake(false);
     expect(container.read(shellSettingsProvider).power.stayAwake, isFalse);
@@ -48,7 +50,7 @@ void main() {
     expect(power['stayAwake'], isFalse);
     expect(power['idleSuspendEnabled'], isTrue);
     expect(written['pluginPreferences'], <String, Object?>{'pets': 3});
-    expect(transport.writes, 1);
+    expect(transport.writes, declared + 1);
   });
 }
 
