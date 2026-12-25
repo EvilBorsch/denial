@@ -5,7 +5,11 @@
 //! atomic raster batches, and the buffer-state machine that prevents Flutter
 //! from rendering into a buffer still being scanned out.
 
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
+
+use denial_stagecraft::fast_map::{
+    FastHashMap as HashMap, FastHashSet as HashSet, map_with_capacity, set_with_capacity,
+};
 use std::error::Error;
 use std::ffi::{CStr, OsString, c_char, c_void};
 use std::hash::Hash;
@@ -486,7 +490,7 @@ impl WindowCloseTextureLeases {
 }
 
 fn window_texture_map(windows: &[wire::WindowDescription]) -> HashMap<u64, Vec<i64>> {
-    let mut textures = HashMap::with_capacity(windows.len());
+    let mut textures = map_with_capacity(windows.len());
     for window in windows
         .iter()
         .filter(|window| !window.content_kind.is_layer_shell())
@@ -568,6 +572,10 @@ pub struct FlutterRuntime {
     clipboard: super::clipboard::ClipboardManager,
     published_clipboard_revision: u64,
     published_weather_revision: u64,
+    published_rotation_offer: u8,
+    accepted_rotation_offer: Option<u8>,
+    lock_camera_request: Option<super::lock_camera::Request>,
+    published_lock_camera: [u8; 10],
     system_commands: system_command::SystemCommandHandler,
     authentication: Arc<super::authentication::AuthenticationController>,
     pending_audio_requests: VecDeque<super::system_controls::AudioRequest>,
@@ -933,7 +941,8 @@ impl FlutterRuntime {
             &mut self.changed_texture_scratch,
         );
         self.stage_changed_textures();
-        self.handler.try_replay_retained(output, request)
+        self.handler
+            .try_replay_retained(output, request, dirty_textures)
     }
 
     /// Audit-only diagnostic explaining why `try_replay_retained_scene` declined.
@@ -1048,6 +1057,7 @@ fn project_from_bundle(
         // scenes from retaining more than a conservative desktop-sized budget.
         resource_cache_max_bytes_threshold: FLUTTER_RESOURCE_CACHE_MAX_BYTES_THRESHOLD,
         float_color: false,
+        persistent_cache_path: None,
     })
 }
 

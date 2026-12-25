@@ -7,6 +7,7 @@ import 'package:denial_flutter_sdk/settings.dart' show shellSettingsProvider;
 import 'package:denial_flutter_sdk/system_services.dart'
     show hapticsServiceProvider;
 
+import '../../launcher/home_grid_geometry.dart' show homeIconSizeProvider;
 import '../../widgets/overview/app_deck_layer.dart';
 import '../../widgets/shade/shade_progress.dart';
 
@@ -16,6 +17,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'mobile_primary_window_stage.dart';
+import '../../state/app_presence.dart';
 import 'mobile_split_stage.dart';
 import '../../state/phone_desk.dart';
 import '../../state/split_view.dart';
@@ -39,22 +41,44 @@ class _SplitScene {
 }
 
 /// The app in front at rest. While the deck presents, it draws the apps.
-class MobilePrimaryWindowLayer extends ConsumerWidget {
+class MobilePrimaryWindowLayer extends ConsumerStatefulWidget {
   const MobilePrimaryWindowLayer({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MobilePrimaryWindowLayer> createState() =>
+      _MobilePrimaryWindowLayerState();
+}
+
+class _MobilePrimaryWindowLayerState
+    extends ConsumerState<MobilePrimaryWindowLayer> {
+  bool _mountedOnce = false;
+  bool _suppressNextMountAnimation = false;
+
+  DenialWindow? _lookupWindow(int objectId) =>
+      ref.read(referenceShellProvider).openAppWindowsByObjectId[objectId];
+
+  late final AppPresence _presence;
+
+  @override
+  void initState() {
+    super.initState();
+    _presence = ref.read(appPresenceProvider);
+  }
+
+  void _reportArrival(double arrival) => _presence.arrival = arrival;
+
+  @override
+  Widget build(BuildContext context) {
     final visual = ref.watch(
       referenceShellProvider.select(
         (state) => _PrimaryWindowVisual(
           window: state.primaryWindow,
           behind: state.windowsBehindPrimary,
           homeActive: state.homeTransitionActive,
+          launchActive: state.launchTransitionActive,
         ),
       ),
     );
-    final window = visual.window;
-    if (window == null) return const SizedBox.shrink();
     final split = ref.watch(
       referenceShellProvider.select((state) {
         final pair = state.primarySplit;
@@ -65,6 +89,7 @@ class MobilePrimaryWindowLayer extends ConsumerWidget {
       }),
     );
     final deck = ref.read(referenceShellProvider.notifier).deck;
+    final window = visual.window;
     final topInset = ref.watch(mobilePresentationTopInsetProvider);
     final resizeApps = ref.watch(
       shellSettingsProvider.select((settings) => settings.osk.resizeApps),
@@ -76,7 +101,22 @@ class MobilePrimaryWindowLayer extends ConsumerWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: deck.presenting,
       builder: (context, presenting, _) {
+        // An app left by its split was already on screen.
+        final shellDriven =
+            visual.launchActive ||
+            visual.homeActive ||
+            presenting ||
+            split != null;
+        if (window == null) {
+          _suppressNextMountAnimation = shellDriven;
+          _mountedOnce = true;
+          return const SizedBox.shrink();
+        }
         final hidden = presenting || visual.homeActive;
+        final animateInitial =
+            _mountedOnce && !_suppressNextMountAnimation && !hidden;
+        _suppressNextMountAnimation = shellDriven;
+        _mountedOnce = true;
         // An in-bundle app's widget tree can live in one place at a time.
         if (window.isLocalFlutter && hidden) {
           return const SizedBox.shrink();
@@ -103,6 +143,9 @@ class MobilePrimaryWindowLayer extends ConsumerWidget {
                     behind: visual.behind,
                     opacity: hidden ? 0.0 : 1.0,
                     resizeApps: resizeApps,
+                    lookupWindow: _lookupWindow,
+                    animateInitial: animateInitial,
+                    onArrival: _reportArrival,
                   ),
           ),
         );
@@ -147,6 +190,7 @@ class MobileAppDeckLayer extends ConsumerWidget {
       // The phone's apps; beside a desk the desk's stay off the deck.
       windows: deckWindows.windows,
       windowsOver: deckWindows.windowsOver,
+      homeIconSize: ref.watch(homeIconSizeProvider),
       recents: recents,
       showSystemStats: !locked,
       statsOccluded: ref.watch(shadeCoversProvider),
@@ -180,11 +224,13 @@ class _PrimaryWindowVisual {
     required this.window,
     required this.behind,
     required this.homeActive,
+    required this.launchActive,
   });
 
   final DenialWindow? window;
   final List<DenialWindow> behind;
   final bool homeActive;
+  final bool launchActive;
 
   @override
   bool operator ==(Object other) =>
@@ -192,10 +238,12 @@ class _PrimaryWindowVisual {
       other is _PrimaryWindowVisual &&
           other.window == window &&
           other.homeActive == homeActive &&
+          other.launchActive == launchActive &&
           listEquals(other.behind, behind);
 
   @override
-  int get hashCode => Object.hash(window, homeActive, Object.hashAll(behind));
+  int get hashCode =>
+      Object.hash(window, homeActive, launchActive, Object.hashAll(behind));
 }
 
 class _DeckWindows {

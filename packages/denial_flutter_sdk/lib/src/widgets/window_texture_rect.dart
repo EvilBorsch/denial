@@ -62,11 +62,25 @@ class WindowTextureRect extends StatelessWidget {
         (theme.transparencyMode == ShellTransparencyMode.glass ||
             theme.backdropBlurSigma > 0);
     final cache = glass ? WindowBackdropCache.maybeOf(context) : null;
-    final windowSize = Size(window.width.toDouble(), window.height.toDouble());
+    final windowSize = window.surfaceWidth > 0 && window.surfaceHeight > 0
+        ? Size(window.surfaceWidth, window.surfaceHeight)
+        : Size(window.width.toDouble(), window.height.toDouble());
     final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
-    final texture = window.popupSurfaceLayers.isEmpty
-        ? singleWindowPlaneTexture(window)
-        : null;
+    final texture = singleWindowPlaneTexture(window);
+    final popups = window.popupSurfaceLayers
+        .where((layer) => layer.textureId > 0)
+        .toList(growable: false);
+    final filterQuality = atRest ? FilterQuality.none : FilterQuality.low;
+    Widget surfaceLayer(DenialSurfaceLayer layer, Rect target) =>
+        Positioned.fromRect(
+          key: ValueKey(layer.surfaceId),
+          rect: window.mapSurfaceRect(layer, target),
+          child: SurfaceLayerTexture(
+            layer: layer,
+            filterQuality: filterQuality,
+            presentationScale: devicePixelRatio,
+          ),
+        );
     return LayoutBuilder(
       builder: (context, constraints) {
         final parent = constraints.biggest;
@@ -90,7 +104,6 @@ class WindowTextureRect extends StatelessWidget {
                           parent.height / windowSize.height,
                         ));
         final radius = borderRadius.topLeft.x;
-        final filterQuality = atRest ? FilterQuality.none : FilterQuality.low;
         final backdrop = glass && cache == null
             ? theme.backdropFilterConfigAt(
                 1,
@@ -99,21 +112,40 @@ class WindowTextureRect extends StatelessWidget {
                 // transparent pixels, like the shell's own glass panels.
               )
             : null;
+        final target = Offset.zero & size;
         final layers = window.paintedMainSurfaceLayers;
         final Widget plane;
         if (texture != null) {
-          plane = WindowPlane.texture(
+          final basePlane = WindowPlane.texture(
             texture: texture,
             radius: radius,
             backdrop: backdrop,
             filterQuality: filterQuality,
             presentationScale: devicePixelRatio,
           );
-        } else if (window.popupSurfaceLayers.isEmpty &&
+          if (popups.isEmpty) {
+            plane = basePlane;
+          } else {
+            final stacked = Stack(
+              fit: StackFit.expand,
+              clipBehavior: Clip.hardEdge,
+              children: [
+                basePlane,
+                for (final layer in popups) surfaceLayer(layer, target),
+              ],
+            );
+            plane = radius > 0
+                ? ClipRRect(
+                    borderRadius: BorderRadius.circular(radius),
+                    child: stacked,
+                  )
+                : stacked;
+          }
+        } else if (popups.isEmpty &&
             canDrawWindowLayersDirectly(
               window: window,
               layers: layers,
-              content: Offset.zero & size,
+              content: target,
               radius: radius,
               frameWidth: 0,
               presentationScale: devicePixelRatio,
@@ -130,28 +162,31 @@ class WindowTextureRect extends StatelessWidget {
                 filterQuality: filterQuality,
                 presentationScale: devicePixelRatio,
               ),
-              for (final layer in layers.skip(1))
-                Positioned.fromRect(
-                  key: ValueKey(layer.surfaceId),
-                  rect: window.mapSurfaceRect(layer, Offset.zero & size),
-                  child: SurfaceLayerTexture(
-                    layer: layer,
-                    filterQuality: filterQuality,
-                    presentationScale: devicePixelRatio,
-                  ),
-                ),
+              for (final layer in layers.skip(1)) surfaceLayer(layer, target),
             ],
           );
         } else {
-          plane = WindowPlane.child(
-            radius: radius,
-            backdrop: backdrop,
-            child: WindowSurfaceTree(
-              window: window,
-              includePopups: true,
-              filterQuality: filterQuality,
-            ),
+          final tree = WindowSurfaceTree(
+            window: window,
+            includePopups: true,
+            filterQuality: filterQuality,
+            presentationScale: devicePixelRatio,
           );
+          // Without a live backdrop material, draw the surface tree directly
+          // instead of wrapping in WindowPlane.child, which forces the engine
+          // composer fallback ("material filter").
+          plane = backdrop != null
+              ? WindowPlane.child(
+                  radius: radius,
+                  backdrop: backdrop,
+                  child: tree,
+                )
+              : radius > 0
+              ? ClipRRect(
+                  borderRadius: BorderRadius.circular(radius),
+                  child: tree,
+                )
+              : tree;
         }
         Widget covered = OverflowBox(
           alignment: Alignment.topCenter,

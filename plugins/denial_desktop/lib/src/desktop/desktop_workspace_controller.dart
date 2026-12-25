@@ -55,6 +55,10 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
   // keeps the preview on the output: it follows the pointer one to one, so
   // a drop reaches the margins of the screens overview too.
   Offset? _screensDragPoint;
+  // The cards when the current drag began. A previewed drop rescales what is
+  // on them, so answering the pointer with the live cards would change the
+  // plan under a still pointer, and the plan would change the cards again.
+  DesktopWorkspaceOverview? _overviewDragStart;
   List<DenialWindow>? _lastSyncedWindows;
   int _lastSyncedSnapshotSequence = -1;
   double _devicePixelRatio = 1.0;
@@ -781,8 +785,12 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
               !placements.containsKey(slot.objectId)
           ? null
           : (workspaceId: slot.workspaceId, frame: slot.frame),
+      keptGrid: placements.values.any((placement) => placement.dragging)
+          ? _overviewDragStart?.grid
+          : null,
     );
-    if (arrangement.cards.isEmpty) {
+    final grid = arrangement.grid;
+    if (grid == null) {
       return null;
     }
     final frames = Map<int, Rect>.of(arrangement.frames);
@@ -803,6 +811,7 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
         viewport: viewport,
         orientation: orientation,
         cards: arrangement.cards,
+        grid: grid,
         shelf: arrangement.shelf,
         dropSlot: arrangement.landing,
       ),
@@ -851,12 +860,13 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
   /// preview centre in that workspace's own scene coordinates. The native
   /// layout preview answering this plan is presented on that card.
   ({int workspaceId, Offset point})? planOverviewDrop(int objectId) {
-    final workspaces = state.overview?.workspaces;
     final preview = state.overview?.frames[objectId];
-    final card = preview == null ? null : workspaces?.cardAt(preview.center);
     final dragging = state.placements[objectId]?.dragging ?? false;
-    _overviewDropWorkspace = dragging ? card?.workspaceId : null;
-    if (!dragging || card == null) {
+    final card = preview == null || !dragging
+        ? null
+        : _overviewDragStart?.cardAt(preview.center);
+    _overviewDropWorkspace = card?.workspaceId;
+    if (card == null) {
       return null;
     }
     return (
@@ -1312,6 +1322,7 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
     _screensDrop = null;
     _screensLeavingObjectId = null;
     _screensDragPoint = previewFrame.center;
+    _overviewDragStart = overview.workspaces;
     final next = Map<int, DesktopWindowPlacement>.of(state.placements);
     next[objectId] = placement.copyWith(z: state.nextZ, dragging: true);
     state = state.copyWith(placements: next, nextZ: state.nextZ + 1);
@@ -1451,6 +1462,11 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
       _screensDrop = null;
       _screensLeavingObjectId = null;
       _screensDragPoint = null;
+      // Tiles that made room return too. Waiting for the compositor to end
+      // the preview would choose the grid for a drop that is not coming.
+      _overviewPreviewFrames.removeWhere(
+        (objectId, _) => !_settlingOverviewFrames.contains(objectId),
+      );
       state = state.copyWith(
         placements: next,
         overview: _rearrangedWorkspaceOverview(next, overview) ?? overview,
@@ -1568,27 +1584,28 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
     // This is compositor-owned geometry. Mirror it exactly, including
     // intentional off-screen popup animation, rather than applying another
     // Flutter-side placement policy.
+    final nextMonitorId = metadataIsNew ? event.monitorId : placement.monitorId;
+    final clearsMaximized =
+        metadataIsNew &&
+        (_windowLayout != DesktopWindowLayout.scrolling ||
+            _localFlutterWindowIds.contains(objectId));
+    final nextMaximized = clearsMaximized ? false : placement.maximized;
     final frame = geometryIsNew
         ? _initialFrame(
             event.contentRect,
             serverSideDecorated: placement.serverSideDecorated,
             clientTitleBar: placement.clientTitleBar,
-            maximized: placement.maximized,
+            maximized: nextMaximized,
             serverFrameWhileMaximized: placement.serverFrameWhileMaximized,
-            monitorId: metadataIsNew ? event.monitorId : placement.monitorId,
+            monitorId: nextMonitorId,
           )
         : placement.frame;
     final updated = placement.copyWith(
       frame: frame,
-      monitorId: metadataIsNew ? event.monitorId : placement.monitorId,
+      monitorId: nextMonitorId,
       workspaceId: metadataIsNew ? event.workspaceId : placement.workspaceId,
       minimized: metadataIsNew ? false : placement.minimized,
-      maximized:
-          metadataIsNew &&
-              (_windowLayout != DesktopWindowLayout.scrolling ||
-                  _localFlutterWindowIds.contains(objectId))
-          ? false
-          : placement.maximized,
+      maximized: nextMaximized,
       fullscreen: metadataIsNew ? false : placement.fullscreen,
       dragging: dragging,
       resizing: resizing,
@@ -1597,10 +1614,7 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
                 ? event.phase != DenialWindowPlacementPhase.end
                 : placement.layoutPreviewing
           : placement.layoutPreviewing,
-      clearRestoreFrame:
-          metadataIsNew &&
-          (_windowLayout != DesktopWindowLayout.scrolling ||
-              _localFlutterWindowIds.contains(objectId)),
+      clearRestoreFrame: clearsMaximized,
       clearFullscreenRestoreFrame: metadataIsNew,
     );
     if (geometryIsNew) {
@@ -1622,6 +1636,7 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
     DenialWindow window,
     DenialWindowAction action, {
     required Rect maximizeBounds,
+    int? maximizeMonitorId,
     required Rect fullscreenBounds,
   }) {
     if (!window.isLocalFlutter) {
@@ -1632,13 +1647,21 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
       case DenialWindowAction.minimize:
         _minimize(objectId);
       case DenialWindowAction.maximize:
-        _maximize(objectId, bounds: maximizeBounds);
+        _maximize(
+          objectId,
+          bounds: maximizeBounds,
+          monitorId: maximizeMonitorId,
+        );
       case DenialWindowAction.fullscreen:
         _fullscreen(objectId, bounds: fullscreenBounds);
       case DenialWindowAction.restore:
         _restore(objectId);
       case DenialWindowAction.toggleMaximize:
-        _toggleMaximized(objectId, bounds: maximizeBounds);
+        _toggleMaximized(
+          objectId,
+          bounds: maximizeBounds,
+          monitorId: maximizeMonitorId,
+        );
       case DenialWindowAction.toggleFullscreen:
         final placement = state.placements[objectId];
         if (placement?.fullscreen ?? false) {
@@ -1666,7 +1689,7 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
     );
   }
 
-  void _maximize(int objectId, {Rect? bounds}) {
+  void _maximize(int objectId, {Rect? bounds, int? monitorId}) {
     if (state.overviewActive) {
       return;
     }
@@ -1674,7 +1697,7 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
     if (placement == null || placement.maximized || placement.fullscreen) {
       return;
     }
-    _toggleMaximized(objectId, bounds: bounds);
+    _toggleMaximized(objectId, bounds: bounds, monitorId: monitorId);
   }
 
   void _restore(int objectId) {
@@ -1710,7 +1733,7 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
     );
   }
 
-  void _toggleMaximized(int objectId, {Rect? bounds}) {
+  void _toggleMaximized(int objectId, {Rect? bounds, int? monitorId}) {
     if (state.overviewActive) {
       return;
     }
@@ -1722,16 +1745,18 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
     if (placement.fullscreen) {
       final canvas = Offset.zero & state.viewSize;
       final requestedBounds = bounds?.intersect(canvas);
+      final targetMonitorId = monitorId ?? placement.monitorId;
       final maximizedFrame = placement.maximized
           ? placement.fullscreenRestoreFrame ?? placement.frame
           : requestedBounds == null || requestedBounds.isEmpty
-          ? _maximizedFrame(placement.monitorId, state.viewSize)
+          ? _maximizedFrame(targetMonitorId, state.viewSize)
           : requestedBounds;
       final normalFrame = placement.maximized
           ? placement.restoreFrame ?? maximizedFrame
           : placement.fullscreenRestoreFrame ?? placement.frame;
       final maximized = placement.copyWith(
         frame: maximizedFrame,
+        monitorId: targetMonitorId,
         maximized: true,
         minimized: false,
         fullscreen: false,
@@ -1756,11 +1781,13 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
     } else {
       final canvas = Offset.zero & state.viewSize;
       final requestedBounds = bounds?.intersect(canvas);
+      final targetMonitorId = monitorId ?? placement.monitorId;
       final maximizedFrame = requestedBounds == null || requestedBounds.isEmpty
-          ? _maximizedFrame(placement.monitorId, state.viewSize)
+          ? _maximizedFrame(targetMonitorId, state.viewSize)
           : requestedBounds;
       final maximized = placement.copyWith(
         frame: maximizedFrame,
+        monitorId: targetMonitorId,
         maximized: true,
         minimized: false,
         dragging: false,

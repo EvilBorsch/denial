@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:denial_desktop/src/desktop/desktop_control_center.dart';
 import 'package:denial_desktop/src/desktop/desktop_dashboard.dart';
+import 'package:denial_desktop/src/desktop/desktop_panel_edges.dart'
+    show DesktopPanelEdgePointer;
 import 'package:denial_desktop/src/desktop/desktop_panel_overlay.dart';
 import 'package:denial_desktop/src/desktop/desktop_workspace.dart';
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
@@ -236,6 +238,8 @@ class _Desk {
                         viewSize: _view,
                         shellOutputRect: Offset.zero & _view,
                         displayLayout: _layout(),
+                        otherOutputs: const [],
+                        edgePointer: DesktopPanelEdgePointer(),
                         shellMonitorId: 1,
                         panelTravel: 32,
                         applicationSearchFocusNode: _searchFocus,
@@ -253,6 +257,8 @@ class _Desk {
                         onPanelOpened: () {},
                         onLaunchApp: (_) {},
                         onLaunchLocalApp: (_) {},
+                        onLaunchAppAction: (_, _) {},
+                        onOpenAppInfo: (_) {},
                       ),
                     ),
                   ],

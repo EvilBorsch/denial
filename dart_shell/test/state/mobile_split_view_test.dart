@@ -309,6 +309,7 @@ void main() {
         state: shell.container.read(referenceShellProvider),
         viewSize: tabletView,
         interactions: ShellInteractionSnapshot.empty(),
+        keyboardShape: (split: false, height: 1),
       );
       final layout = shell.bridge.inputLayouts.last;
       final regions = {

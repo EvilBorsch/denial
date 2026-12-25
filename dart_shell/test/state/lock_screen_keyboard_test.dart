@@ -107,6 +107,65 @@ void main() {
     await shell.settle(tester);
   });
 
+  testWidgets('a session locked while typing Russian takes the password in '
+      'Latin letters and gives Russian back', (tester) async {
+    final shell = _ShellHarness();
+    addTearDown(shell.dispose);
+    shell.bridge.keyboard(['us', 'ru'], active: 1);
+    await tester.pump();
+    shell.unlock();
+    expect(shell.bridge.activeLayout, 'ru');
+
+    shell.lock();
+    await tester.pump();
+    expect(shell.bridge.activeLayout, 'us');
+
+    // Пароль может быть и кириллический: выбор на самом экране блокировки
+    // остаётся за пользователем.
+    shell.bridge.nextKeyboardLayout();
+    await tester.pump();
+    expect(shell.bridge.activeLayout, 'ru');
+    shell.bridge.nextKeyboardLayout();
+    await tester.pump();
+
+    shell.unlock();
+    await tester.pump();
+    expect(shell.bridge.activeLayout, 'ru');
+    await shell.settle(tester);
+  });
+
+  testWidgets('the lock screen of a fresh boot finds the Latin layout behind '
+      'the Russian one', (tester) async {
+    final shell = _ShellHarness();
+    addTearDown(shell.dispose);
+    shell.lock();
+    shell.bridge.keyboard(['ru', 'de'], active: 0);
+    await tester.pump();
+    expect(shell.bridge.activeLayout, 'de');
+    await shell.settle(tester);
+  });
+
+  testWidgets('a Latin layout, or none at all, is left as it is', (
+    tester,
+  ) async {
+    final shell = _ShellHarness();
+    addTearDown(shell.dispose);
+    shell.bridge.keyboard(['us', 'de'], active: 1);
+    await tester.pump();
+    shell.unlock();
+    shell.lock();
+    await tester.pump();
+    expect(shell.bridge.activeLayout, 'de');
+    shell.unlock();
+
+    shell.bridge.keyboard(['ru', 'gr'], active: 1);
+    await tester.pump();
+    shell.lock();
+    await tester.pump();
+    expect(shell.bridge.activeLayout, 'gr');
+    await shell.settle(tester);
+  });
+
   testWidgets('automatic keyboard follows the current presentation', (
     tester,
   ) async {
@@ -171,7 +230,7 @@ void main() {
       final keys = ReferenceShellMetrics.edgePanelHeight(
         view,
         shortcuts: shell.container.read(referenceShellProvider).oskShortcuts,
-        split: false,
+        shape: (split: false, height: 1),
       );
       shell.container.read(referenceShellProvider.notifier).openEdgePanel();
       await tester.pumpAndSettle();
@@ -256,7 +315,42 @@ class _FakeBridge extends DenialBridge {
     sync: true,
   );
   final _editors = StreamController<DenialTextInputState>.broadcast(sync: true);
+  final _keyboards = StreamController<DenialKeyboardConfiguration>.broadcast();
+  DenialKeyboardConfiguration _keyboard =
+      const DenialKeyboardConfiguration.defaults();
   int _serial = 0;
+
+  @override
+  Stream<DenialKeyboardConfiguration> get keyboardConfigurations =>
+      _keyboards.stream;
+
+  @override
+  Future<DenialKeyboardConfiguration> readKeyboardConfiguration() async =>
+      _keyboard;
+
+  /// deniald отвечает на смену раскладки новой конфигурацией, отдельным
+  /// сообщением.
+  @override
+  void selectKeyboardLayout(int layout) => _keyboards.add(
+    _keyboard = _keyboard.copyWith(activeLayout: layout),
+  );
+
+  @override
+  void nextKeyboardLayout() => selectKeyboardLayout(
+    (_keyboard.activeLayout + 1) % _keyboard.layouts.length,
+  );
+
+  String get activeLayout => _keyboard.active.layout;
+
+  void keyboard(List<String> layouts, {required int active}) => _keyboards.add(
+    _keyboard = _keyboard.copyWith(
+      layouts: [
+        for (final layout in layouts)
+          DenialKeyboardLayout(layout: layout, displayName: layout),
+      ],
+      activeLayout: active,
+    ),
+  );
 
   @override
   Stream<DenialInputDeviceCapabilities> get inputDeviceCapabilities =>

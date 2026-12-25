@@ -1,11 +1,11 @@
-# Building Denial 0.6.10 parts for the tablet (EvilBorsch fork)
+# Building Denial 0.7.12 parts for the tablet (EvilBorsch fork)
 
 This fork changes Denial's Flutter shell (`dart_shell`, `plugins/*`,
 `packages/*`), the compositor `deniald` and its portal `denial-portal`; the
 fork [EvilBorsch/denial-apps](https://github.com/EvilBorsch/denial-apps)
-changes Settings. The signed v0.6.10 provides `denialctl`, the polkit agent and Settings'
+changes Settings. The signed v0.7.12 provides `denialctl`, the polkit agent and Settings'
 Wi-Fi country helper. The shell can use the signed Flutter engine or our
-rebuilt engine with ABI `3.47.5.denial2`. A change is
+rebuilt engine with ABI `3.50.3.denial1`. A change is
 installed as a `denial` package made from the release's, in which only these
 differ:
 
@@ -19,14 +19,14 @@ differ:
 ## Why no engine build is needed
 
 The AOT shell must fit the installed engine exactly: the same Dart VM
-(snapshot version `0451907c2eaa8467e848c0067bfe8ed4`, features
+(snapshot version `6b959e9909a17b8e29b0663a6d99e646`, features
 `product … arm64 linux no-compressed-pointers`) and the same `dart:ui`, which
 Denial's Flutter fork extends (glass filters, window surfaces). Denial ships
 both in its signed release: the plugin build kit inside
-`denial-plugin-manager_0.6.10-1_arm64.deb` carries the fork's
+`denial-plugin-manager_0.7.12-1_arm64.deb` carries the fork's
 `flutter_patched_sdk` (product `dart:ui`) and the arm64 `gen_snapshot`,
 `impellerc` and `font-subset` of the very engine build in
-`denial-flutter-engine_0.6.10-1`.
+`denial-flutter-engine_0.7.12-1`.
 
 `tools/eb-build-shell` puts those tools behind a Flutter local-engine view,
 runs the arm64 ones under qemu-user, and assembles the shell with the fork's
@@ -41,11 +41,11 @@ bit-identical to the release's (`libapp.so` SHA-256
 
 `deniald` loads the engine with `dlopen` and talks to it through the
 embedder API of the same ABI, so a rebuilt `deniald` runs with the release's
-engine package as long as `FLUTTER_ENGINE_ABI` stays `3.47.5.denial2`.
+engine package as long as `FLUTTER_ENGINE_ABI` stays `3.50.3.denial1`.
 
 ## Prerequisites
 
-An x86-64 Linux host (here WSL Ubuntu 26.04) with network access and:
+An x86-64 Linux host (here the WSL distribution `Ubuntu-24.04`) with network access and:
 
 ```sh
 sudo apt install git curl dpkg qemu-user qemu-user-binfmt libc6-arm64-cross python3 \
@@ -78,7 +78,7 @@ data/flutter_assets/...
 ```
 
 The bundle keeps the release's `.denial-ui-source.json` on the device: plugin
-bundles built with the v0.6.10 kit keep loading.
+bundles built with the v0.7.12 kit keep loading.
 
 ## Build deniald
 
@@ -111,7 +111,7 @@ EB_JOBS=8 tools/eb-build-deniald build ~/work-denial-sysroot ~/work-denial-denia
 
 About 8 minutes with 8 jobs. The Cargo target directory is
 `~/work-denial-deniald/target` (`EB_WORK`). The binary names the fork's
-commit as its build (`deniald --version`: `deniald 0.6.10 (build
+commit as its build (`deniald --version`: `deniald 0.7.12 (build
 eb.g<commit>; …)` once installed); `out/deniald.txt` lists its SHA-256, the
 libraries it links and the glibc symbol versions it needs.
 
@@ -303,10 +303,10 @@ other.
 
 ```sh
 EB_PORTAL=~/work-denial-deniald/out/denial-portal \
-  tools/eb-repack-deb ~/work-denial-shell/out 0.6.10-1+eb1 ~/debs ~/work-denial-deniald/out/deniald
+  tools/eb-repack-deb ~/work-denial-shell/out 0.7.12-1+eb1 ~/debs ~/work-denial-deniald/out/deniald
 ```
 
-It takes the signed `denial_0.6.10-1_arm64.deb`, replaces the two shell paths
+It takes the signed `denial_0.7.12-1_arm64.deb`, replaces the two shell paths
 and, with the fourth argument, `/usr/bin/deniald` (with `EB_PORTAL` also
 `/usr/bin/denial-portal`, which needs the `deniald` built with it), and sets
 the version and maintainer. If the new `deniald` needs a newer glibc than the package's
@@ -316,8 +316,12 @@ symbol version a new binary imports (`deniald` since `eb/touchpad`: 1.26). Every
 conffiles (`/etc/denial/session.conf` stays as packaged) and the maintainer
 scripts are the release's, except that the postinst gives `deniald`
 `cap_sys_nice` (the package depends on `libcap2-bin` for `setcap`). It
-installs over 0.6.10-1 and earlier `+ebN` builds. It defaults to the release's
-engine package, `denial-flutter-engine (= 0.6.10-1)`.
+installs over 0.7.12-1 and earlier `+ebN` builds. It defaults to the release's
+engine package, `denial-flutter-engine (= 0.7.12-1)`.
+
+Since 0.7.12 xdg-desktop-portal-wlr asks what to share through
+`/usr/lib/denial-apps/polkit --screen-share`. The release's polkit agent has
+it; one of our own must be built from denial-apps `1a91d9e` or later.
 
 A fifth argument, a `settings` from `tools/eb-build-settings`, replaces
 `/usr/lib/denial-apps/settings` and nothing else of Settings: the Wi-Fi
@@ -327,7 +331,7 @@ commits) stay the release's. `''` as the fourth argument keeps the release's
 `deniald`:
 
 ```sh
-tools/eb-repack-deb ~/work-denial-shell/out 0.6.10-1+eb1 ~/debs \
+tools/eb-repack-deb ~/work-denial-shell/out 0.7.12-1+eb1 ~/debs \
     ~/work-denial-deniald/out/deniald ~/work-denial-settings/out/settings
 ```
 
@@ -340,7 +344,7 @@ covers Settings as it does `deniald`.
 
 Denial runs its widget tests on its own engine's `flutter_tester`
 (`tools/denial-flutter-engine test`), which needs the engine build. Without
-it, upstream Flutter 3.47.5's `flutter_tester` with the fork's `dart:ui`
+it, upstream Flutter 3.50.3's `flutter_tester` with the fork's `dart:ui`
 kernel from the kit runs everything that does not draw with Denial's engine
 additions:
 
@@ -417,12 +421,12 @@ trees as they are on disk by `prepare-app-build` with the same environment
 `gen_snapshot`, `impellerc`, `font-subset` and `flutter_patched_sdk` and the
 build machine's Dart SDK. A change to Impeller or Skia leaves the Dart VM and
 `dart:ui` alone, so the shell from `tools/eb-build-shell` stays valid for it:
-the snapshot identity `0451907c2eaa8467e848c0067bfe8ed4` is in the engine as
+the snapshot identity `6b959e9909a17b8e29b0663a6d99e646` is in the engine as
 in `libapp.so`.
 
 ### A changed engine as a package
 
-The Flutter fork's `eb/main` carries the tablet's 0.6.10 engine changes.
+The Flutter fork's `eb/main` carries the tablet's engine changes.
 Check out that branch in the Flutter tree and build it with
 `prepare-app-build` and the environment above. It stages
 `libflutter_engine.so` in
@@ -434,21 +438,21 @@ the rebuilt engine carries the matching Dart snapshot identity.
 engine_dir=$HOME/.cache/denial/flutter-engine/build/out/denial_linux_arm64_release
 flutter_commit=$(git -C ~/androidlinux/components/flutter rev-parse --short=12 HEAD)
 tools/eb-repack-engine-deb "$engine_dir/libflutter_engine.so" \
-    0.6.10-1+eb2 ~/debs "$flutter_commit"
-EB_ENGINE=0.6.10-1+eb2 EB_PORTAL=~/work-denial-deniald/out/denial-portal \
-  tools/eb-repack-deb ~/work-denial-shell/out 0.6.10-1+eb3 ~/debs \
+    0.7.12-1+eb2 ~/debs "$flutter_commit"
+EB_ENGINE=0.7.12-1+eb2 EB_PORTAL=~/work-denial-deniald/out/denial-portal \
+  tools/eb-repack-deb ~/work-denial-shell/out 0.7.12-1+eb3 ~/debs \
     ~/work-denial-deniald/out/deniald ~/work-denial-settings/out/settings
 ```
 
 The exact `EB_ENGINE` dependency keeps both packages on the same engine
-generation. Denial 0.6.10 uses Stagecraft Vulkan and Impeller Vulkan when
+generation. Denial 0.7.12 uses Stagecraft Vulkan and Impeller Vulkan when
 the Vulkan path is available.
 
 ## Another Denial release
 
 The pins in `tools/eb-build-shell`, `tools/eb-repack-deb` and
 `tools/eb-repack-engine-deb` (package SHA-256 and snapshot identity) belong to
-v0.6.10. For another release, take that
+v0.7.12. For another release, take that
 release's `denial-plugin-manager_*_arm64.deb` and `denial_*_arm64.deb`, check
 them against its signed `SHA256SUMS`, read the snapshot identity of its
 `libapp.so`, update the pins, and first rebuild the untouched release tag to

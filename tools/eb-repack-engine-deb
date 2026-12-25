@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# ?????????????? ??????????? ????? ?????? Denial ? libflutter_engine.so,
-# ????????? ?? EvilBorsch/flutter. ????????? ABI ? ????????????? ?????? Dart.
+# Repack Denial's signed engine package with a libflutter_engine.so built from
+# EvilBorsch/flutter. The embedder ABI and the Dart snapshot identity stay the
+# release's.
 #
 # tools/eb-repack-engine-deb ENGINE_SO VERSION OUTPUT_DIRECTORY FLUTTER_COMMIT
 set -euo pipefail
@@ -15,12 +16,12 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=tools/lib/denial-architecture.sh
 . "$ROOT/tools/lib/denial-architecture.sh"
 
-RELEASE=0.7.6
+RELEASE=0.7.12
 BASE_VERSION="$RELEASE-1"
 DEB="denial-flutter-engine_${BASE_VERSION}_arm64.deb"
 URL="https://github.com/denialwm/denial/releases/download/v$RELEASE/$DEB"
-# From the v0.7.6 SHA256SUMS signed by the Denial release key.
-SHA256=6a7e0fe9a67a65243fa4bf0bfdbbfac91e2071d5041a8cb6b48e223cddd755d2
+# From the v0.7.12 SHA256SUMS signed by the Denial release key.
+SHA256=09f2847e5aef446e6782f66a1f3ebafb3ef333ae3887dffff41dad94dff7f249
 MAINTAINER='EvilBorsch <44337169+EvilBorsch@users.noreply.github.com>'
 # The Dart VM snapshot identity of the release engine: an AOT shell built for
 # the release loads only into an engine that carries it.

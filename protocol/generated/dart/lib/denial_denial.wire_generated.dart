@@ -588,8 +588,12 @@ enum KeyboardCommandKind {
   PanelMotion(3),
   Replace(4),
   NextLayout(5),
-  SelectLayout(6),
-  TypingLayouts(7);
+  Copy(6),
+  Cut(7),
+  Paste(8),
+  SelectAll(9),
+  SelectLayout(64),
+  TypingLayouts(65);
 
   final int value;
   const KeyboardCommandKind(this.value);
@@ -602,8 +606,12 @@ enum KeyboardCommandKind {
       case 3: return KeyboardCommandKind.PanelMotion;
       case 4: return KeyboardCommandKind.Replace;
       case 5: return KeyboardCommandKind.NextLayout;
-      case 6: return KeyboardCommandKind.SelectLayout;
-      case 7: return KeyboardCommandKind.TypingLayouts;
+      case 6: return KeyboardCommandKind.Copy;
+      case 7: return KeyboardCommandKind.Cut;
+      case 8: return KeyboardCommandKind.Paste;
+      case 9: return KeyboardCommandKind.SelectAll;
+      case 64: return KeyboardCommandKind.SelectLayout;
+      case 65: return KeyboardCommandKind.TypingLayouts;
       default: throw StateError('Invalid value $value for bit flag enum');
     }
   }
@@ -612,7 +620,7 @@ enum KeyboardCommandKind {
       value == null ? null : KeyboardCommandKind.fromValue(value);
 
   static const int minValue = 0;
-  static const int maxValue = 7;
+  static const int maxValue = 65;
   static const fb.Reader<KeyboardCommandKind> reader = _KeyboardCommandKindReader();
 }
 
@@ -786,7 +794,9 @@ enum ShortcutActionKind {
   ResetWindowWidth(59),
   CyclePresetWindowWidth(60),
   FocusNextMonitor(61),
-  FocusPreviousMonitor(62);
+  FocusPreviousMonitor(62),
+  ScrollLayoutUp(63),
+  ScrollLayoutDown(64);
 
   final int value;
   const ShortcutActionKind(this.value);
@@ -856,6 +866,8 @@ enum ShortcutActionKind {
       case 60: return ShortcutActionKind.CyclePresetWindowWidth;
       case 61: return ShortcutActionKind.FocusNextMonitor;
       case 62: return ShortcutActionKind.FocusPreviousMonitor;
+      case 63: return ShortcutActionKind.ScrollLayoutUp;
+      case 64: return ShortcutActionKind.ScrollLayoutDown;
       default: throw StateError('Invalid value $value for bit flag enum');
     }
   }
@@ -864,7 +876,7 @@ enum ShortcutActionKind {
       value == null ? null : ShortcutActionKind.fromValue(value);
 
   static const int minValue = 0;
-  static const int maxValue = 62;
+  static const int maxValue = 64;
   static const fb.Reader<ShortcutActionKind> reader = _ShortcutActionKindReader();
 }
 
@@ -881,7 +893,8 @@ class _ShortcutActionKindReader extends fb.Reader<ShortcutActionKind> {
 
 enum ShortcutInputKind {
   Key(0),
-  Gesture(1);
+  Gesture(1),
+  Pointer(2);
 
   final int value;
   const ShortcutInputKind(this.value);
@@ -890,6 +903,7 @@ enum ShortcutInputKind {
     switch (value) {
       case 0: return ShortcutInputKind.Key;
       case 1: return ShortcutInputKind.Gesture;
+      case 2: return ShortcutInputKind.Pointer;
       default: throw StateError('Invalid value $value for bit flag enum');
     }
   }
@@ -898,7 +912,7 @@ enum ShortcutInputKind {
       value == null ? null : ShortcutInputKind.fromValue(value);
 
   static const int minValue = 0;
-  static const int maxValue = 1;
+  static const int maxValue = 2;
   static const fb.Reader<ShortcutInputKind> reader = _ShortcutInputKindReader();
 }
 
@@ -922,7 +936,8 @@ enum ShortcutInputCategory {
   Media(5),
   Hardware(6),
   Special(7),
-  Gesture(8);
+  Gesture(8),
+  Pointer(9);
 
   final int value;
   const ShortcutInputCategory(this.value);
@@ -938,6 +953,7 @@ enum ShortcutInputCategory {
       case 6: return ShortcutInputCategory.Hardware;
       case 7: return ShortcutInputCategory.Special;
       case 8: return ShortcutInputCategory.Gesture;
+      case 9: return ShortcutInputCategory.Pointer;
       default: throw StateError('Invalid value $value for bit flag enum');
     }
   }
@@ -946,7 +962,7 @@ enum ShortcutInputCategory {
       value == null ? null : ShortcutInputCategory.fromValue(value);
 
   static const int minValue = 0;
-  static const int maxValue = 8;
+  static const int maxValue = 9;
   static const fb.Reader<ShortcutInputCategory> reader = _ShortcutInputCategoryReader();
 }
 
@@ -4887,10 +4903,17 @@ class TextInputState {
   String? get textBeforeCursor => const fb.StringReader().vTableGetNullable(_bc, _bcOffset, 18);
   bool get textBeforeCursorAtStart => const fb.BoolReader().vTableGet(_bc, _bcOffset, 20, false);
   TextInputEnterAction get enterAction => TextInputEnterAction.fromValue(const fb.Uint8Reader().vTableGet(_bc, _bcOffset, 22, 0));
+  int get selectionSerial => const fb.Uint64Reader().vTableGet(_bc, _bcOffset, 24, 0);
+  bool get selectionEditable => const fb.BoolReader().vTableGet(_bc, _bcOffset, 26, false);
+  bool get hasSelectionRect => const fb.BoolReader().vTableGet(_bc, _bcOffset, 28, false);
+  int get selectionX => const fb.Int32Reader().vTableGet(_bc, _bcOffset, 30, 0);
+  int get selectionY => const fb.Int32Reader().vTableGet(_bc, _bcOffset, 32, 0);
+  int get selectionWidth => const fb.Int32Reader().vTableGet(_bc, _bcOffset, 34, 0);
+  int get selectionHeight => const fb.Int32Reader().vTableGet(_bc, _bcOffset, 36, 0);
 
   @override
   String toString() {
-    return 'TextInputState{active: ${active}, inputPanelVisible: ${inputPanelVisible}, legacy: ${legacy}, contentHint: ${contentHint}, contentPurpose: ${contentPurpose}, activationSerial: ${activationSerial}, inputMethod: ${inputMethod}, textBeforeCursor: ${textBeforeCursor}, textBeforeCursorAtStart: ${textBeforeCursorAtStart}, enterAction: ${enterAction}}';
+    return 'TextInputState{active: ${active}, inputPanelVisible: ${inputPanelVisible}, legacy: ${legacy}, contentHint: ${contentHint}, contentPurpose: ${contentPurpose}, activationSerial: ${activationSerial}, inputMethod: ${inputMethod}, textBeforeCursor: ${textBeforeCursor}, textBeforeCursorAtStart: ${textBeforeCursorAtStart}, enterAction: ${enterAction}, selectionSerial: ${selectionSerial}, selectionEditable: ${selectionEditable}, hasSelectionRect: ${hasSelectionRect}, selectionX: ${selectionX}, selectionY: ${selectionY}, selectionWidth: ${selectionWidth}, selectionHeight: ${selectionHeight}}';
   }
 }
 
@@ -4908,7 +4931,7 @@ class TextInputStateBuilder {
   final fb.Builder fbBuilder;
 
   void begin() {
-    fbBuilder.startTable(10);
+    fbBuilder.startTable(17);
   }
 
   int addActive(bool? active) {
@@ -4951,6 +4974,34 @@ class TextInputStateBuilder {
     fbBuilder.addUint8(9, enterAction?.value);
     return fbBuilder.offset;
   }
+  int addSelectionSerial(int? selectionSerial) {
+    fbBuilder.addUint64(10, selectionSerial);
+    return fbBuilder.offset;
+  }
+  int addSelectionEditable(bool? selectionEditable) {
+    fbBuilder.addBool(11, selectionEditable);
+    return fbBuilder.offset;
+  }
+  int addHasSelectionRect(bool? hasSelectionRect) {
+    fbBuilder.addBool(12, hasSelectionRect);
+    return fbBuilder.offset;
+  }
+  int addSelectionX(int? selectionX) {
+    fbBuilder.addInt32(13, selectionX);
+    return fbBuilder.offset;
+  }
+  int addSelectionY(int? selectionY) {
+    fbBuilder.addInt32(14, selectionY);
+    return fbBuilder.offset;
+  }
+  int addSelectionWidth(int? selectionWidth) {
+    fbBuilder.addInt32(15, selectionWidth);
+    return fbBuilder.offset;
+  }
+  int addSelectionHeight(int? selectionHeight) {
+    fbBuilder.addInt32(16, selectionHeight);
+    return fbBuilder.offset;
+  }
 
   int finish() {
     return fbBuilder.endTable();
@@ -4968,6 +5019,13 @@ class TextInputStateObjectBuilder extends fb.ObjectBuilder {
   final String? _textBeforeCursor;
   final bool? _textBeforeCursorAtStart;
   final TextInputEnterAction? _enterAction;
+  final int? _selectionSerial;
+  final bool? _selectionEditable;
+  final bool? _hasSelectionRect;
+  final int? _selectionX;
+  final int? _selectionY;
+  final int? _selectionWidth;
+  final int? _selectionHeight;
 
   TextInputStateObjectBuilder({
     bool? active,
@@ -4980,6 +5038,13 @@ class TextInputStateObjectBuilder extends fb.ObjectBuilder {
     String? textBeforeCursor,
     bool? textBeforeCursorAtStart,
     TextInputEnterAction? enterAction,
+    int? selectionSerial,
+    bool? selectionEditable,
+    bool? hasSelectionRect,
+    int? selectionX,
+    int? selectionY,
+    int? selectionWidth,
+    int? selectionHeight,
   })
       : _active = active,
         _inputPanelVisible = inputPanelVisible,
@@ -4990,14 +5055,21 @@ class TextInputStateObjectBuilder extends fb.ObjectBuilder {
         _inputMethod = inputMethod,
         _textBeforeCursor = textBeforeCursor,
         _textBeforeCursorAtStart = textBeforeCursorAtStart,
-        _enterAction = enterAction;
+        _enterAction = enterAction,
+        _selectionSerial = selectionSerial,
+        _selectionEditable = selectionEditable,
+        _hasSelectionRect = hasSelectionRect,
+        _selectionX = selectionX,
+        _selectionY = selectionY,
+        _selectionWidth = selectionWidth,
+        _selectionHeight = selectionHeight;
 
   /// Finish building, and store into the [fbBuilder].
   @override
   int finish(fb.Builder fbBuilder) {
     final int? textBeforeCursorOffset = _textBeforeCursor == null ? null
         : fbBuilder.writeString(_textBeforeCursor!);
-    fbBuilder.startTable(10);
+    fbBuilder.startTable(17);
     fbBuilder.addBool(0, _active);
     fbBuilder.addBool(1, _inputPanelVisible);
     fbBuilder.addBool(2, _legacy);
@@ -5008,6 +5080,13 @@ class TextInputStateObjectBuilder extends fb.ObjectBuilder {
     fbBuilder.addOffset(7, textBeforeCursorOffset);
     fbBuilder.addBool(8, _textBeforeCursorAtStart);
     fbBuilder.addUint8(9, _enterAction?.value);
+    fbBuilder.addUint64(10, _selectionSerial);
+    fbBuilder.addBool(11, _selectionEditable);
+    fbBuilder.addBool(12, _hasSelectionRect);
+    fbBuilder.addInt32(13, _selectionX);
+    fbBuilder.addInt32(14, _selectionY);
+    fbBuilder.addInt32(15, _selectionWidth);
+    fbBuilder.addInt32(16, _selectionHeight);
     return fbBuilder.endTable();
   }
 

@@ -350,7 +350,7 @@ impl WireBridge {
                 {
                     return Err(WireError::Payload);
                 }
-                let mut unique_ids = HashSet::with_capacity(monitor_ids.len());
+                let mut unique_ids = set_with_capacity(monitor_ids.len());
                 let mut outputs = Vec::with_capacity(monitor_ids.len());
                 for requested_monitor_id in monitor_ids {
                     if requested_monitor_id < 0 || !unique_ids.insert(requested_monitor_id) {
@@ -786,7 +786,7 @@ impl WireBridge {
             if monitor_ids.is_empty() || monitor_ids.len() > self.snapshot.outputs.len() {
                 return Err(WireError::Count);
             }
-            let mut unique_ids = HashSet::with_capacity(monitor_ids.len());
+            let mut unique_ids = set_with_capacity(monitor_ids.len());
             let mut outputs = Vec::with_capacity(monitor_ids.len());
             for requested_monitor_id in monitor_ids {
                 if requested_monitor_id < 0 || !unique_ids.insert(requested_monitor_id) {
@@ -958,7 +958,11 @@ fn decode_keyboard_command(command: fb::KeyboardCommand<'_>) -> Result<KeyboardC
                 duration_ms: command.panel_duration_ms(),
             })
         }
-        fb::KeyboardCommandKind::NextLayout => {
+        fb::KeyboardCommandKind::NextLayout
+        | fb::KeyboardCommandKind::Copy
+        | fb::KeyboardCommandKind::Cut
+        | fb::KeyboardCommandKind::Paste
+        | fb::KeyboardCommandKind::SelectAll => {
             if command.flags() != 0
                 || command.text().is_some()
                 || command.key().is_some()
@@ -966,7 +970,14 @@ fn decode_keyboard_command(command: fb::KeyboardCommand<'_>) -> Result<KeyboardC
             {
                 return Err(WireError::Payload);
             }
-            Ok(KeyboardCommand::NextLayout)
+            Ok(match command.kind() {
+                fb::KeyboardCommandKind::NextLayout => KeyboardCommand::NextLayout,
+                fb::KeyboardCommandKind::Copy => KeyboardCommand::Copy,
+                fb::KeyboardCommandKind::Cut => KeyboardCommand::Cut,
+                fb::KeyboardCommandKind::Paste => KeyboardCommand::Paste,
+                fb::KeyboardCommandKind::SelectAll => KeyboardCommand::SelectAll,
+                _ => unreachable!(),
+            })
         }
         fb::KeyboardCommandKind::Text => {
             if command.flags() != 0 {
@@ -1521,6 +1532,8 @@ fn shortcut_action_from_wire(action: fb::ShortcutActionKind) -> Result<ShortcutA
         fb::ShortcutActionKind::MoveToWorkspace7 => Ok(ShortcutAction::MoveToWorkspace7),
         fb::ShortcutActionKind::MoveToWorkspace8 => Ok(ShortcutAction::MoveToWorkspace8),
         fb::ShortcutActionKind::MoveToWorkspace9 => Ok(ShortcutAction::MoveToWorkspace9),
+        fb::ShortcutActionKind::ScrollLayoutUp => Ok(ShortcutAction::ScrollLayoutUp),
+        fb::ShortcutActionKind::ScrollLayoutDown => Ok(ShortcutAction::ScrollLayoutDown),
         _ => Err(WireError::Enumeration),
     }
 }
@@ -1924,7 +1937,7 @@ fn decode_widget_request(request: fb::WidgetRequest<'_>) -> Result<WidgetCommand
                 if list.len() > MAX_WIDGETS {
                     return Err(WireError::Count);
                 }
-                let mut seen = HashSet::with_capacity(list.len());
+                let mut seen = set_with_capacity(list.len());
                 instances.reserve(list.len());
                 for item in list.iter() {
                     let spec = decode_widget_instance_spec(item)?;

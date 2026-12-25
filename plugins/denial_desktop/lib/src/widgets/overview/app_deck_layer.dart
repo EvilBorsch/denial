@@ -44,6 +44,7 @@ class AppDeckLayer extends StatefulWidget {
     required this.deck,
     required this.windows,
     this.windowsOver = const <int, List<DenialWindow>>{},
+    required this.homeIconSize,
     required this.recents,
     this.backdrop,
     required this.onPresentationChanged,
@@ -68,6 +69,9 @@ class AppDeckLayer extends StatefulWidget {
 
   /// The windows drawn over an app on its card, such as its dialog, by app.
   final Map<int, List<DenialWindow>> windowsOver;
+
+  /// The size of the home icons the cards grow from.
+  final double homeIconSize;
 
   /// Recents is open or opening, and takes touches.
   final bool recents;
@@ -166,6 +170,10 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _syncGeometry();
+  }
+
+  void _syncGeometry() {
     final theme = context.shellTheme;
     final geometry = DeckGeometry(
       size: MediaQuery.sizeOf(context),
@@ -173,6 +181,7 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
       windowRadius: theme.windowCardRadius,
       switchRadius: theme.scaledWindowRadius(18),
       ltr: Directionality.of(context) == TextDirection.ltr,
+      homeIconSize: widget.homeIconSize,
     );
     if (geometry != widget.deck.geometry) {
       widget.deck.geometry = geometry;
@@ -187,6 +196,7 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
       oldWidget.deck.removeListener(_update);
       widget.deck.addListener(_update);
     }
+    if (widget.homeIconSize != oldWidget.homeIconSize) _syncGeometry();
     if (!identical(widget.windows, oldWidget.windows)) _indexWindows();
     // Recents opened again, even over cards still leaving: what is left in
     // it can be closed again.
@@ -451,10 +461,10 @@ class _AppDeckLayerState extends State<AppDeckLayer> {
                   height: RecentsCloseAllButton.height,
                   child: IgnorePointer(
                     ignoring: _closingAll,
-                    child: FadeTransition(
-                      opacity: _labelOpacity,
-                      child: Center(
-                        child: RecentsCloseAllButton(onTap: _closeAll),
+                    child: Center(
+                      child: RecentsCloseAllButton(
+                        opacity: _labelOpacity,
+                        onTap: _closeAll,
                       ),
                     ),
                   ),
@@ -768,30 +778,35 @@ class _DeckCardState extends State<_DeckCard>
     final onCloseApp = widget.appWindowCount > 1 ? widget.onCloseApp : null;
     final onUnpair = _splitPartner == null ? null : widget.onUnpair;
     final buttons = [
-      if (onUnpair != null)
-        _RoundButton(
-          icon: Icons.link_off_rounded,
-          label: context.l10n.recentsUnpair,
-          onTap: () {
-            if (!_leaving) onUnpair(widget.window);
-          },
-        ),
-      if (onCloseApp != null)
-        _CloseAppButton(
-          window: widget.window,
-          count: widget.appWindowCount,
-          onTap: () {
-            if (!_leaving) onCloseApp(widget.window);
-          },
-        ),
-      if (onMoveToDesk != null)
-        _RoundButton(
-          icon: Icons.desktop_windows_rounded,
-          label: context.l10n.moveToMonitor,
-          onTap: () {
-            if (!_leaving) onMoveToDesk(widget.window);
-          },
-        ),
+      if (labelOpacity != null) ...[
+        if (onUnpair != null)
+          _RoundButton(
+            opacity: labelOpacity,
+            icon: Icons.link_off_rounded,
+            label: context.l10n.recentsUnpair,
+            onTap: () {
+              if (!_leaving) onUnpair(widget.window);
+            },
+          ),
+        if (onCloseApp != null)
+          _CloseAppButton(
+            opacity: labelOpacity,
+            window: widget.window,
+            count: widget.appWindowCount,
+            onTap: () {
+              if (!_leaving) onCloseApp(widget.window);
+            },
+          ),
+        if (onMoveToDesk != null)
+          _RoundButton(
+            opacity: labelOpacity,
+            icon: Icons.desktop_windows_rounded,
+            label: context.l10n.moveToMonitor,
+            onTap: () {
+              if (!_leaving) onMoveToDesk(widget.window);
+            },
+          ),
+      ],
     ];
     final buttonsWidth =
         (onUnpair == null ? 0.0 : _RoundButton.size) +
@@ -827,16 +842,14 @@ class _DeckCardState extends State<_DeckCard>
               child: CompositedTranslation(
                 translation: _pose.label,
                 devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
-                child: FadeTransition(
+                child: OverviewCardLabel(
+                  window: widget.window,
+                  partner: _splitPartner,
+                  showsTitle: widget.appWindowCount > 1,
+                  trailingSpace: buttons.isEmpty
+                      ? 0
+                      : buttonsWidth + OverviewCardLabel.gap,
                   opacity: labelOpacity,
-                  child: OverviewCardLabel(
-                    window: widget.window,
-                    partner: _splitPartner,
-                    showsTitle: widget.appWindowCount > 1,
-                    trailingSpace: buttons.isEmpty
-                        ? 0
-                        : buttonsWidth + OverviewCardLabel.gap,
-                  ),
                 ),
               ),
             ),
@@ -858,7 +871,7 @@ class _DeckCardState extends State<_DeckCard>
             onLongPressCancel: widget.onLiftMove == null ? null : _liftCancel,
           ),
         ),
-        if (labelOpacity != null && buttons.isNotEmpty)
+        if (buttons.isNotEmpty)
           // The translation spans the deck, so a tap on a button is tested
           // where the label is drawn, not at the label's untranslated slot.
           Positioned.fill(
@@ -872,20 +885,17 @@ class _DeckCardState extends State<_DeckCard>
                     top: 0,
                     width: widget.labelWidth,
                     height: OverviewCardLabel.height,
-                    child: FadeTransition(
-                      opacity: labelOpacity,
-                      child: Align(
-                        alignment: AlignmentDirectional.centerEnd,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            for (final (index, button) in buttons.indexed) ...[
-                              if (index > 0)
-                                const SizedBox(width: OverviewCardLabel.gap),
-                              button,
-                            ],
+                    child: Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final (index, button) in buttons.indexed) ...[
+                            if (index > 0)
+                              const SizedBox(width: OverviewCardLabel.gap),
+                            button,
                           ],
-                        ),
+                        ],
                       ),
                     ),
                   ),
@@ -1095,6 +1105,7 @@ class _PairTarget extends ConsumerWidget {
 /// Closes every window of a card's app: a × and how many.
 class _CloseAppButton extends ConsumerWidget {
   const _CloseAppButton({
+    required this.opacity,
     required this.window,
     required this.count,
     required this.onTap,
@@ -1103,51 +1114,36 @@ class _CloseAppButton extends ConsumerWidget {
   static const double width = 72;
   static const double height = 44;
 
+  final Animation<double> opacity;
   final DenialWindow window;
   final int count;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final dark = ShellTheme.of(context).brightness == Brightness.dark;
-    final ink = dark ? const Color(0xFFF5F5F7) : const Color(0xFF1C1C1E);
     final application = ref.watch(windowApplicationProvider(window.appId));
     final app = application.name ?? localizedWindowTitle(context, window);
-    return Semantics(
-      button: true,
+    return _LabelButton(
+      opacity: opacity,
+      size: const Size(width, height),
       label: context.l10n.recentsCloseAppWindows(app, count),
-      excludeSemantics: true,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          width: width,
-          height: height,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(height / 2),
-            color: dark ? const Color(0x73000000) : const Color(0x8CFFFFFF),
-            border: Border.all(
-              color: dark ? const Color(0x24FFFFFF) : const Color(0x1F000000),
+      onTap: onTap,
+      builder: (ink) => Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.close_rounded, size: 20, color: ink),
+          const SizedBox(width: 4),
+          Text(
+            '$count',
+            style: TextStyle(
+              color: ink,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0,
+              decoration: TextDecoration.none,
             ),
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.close_rounded, size: 20, color: ink),
-              const SizedBox(width: 4),
-              Text(
-                '$count',
-                style: TextStyle(
-                  color: ink,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0,
-                  decoration: TextDecoration.none,
-                ),
-              ),
-            ],
-          ),
-        ),
+        ],
       ),
     );
   }
@@ -1172,7 +1168,11 @@ double recentsCloseAllTop(DeckGeometry geometry) {
 /// dimmed while pressed.
 @visibleForTesting
 class RecentsCloseAllButton extends StatefulWidget {
-  const RecentsCloseAllButton({super.key, required this.onTap});
+  const RecentsCloseAllButton({
+    super.key,
+    required this.opacity,
+    required this.onTap,
+  });
 
   /// 48 logical pixels, about 10 mm on the tablet's panel at the shell's
   /// scale of 2.5: Material's touch target, above Apple's 44 points.
@@ -1182,6 +1182,9 @@ class RecentsCloseAllButton extends StatefulWidget {
   /// The least gap between the button and the bottom gesture's area.
   static const double gestureClearance = 16;
 
+  /// Fades the colours and the glass themselves, so recents opens without an
+  /// opacity layer over the pill.
+  final Animation<double> opacity;
   final VoidCallback onTap;
 
   @override
@@ -1215,35 +1218,44 @@ class _RecentsCloseAllButtonState extends State<RecentsCloseAllButton> {
       (false, true) => const Color(0x59FFFFFF),
       (false, false) => const Color(0x8CFFFFFF),
     };
-    final pill = Container(
-      height: RecentsCloseAllButton.height,
-      constraints: const BoxConstraints(
-        minWidth: RecentsCloseAllButton.minWidth,
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 28),
-      // Sized by its label: an alignment here would stretch the pill across
-      // the free width the layer gives it.
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        color: tint,
-        border: Border.all(
-          color: dark ? const Color(0x24FFFFFF) : const Color(0x1F000000),
-        ),
-      ),
-      child: Center(
-        widthFactor: 1,
-        child: Text(
-          label,
-          maxLines: 1,
-          style: TextStyle(
-            color: ink,
-            fontSize: 17,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0,
-            decoration: TextDecoration.none,
+    final pill = AnimatedBuilder(
+      animation: widget.opacity,
+      builder: (context, _) {
+        Color faded(Color color) =>
+            color.withValues(alpha: color.a * widget.opacity.value);
+        return Container(
+          height: RecentsCloseAllButton.height,
+          constraints: const BoxConstraints(
+            minWidth: RecentsCloseAllButton.minWidth,
           ),
-        ),
-      ),
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          // Sized by its label: an alignment here would stretch the pill across
+          // the free width the layer gives it.
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            color: faded(tint),
+            border: Border.all(
+              color: faded(
+                dark ? const Color(0x24FFFFFF) : const Color(0x1F000000),
+              ),
+            ),
+          ),
+          child: Center(
+            widthFactor: 1,
+            child: Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                color: faded(ink),
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0,
+                decoration: TextDecoration.none,
+              ),
+            ),
+          ),
+        );
+      },
     );
     return RepaintBoundary(
       child: Semantics(
@@ -1268,6 +1280,8 @@ class _RecentsCloseAllButtonState extends State<RecentsCloseAllButton> {
                           cache: glass,
                           borderRadius: radius,
                           glass: theme.windowGlassShading,
+                          opacity: widget.opacity,
+                          fadeOverlay: true,
                         ),
                       ),
                       pill,
@@ -1311,10 +1325,7 @@ class _RecentsStatsDockSlot extends StatelessWidget {
         geometry.padding.bottom,
         landscape ? 18.0 : 24.0,
       );
-      availableHeight = math.max(
-        0.0,
-        geometry.size.height - top - bottomInset,
-      );
+      availableHeight = math.max(0.0, geometry.size.height - top - bottomInset);
       bottom = bottomInset;
     }
     return Positioned(
@@ -1339,6 +1350,7 @@ class _RecentsStatsDockSlot extends StatelessWidget {
 /// assistive technology.
 class _RoundButton extends StatelessWidget {
   const _RoundButton({
+    required this.opacity,
     required this.icon,
     required this.label,
     required this.onTap,
@@ -1346,33 +1358,75 @@ class _RoundButton extends StatelessWidget {
 
   static const double size = 40;
 
+  final Animation<double> opacity;
   final IconData icon;
   final String label;
   final VoidCallback onTap;
 
   @override
+  Widget build(BuildContext context) => _LabelButton(
+    opacity: opacity,
+    size: const Size.square(size),
+    label: label,
+    onTap: onTap,
+    builder: (ink) => Icon(icon, size: 20, color: ink),
+  );
+}
+
+/// The pill under a button beside a card's label. Its colors carry
+/// [opacity], so recents fades it without a layer; clear, it takes no tap.
+class _LabelButton extends StatelessWidget {
+  const _LabelButton({
+    required this.opacity,
+    required this.size,
+    required this.label,
+    required this.onTap,
+    required this.builder,
+  });
+
+  final Animation<double> opacity;
+  final Size size;
+  final String label;
+  final VoidCallback onTap;
+
+  /// The button's content, painted with `ink`.
+  final Widget Function(Color ink) builder;
+
+  @override
   Widget build(BuildContext context) {
     final dark = ShellTheme.of(context).brightness == Brightness.dark;
     final ink = dark ? const Color(0xFFF5F5F7) : const Color(0xFF1C1C1E);
-    return Semantics(
-      button: true,
-      label: label,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: dark ? const Color(0x73000000) : const Color(0x8CFFFFFF),
-            border: Border.all(
-              color: dark ? const Color(0x24FFFFFF) : const Color(0x1F000000),
+    final fill = dark ? const Color(0x73000000) : const Color(0x8CFFFFFF);
+    final border = dark ? const Color(0x24FFFFFF) : const Color(0x1F000000);
+    return AnimatedBuilder(
+      animation: opacity,
+      builder: (context, _) {
+        final alpha = opacity.value.clamp(0.0, 1.0);
+        if (alpha <= 0.0) {
+          return IgnorePointer(child: SizedBox.fromSize(size: size));
+        }
+        return Semantics(
+          button: true,
+          label: label,
+          excludeSemantics: true,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: Container(
+              width: size.width,
+              height: size.height,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(size.height / 2),
+                color: fill.withValues(alpha: fill.a * alpha),
+                border: Border.all(
+                  color: border.withValues(alpha: border.a * alpha),
+                ),
+              ),
+              child: builder(ink.withValues(alpha: ink.a * alpha)),
             ),
           ),
-          child: Icon(icon, size: 20, color: ink),
-        ),
-      ),
+        );
+      },
     );
   }
 }

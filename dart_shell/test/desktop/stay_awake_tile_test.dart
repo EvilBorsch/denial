@@ -52,6 +52,8 @@ void main() {
     expect(tile().subtitle, l10n.commonLoading);
 
     await tester.pump();
+    // The shell declares its defaults once, a write of its own.
+    final declared = transport.writes;
     expect(tile().enabled, isTrue);
     expect(tile().active, isFalse);
     expect(tile().subtitle, l10n.commonOff);
@@ -66,7 +68,7 @@ void main() {
     final power = transport.decoded['power'] as Map<String, dynamic>;
     expect(power['stayAwake'], isTrue);
     expect(power['idleSuspendEnabled'], isTrue);
-    expect(transport.writes, 1);
+    expect(transport.writes, declared + 1);
 
     // Switched off from outside the shell, the tile follows.
     transport.publish(<String, Object?>{

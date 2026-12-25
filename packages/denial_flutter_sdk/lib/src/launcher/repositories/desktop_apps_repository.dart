@@ -247,6 +247,12 @@ class DesktopAppsRepository {
           _unescapeDesktopValue(value),
       ..._desktopStringList(fields['Keywords']),
     }.where((word) => word != localizedName && !keywords.contains(word));
+    final description = [
+      for (final key in const ['GenericName', 'Comment'])
+        if (_localizedDesktopValue(fields, key, catalogs)?.trim()
+            case final text? when text.isNotEmpty)
+          _unescapeDesktopValue(text),
+    ].join('\n');
 
     return DesktopApp(
       id: id,
@@ -255,6 +261,7 @@ class DesktopAppsRepository {
       desktopPath: file.path,
       categories: categories,
       keywords: keywords,
+      description: description.isEmpty ? null : description,
       icon: icon,
       iconPath: iconPath,
       startupWmClass: fields['StartupWMClass']?.trim(),
@@ -782,7 +789,7 @@ final class _IconRootSearchPlan {
     if (!_pixmapsChecked) {
       _pixmapsChecked = true;
       final candidate = p.join(root, 'pixmaps');
-      if (Directory(candidate).existsSync()) {
+      if (_directoryExists(Directory(candidate))) {
         _pixmapsPath = candidate;
       }
     }
@@ -793,7 +800,7 @@ final class _IconRootSearchPlan {
     if (!_iconsChecked) {
       _iconsChecked = true;
       final candidate = p.join(root, 'icons');
-      if (Directory(candidate).existsSync()) {
+      if (_directoryExists(Directory(candidate))) {
         _iconsPath = candidate;
       }
     }
@@ -854,7 +861,7 @@ final class _IconThemeSearchPlan {
   List<String>? _indexDirectories;
   int _nextIndexDirectory = 0;
 
-  bool get exists => _exists ??= Directory(path).existsSync();
+  bool get exists => _exists ??= _directoryExists(Directory(path));
 
   Iterable<String> get existingDirectories sync* {
     if (!exists) {
@@ -870,7 +877,7 @@ final class _IconThemeSearchPlan {
       final relative =
           _conventionalIconThemeDirectories[_nextConventionalIndex++];
       final candidate = p.join(path, relative);
-      if (Directory(candidate).existsSync()) {
+      if (_directoryExists(Directory(candidate))) {
         _existingDirectories.add(candidate);
         yield candidate;
       }
@@ -881,7 +888,7 @@ final class _IconThemeSearchPlan {
     while (_nextIndexDirectory < indexDirectories.length) {
       final relative = indexDirectories[_nextIndexDirectory++];
       final candidate = p.join(path, relative);
-      if (Directory(candidate).existsSync()) {
+      if (_directoryExists(Directory(candidate))) {
         _existingDirectories.add(candidate);
         yield candidate;
       }

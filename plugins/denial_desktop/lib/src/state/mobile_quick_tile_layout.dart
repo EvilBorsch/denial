@@ -24,6 +24,7 @@ abstract final class MobileQuickTileIds {
   static const String bypassCharging = 'builtin:bypass_charging';
   static const String screenOff = 'builtin:screen_off';
   static const String sleep = 'builtin:sleep';
+  static const String nightLight = 'builtin:night_light';
 
   static const Set<String> all = <String>{
     wifi,
@@ -45,11 +46,16 @@ abstract final class MobileQuickTileIds {
     bypassCharging,
     screenOff,
     sleep,
+    nightLight,
   };
 
   /// Built-in tiles that start disabled (below the edit divider) until the
   /// user moves them into the visible section.
-  static const Set<String> defaultHidden = <String>{media, saturation};
+  static const Set<String> defaultHidden = <String>{
+    media,
+    saturation,
+    nightLight,
+  };
 }
 
 /// Grid footprint of a quick-settings tile in the 4-column mobile shade.

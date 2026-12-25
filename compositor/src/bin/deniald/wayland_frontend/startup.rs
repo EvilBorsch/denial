@@ -106,21 +106,23 @@ impl WaylandFrontend {
             warn!("DRM syncobj eventfd is unavailable; retaining implicit DMA-BUF synchronization");
             None
         };
+        let headset_leases = headset_lease::HeadsetLeases::new(&display_handle, &display_device);
         let output_manager_state =
             OutputManagerState::new_with_xdg_output::<RuntimeState>(&display_handle);
         let data_device_state = DataDeviceState::new::<RuntimeState>(&display_handle);
+        let primary_selection_state = PrimarySelectionState::new::<RuntimeState>(&display_handle);
         // Clipboard owners such as wl-copy must be able to publish without
         // manufacturing a focused helper surface just to obtain an input
         // serial. Advertise both the standardized protocol and its widely
         // deployed wlroots predecessor so current and older tools work.
         let ext_data_control_state = ExtDataControlState::new::<RuntimeState, _>(
             &display_handle,
-            None,
+            Some(&primary_selection_state),
             security_context::is_unsandboxed_client,
         );
         let wlr_data_control_state = WlrDataControlState::new::<RuntimeState, _>(
             &display_handle,
-            None,
+            Some(&primary_selection_state),
             security_context::is_unsandboxed_client,
         );
         let mut seat_state = SeatState::new();
@@ -296,6 +298,7 @@ impl WaylandFrontend {
             shm_state,
             dmabuf_state,
             drm_syncobj_state,
+            headset_leases,
             dmabuf_global: None,
             dmabuf_render_node: None,
             pending_dmabuf_imports: Vec::new(),
@@ -307,6 +310,7 @@ impl WaylandFrontend {
             shm_snapshot_bytes: 0,
             shm_snapshot_budget_bytes,
             next_shm_revision: 1,
+            covered_shm_surfaces: Vec::new(),
             committed_surfaces_scratch: Vec::new(),
             published_surface_ids_scratch: Vec::new(),
             scene_windows_scratch: Vec::new(),
@@ -388,6 +392,7 @@ impl WaylandFrontend {
             cursor_output: None,
             cursor_output_scale: None,
             pending_cursor_position: None,
+            pending_drag_position: None,
             flutter_touch_slots: HashSet::new(),
             flutter_observed_touch_slots: HashMap::new(),
             client_touch_routes: HashMap::new(),
@@ -421,6 +426,8 @@ impl WaylandFrontend {
             _output_manager_state: output_manager_state,
             seat_state,
             data_device_state,
+            primary_selection_state,
+            primary_selection: clipboard_io::PrimarySelectionTracker::default(),
             ext_data_control_state,
             wlr_data_control_state,
             popups,
@@ -443,6 +450,8 @@ impl WaylandFrontend {
                 == Ok("mobile"),
             split_views: Default::default(),
             last_press_output: None,
+            last_phone_press_at: None,
+            dark_panels: Vec::new(),
             idle_inhibitors,
             idle_inhibition_dirty: true,
             charge_hold_dirty: true,

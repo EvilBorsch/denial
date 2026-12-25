@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Repack Denial's signed denial_0.6.8-1_arm64.deb with a shell bundle from
+# Repack Denial's signed denial_0.7.12-1_arm64.deb with a shell bundle from
 # tools/eb-build-shell and, if given, a deniald from tools/eb-build-deniald and
 # a Settings from tools/eb-build-settings: only
 # /usr/lib/denial/flutter/lib/libapp.so, /usr/lib/denial/flutter/data/flutter_assets,
@@ -9,13 +9,13 @@
 # only with its deniald). denialctl, the polkit agent, Settings' Wi-Fi country
 # helper and the conffiles stay the release's, the postinst also gives deniald CAP_SYS_NICE (see
 # below), and the package depends on the release's
-# denial-flutter-engine (= 0.6.8-1), or with EB_ENGINE=VERSION on an engine
+# denial-flutter-engine (= 0.7.12-1), or with EB_ENGINE=VERSION on an engine
 # package from tools/eb-repack-engine-deb. Its libc6 and libinput10 dependencies
 # rise to the newest symbol versions the new binaries import. See
 # docs/EB-BUILD.md.
 #
 # Usage: [EB_PORTAL=DENIAL_PORTAL] [EB_ENGINE=VERSION] tools/eb-repack-deb BUNDLE_DIRECTORY VERSION OUTPUT_DIRECTORY [DENIALD [SETTINGS]]
-#   e.g. tools/eb-repack-deb ~/work-denial-shell/out 0.6.8-1+eb1 ~/debs
+#   e.g. tools/eb-repack-deb ~/work-denial-shell/out 0.7.12-1+eb1 ~/debs
 #   DENIALD may be '' to keep the release's deniald with a new SETTINGS.
 set -euo pipefail
 
@@ -26,20 +26,20 @@ OUTPUT="${3:?$USAGE}"
 DENIALD="${4:-}"
 SETTINGS="${5:-}"
 PORTAL="${EB_PORTAL:-}"
-ENGINE="${EB_ENGINE:-0.7.6-1}"
+ENGINE="${EB_ENGINE:-0.7.12-1}"
 WORK="${EB_WORK:-$HOME/work-denial-shell}"
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=tools/lib/denial-architecture.sh
 . "$ROOT/tools/lib/denial-architecture.sh"
 
-DEB=denial_0.7.6-1_arm64.deb
-URL="https://github.com/denialwm/denial/releases/download/v0.7.6/$DEB"
-# From the v0.7.6 SHA256SUMS signed by the Denial release key.
-SHA256=b11b6658c7e30b26aaea85b071ed36a2e5db2ae524aeb6f9222d7e7b2ef4d470
+DEB=denial_0.7.12-1_arm64.deb
+URL="https://github.com/denialwm/denial/releases/download/v0.7.12/$DEB"
+# From the v0.7.12 SHA256SUMS signed by the Denial release key.
+SHA256=b0219fd16c120ba2f3d90966adccd5265f1df1c9d703a6918afd3b61257593b9
 MAINTAINER='EvilBorsch <44337169+EvilBorsch@users.noreply.github.com>'
 
 die() { printf 'eb-repack-deb: %s\n' "$*" >&2; exit 1; }
-[[ "$VERSION" == 0.7.6-1+* ]] || die 'VERSION must be 0.7.6-1+SUFFIX, newer than the release'
+[[ "$VERSION" == 0.7.12-1+* ]] || die 'VERSION must be 0.7.12-1+SUFFIX, newer than the release'
 [[ -f "$BUNDLE/lib/libapp.so" && -d "$BUNDLE/data/flutter_assets" ]] \
     || die "not a shell bundle: $BUNDLE"
 if [[ -n "$DENIALD" ]]; then
@@ -186,8 +186,8 @@ for line in lines:
             assert match, 'Depends has no libinput10'
             if match.group(1) is None or newer(libinput, match.group(1)):
                 line = line.replace(match.group(0), 'libinput10 (>= ' + libinput + ')')
-        assert 'denial-flutter-engine (= 0.7.6-1)' in line, 'Depends has no pinned engine'
-        line = line.replace('denial-flutter-engine (= 0.7.6-1)',
+        assert 'denial-flutter-engine (= 0.7.12-1)' in line, 'Depends has no pinned engine'
+        line = line.replace('denial-flutter-engine (= 0.7.12-1)',
                             'denial-flutter-engine (= ' + engine + ')')
         line = line + ', libcap2-bin'
         out.append(line)
@@ -213,22 +213,22 @@ if settings:
     else:
         parts += ' and Settings'
         built = 'the shell'
-    text = ('This build replaces ' + parts + ' of the signed 0.7.6-1 release: '
+    text = ('This build replaces ' + parts + ' of the signed 0.7.12-1 release: '
             + built + ' built from EvilBorsch/denial ' + revision[:12]
             + ', Settings (/usr/lib/denial-apps/settings) from EvilBorsch/denial-apps '
             + settings[:12] + '.')
     out.extend(' ' + line for line in textwrap.wrap(text, 72))
 elif portal:
     out.append(' This build replaces the Flutter shell (libapp.so, flutter_assets),')
-    out.append(' deniald and denial-portal of the signed 0.7.6-1 release, built from')
+    out.append(' deniald and denial-portal of the signed 0.7.12-1 release, built from')
     out.append(' EvilBorsch/denial ' + revision[:12] + '.')
 elif deniald:
     out.append(' This build replaces the Flutter shell (libapp.so, flutter_assets) and')
-    out.append(' deniald of the signed 0.7.6-1 release, built from EvilBorsch/denial')
+    out.append(' deniald of the signed 0.7.12-1 release, built from EvilBorsch/denial')
     out.append(' ' + revision[:12] + '.')
 else:
     out.append(' This build replaces only the Flutter shell (libapp.so, flutter_assets)')
-    out.append(' of the signed 0.7.6-1 release, built from EvilBorsch/denial ' + revision[:12] + '.')
+    out.append(' of the signed 0.7.12-1 release, built from EvilBorsch/denial ' + revision[:12] + '.')
 open(path, 'w').write('\n'.join(out) + '\n')
 PY
 size="$(du -sk --apparent-size --exclude=DEBIAN "$stage/denial" | cut -f1)"

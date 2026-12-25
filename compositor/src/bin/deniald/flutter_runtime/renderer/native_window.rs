@@ -5,11 +5,14 @@
 //! Popup trees remain independent scene siblings. GPU storage, input revisions
 //! and fence ownership are supplied by the external-texture renderer.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+
+use denial_stagecraft::fast_map::FastHashMap as HashMap;
 use std::sync::Arc;
 
 use denial_flutter_engine::ExternalTexturePresentation;
 
+use crate::options::{MAX_OUTPUT_SCALE, MIN_OUTPUT_SCALE};
 use crate::wayland_frontend::canvas_rect_to_buffer;
 use crate::wire::SurfaceLayerDescription;
 pub(in crate::flutter_runtime) use denial_stagecraft::native_window::{
@@ -193,6 +196,9 @@ pub(in crate::flutter_runtime) struct NativeWindowPlan {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) layers: Vec<NativeWindowLayer>,
+    /// Window-level presentation applied to the composed content image, such
+    /// as a mobile status-bar inset backing strip.
+    pub(super) presentation: Option<ExternalTexturePresentation>,
 }
 
 impl NativeWindowPlan {
@@ -202,10 +208,70 @@ impl NativeWindowPlan {
         scale: f64,
         surfaces: &[SurfaceLayerDescription],
     ) -> Option<Self> {
+        Self::build(window_id, canvas, scale, surfaces, None)
+    }
+
+    /// Builds a plan for a window whose presented frame `frame` may extend
+    /// above its client `content` rectangle (a mobile status-bar inset).
+    pub(in crate::flutter_runtime) fn new_with_inset(
+        window_id: u64,
+        frame: ClientRect,
+        content: Option<ClientRect>,
+        scale: f64,
+        surfaces: &[SurfaceLayerDescription],
+    ) -> Option<Self> {
+        let top_inset = content.filter(|content| {
+            (frame.x - content.x).abs() < 0.01
+                && (frame.width - content.width).abs() < 0.01
+                && frame.y < content.y - 0.01
+                && (frame.bottom() - content.bottom()).abs() < 0.01
+        });
+        let Some(content) = top_inset else {
+            return Self::build(window_id, frame, scale, surfaces, None);
+        };
+        let top = content.y - frame.y;
+        let frame_width = (frame.width * scale).round();
+        let frame_height = (frame.height * scale).round();
+        if !frame_width.is_finite()
+            || !frame_height.is_finite()
+            || frame_width < 1.0
+            || frame_height < 1.0
+            || frame_width > f64::from(MAX_NATIVE_WINDOW_DIMENSION)
+            || frame_height > f64::from(MAX_NATIVE_WINDOW_DIMENSION)
+        {
+            return None;
+        }
+        let content_width = (content.width * scale).ceil();
+        let content_height = (content.height * scale).ceil();
+        let sy = frame_height / frame.height;
+        let bg_h = (top * sy).clamp(0.0, frame_height);
+        let dest_h = (frame_height - bg_h).max(0.0);
+        if bg_h <= 0.0 || dest_h <= 0.0 {
+            return Self::build(window_id, frame, scale, surfaces, None);
+        }
+        let presentation = ExternalTexturePresentation {
+            struct_size: std::mem::size_of::<ExternalTexturePresentation>(),
+            width: frame_width,
+            height: frame_height,
+            source: [0.0, 0.0, content_width, content_height],
+            destination: [0.0, bg_h, frame_width, dest_h],
+            background: [0.0, 0.0, frame_width, bg_h],
+            background_argb: 0xff000000,
+        };
+        Self::build(window_id, content, scale, surfaces, Some(presentation))
+    }
+
+    fn build(
+        window_id: u64,
+        canvas: ClientRect,
+        scale: f64,
+        surfaces: &[SurfaceLayerDescription],
+        presentation: Option<ExternalTexturePresentation>,
+    ) -> Option<Self> {
         if window_id == 0
             || window_id >= NATIVE_WINDOW_TEXTURE_NAMESPACE
             || !scale.is_finite()
-            || !(1.0..=8.0).contains(&scale)
+            || !(MIN_OUTPUT_SCALE..=MAX_OUTPUT_SCALE).contains(&scale)
             || ClientRect::new(canvas.x, canvas.y, canvas.width, canvas.height).is_none()
         {
             return None;
@@ -287,8 +353,16 @@ impl NativeWindowPlan {
                 return None;
             }
         }
-        // Preserve the existing zero-copy route for a single contributing image.
-        if contributing < 2 && window_id != crate::flutter_runtime::cursor_scene::WINDOW {
+        // Preserve the existing zero-copy route for a single contributing image,
+        // unless a multi-surface window carries a window-level inset strip.
+        let min_contributing = if window_id == crate::flutter_runtime::cursor_scene::WINDOW
+            || (presentation.is_some() && layers.len() >= 2)
+        {
+            1
+        } else {
+            2
+        };
+        if contributing < min_contributing {
             return None;
         }
         layers.reverse();
@@ -300,7 +374,38 @@ impl NativeWindowPlan {
             width,
             height,
             layers,
+            presentation,
         })
+    }
+
+    /// Window presentation adapted for a direct single-layer buffer whose pixel
+    /// size may differ slightly from `(self.width, self.height)`.
+    pub(super) fn presentation_for_buffer(
+        &self,
+        buffer: [u32; 2],
+    ) -> Option<ExternalTexturePresentation> {
+        let mut presentation = self.presentation?;
+        presentation.source = [0.0, 0.0, f64::from(buffer[0]), f64::from(buffer[1])];
+        Some(presentation)
+    }
+
+    /// Presented texture dimensions (`width`, `height`, `source_width`,
+    /// `source_height`) published to Flutter in `ClientTextureDescription`.
+    pub(super) fn presented_dimensions(&self) -> (u32, u32, f64, f64) {
+        match self.presentation {
+            Some(presentation) => (
+                presentation.width.round().max(1.0) as u32,
+                presentation.height.round().max(1.0) as u32,
+                presentation.width,
+                presentation.height,
+            ),
+            None => (
+                self.width,
+                self.height,
+                self.canvas.width * self.scale,
+                self.canvas.height * self.scale,
+            ),
+        }
     }
 
     /// Places layer `index` as its current buffer was committed. False when
@@ -396,17 +501,19 @@ impl NativeWindowPlan {
             width: self.width,
             height: self.height,
             layers,
+            presentation: self.presentation,
         })
     }
 
     /// Where `rect` of `layer`'s input canvas (`[x, y, width, height]`, or
-    /// all of it when None) shows in the merged image, as a unit rect of the
-    /// window's canvas; None when none of it shows.
+    /// all of it when None) shows in the presented window, as unit rects of the
+    /// window's presented canvas (including the backing strip when top-edge
+    /// pixels sampled by the strip change).
     pub(super) fn window_damage(
         &self,
         layer: &NativeWindowLayer,
         rect: Option<[f64; 4]>,
-    ) -> Option<[f64; 4]> {
+    ) -> Option<([f64; 4], Option<[f64; 4]>)> {
         let shown = match rect {
             // Rotated layers change where they show as a whole.
             Some([x, y, width, height]) if layer.transform == 0 => {
@@ -433,12 +540,38 @@ impl NativeWindowPlan {
             shown.height + 2.0 * margin,
         )?
         .intersection(layer.visible)?;
-        Some([
+        let content_unit = [
             (shown.x - self.canvas.x) / self.canvas.width,
             (shown.y - self.canvas.y) / self.canvas.height,
             shown.width / self.canvas.width,
             shown.height / self.canvas.height,
-        ])
+        ];
+        let Some(presentation) = self.presentation else {
+            return Some((content_unit, None));
+        };
+        let dest = presentation.destination;
+        let mapped = [
+            (dest[0] + content_unit[0] * dest[2]) / presentation.width,
+            (dest[1] + content_unit[1] * dest[3]) / presentation.height,
+            content_unit[2] * dest[2] / presentation.width,
+            content_unit[3] * dest[3] / presentation.height,
+        ];
+        let bg = presentation.background;
+        let sample_x = 5.0 / f64::from(self.width).max(1.0);
+        let sample_y = 5.0 / f64::from(self.height).max(1.0);
+        let touches_strip_sample = bg[2] > 0.0
+            && bg[3] > 0.0
+            && content_unit[0] <= sample_x + (1.0 / f64::from(self.width).max(1.0))
+            && content_unit[1] <= sample_y + (1.0 / f64::from(self.height).max(1.0))
+            && content_unit[0] + content_unit[2] >= sample_x
+            && content_unit[1] + content_unit[3] >= sample_y;
+        let strip_unit = touches_strip_sample.then_some([
+            bg[0] / presentation.width,
+            bg[1] / presentation.height,
+            bg[2] / presentation.width,
+            bg[3] / presentation.height,
+        ]);
+        Some((mapped, strip_unit))
     }
 
     pub(super) fn vertices(
