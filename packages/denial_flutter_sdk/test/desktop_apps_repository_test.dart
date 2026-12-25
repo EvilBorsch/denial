@@ -779,6 +779,42 @@ Icon=chat-final
       expect(resolved, targetIcon.path);
     });
 
+    test('an unreadable icon root hides neither the applications nor the '
+        'icons of the roots after it', () async {
+      final env = _TestEnv.create();
+      // /var/lib/flatpak/exports/share, left root-only by the system image.
+      final flatpak = p.join(env.root.path, 'flatpak', 'exports', 'share');
+      Directory(p.join(flatpak, 'icons')).createSync(recursive: true);
+      Process.runSync('chmod', ['000', flatpak]);
+      addTearDown(() => Process.runSync('chmod', ['755', flatpak]));
+      final icon = env.writeIcon(
+        p.join('usr', 'share', 'icons', 'hicolor', '48x48', 'apps', 'zen.png'),
+      );
+      env.writeDesktop(env.systemDataDir, 'zen.desktop', '''
+[Desktop Entry]
+Type=Application
+Name=Zen Browser
+Exec=zen-browser %u
+Icon=zen
+''');
+      final repository = DesktopAppsRepository(
+        paths: _TestRuntimePaths(
+          environment: {
+            'HOME': env.home,
+            'XDG_DATA_HOME': env.dataHome,
+            'XDG_DATA_DIRS': '$flatpak:${env.systemDataDir}',
+            'XDG_CURRENT_DESKTOP': 'Denial',
+            'PATH': env.binDir,
+          },
+        ),
+      );
+
+      final applications = await repository.loadApplications();
+
+      expect(applications.map((app) => app.name), ['Zen Browser']);
+      expect(applications.single.iconPath, icon.path);
+    });
+
     test('repository stays stateless and sees themes added between calls', () {
       final env = _TestEnv.create();
       expect(env.repository.resolveIconPath('late-arrival'), isNull);
