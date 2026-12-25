@@ -219,7 +219,6 @@ class DenialWindow {
     required this.geometryHeight,
     required this.monitorId,
     this.workspaceId = 1,
-    this.splitGroupId = 0,
     this.transientParentObjectId,
     this.minimized = false,
     this.fullscreen = false,
@@ -270,7 +269,6 @@ class DenialWindow {
   final double geometryHeight;
   final int monitorId;
   final int workspaceId;
-  final int splitGroupId;
   final int? transientParentObjectId;
   final bool minimized;
   final bool fullscreen;
@@ -356,9 +354,6 @@ class DenialWindow {
 
   bool get isUserApp =>
       !isLayerShell && !isPopupSurface && !isHome && !isSystemUi;
-
-  /// Non-zero when this window belongs to a mobile split group.
-  bool get inSplitGroup => splitGroupId > 0;
 
   /// Whether this scene entry should play Denial's one-time window entrance.
   ///
@@ -548,7 +543,6 @@ class DenialWindow {
         other.appId == appId &&
         other.monitorId == monitorId &&
         other.workspaceId == workspaceId &&
-        other.splitGroupId == splitGroupId &&
         other.transientParentObjectId == transientParentObjectId &&
         other.minimized == minimized &&
         other.fullscreen == fullscreen &&
@@ -594,7 +588,6 @@ class DenialWindow {
         other.geometryHeight == geometryHeight &&
         other.monitorId == monitorId &&
         other.workspaceId == workspaceId &&
-        other.splitGroupId == splitGroupId &&
         other.transientParentObjectId == transientParentObjectId &&
         other.minimized == minimized &&
         other.fullscreen == fullscreen &&
@@ -655,7 +648,6 @@ class DenialWindow {
     geometryHeight,
     monitorId,
     workspaceId,
-    splitGroupId,
     transientParentObjectId,
     minimized,
     fullscreen,

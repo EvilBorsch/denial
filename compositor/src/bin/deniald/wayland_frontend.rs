@@ -235,8 +235,6 @@ mod touch_gestures;
 #[path = "wayland_frontend/window_layout.rs"]
 mod window_layout_adapter;
 pub(crate) use window_layout_adapter::LayoutDropTarget;
-#[path = "wayland_frontend/mobile_splits.rs"]
-mod mobile_splits;
 #[path = "wayland_frontend/encrypted_home.rs"]
 mod encrypted_home;
 #[path = "wayland_frontend/session_apps.rs"]
@@ -732,7 +730,6 @@ pub(super) struct WaylandFrontend {
     widgets: widget::Widgets,
     ambient: ambient::AmbientSurfaces,
     mobile_shell: bool,
-    mobile_splits: mobile_splits::MobileSplitState,
     /// Connected built-in panels the display policy keeps dark: covered by
     /// the lid or a monitor, or left off by `disabled=`.
     dark_panels: Vec<String>,
