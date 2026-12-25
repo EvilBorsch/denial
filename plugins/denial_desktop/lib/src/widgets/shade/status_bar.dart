@@ -517,22 +517,21 @@ class _StatusInkProbeState extends State<_StatusInkProbe> {
     });
   }
 
+  Color? _inkOf(BackdropSample sample) => sample.inkFor(
+    light: SampledInk.light,
+    dark: SampledInk.dark,
+    current: _ink,
+  );
+
   @override
   Widget build(BuildContext context) {
     return BackdropSampler(
       columns: widget.columns,
       rows: 1,
+      changes: (sample) => _inkOf(sample) != _ink,
       child: const SizedBox.expand(),
       builder: (context, sample, child) {
-        if (sample != null) {
-          final ink = sample.inkFor(
-            light: SampledInk.light,
-            dark: SampledInk.dark,
-            current: _ink,
-          );
-          _ink = ink;
-          _publish(ink);
-        }
+        if (sample != null) _publish(_ink = _inkOf(sample));
         return child!;
       },
     );

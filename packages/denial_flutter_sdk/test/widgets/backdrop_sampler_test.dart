@@ -162,6 +162,55 @@ void main() {
     expect(sent.last.getUint8(1), 0);
   });
 
+  testWidgets('a page scrolling below redraws the mark only when its ink '
+      'changes', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    late int id;
+    messenger.setMockMessageHandler('denial/backdrop_sample', (data) async {
+      if (data!.getUint8(1) > 0) id = data.getUint32(2, Endian.little);
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMessageHandler('denial/backdrop_sample', null),
+    );
+    var builds = 0;
+    Color? ink;
+    await tester.pumpWidget(
+      BackdropSampler(
+        changes: (sample) => sample.inkFor(current: ink) != ink,
+        builder: (context, sample, child) {
+          builds += 1;
+          ink = sample?.inkFor(current: ink);
+          return const SizedBox.expand();
+        },
+      ),
+    );
+    await tester.pump();
+
+    Future<void> backdrop(double grey) async {
+      await messenger.handlePlatformMessage(
+        'denial/backdrop_sample_state',
+        _samplePacket(id, 1, 1, [
+          [grey, grey, grey, 1.0],
+        ]),
+        (_) {},
+      );
+      await tester.pump();
+    }
+
+    await backdrop(0.02);
+    expect(ink, const Color(0xFFFFFFFF));
+    final settled = builds;
+    for (final grey in [0.03, 0.01, 0.05, 0.02]) {
+      await backdrop(grey);
+    }
+    expect(builds, settled);
+
+    await backdrop(0.9);
+    expect(ink, const Color(0xFF000000));
+    expect(builds, settled + 1);
+  });
+
   testWidgets('keeps its request when a global key moves it', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     final sent = <ByteData>[];
