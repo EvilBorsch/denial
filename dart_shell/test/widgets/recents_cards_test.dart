@@ -248,6 +248,44 @@ void main() {
     }
   });
 
+  testWidgets('halfway open, the labels and buttons of recents fade through '
+      'their colors, and once clear the buttons take no tap', (tester) async {
+    final shown = await recents(tester);
+    final closeApp = find.bySemanticsLabel(
+      l10n.recentsCloseAppWindows('Firefox', 2),
+    );
+    double alphaOf(String text) =>
+        tester.widget<Text>(find.text(text)).style!.color!.a;
+    expect(closeApp, findsWidgets);
+    final whole = alphaOf('Close all');
+
+    shown.deck.open.jump(0.85);
+    await tester.pump();
+    expect(alphaOf('Close all'), closeTo(whole / 2, 0.01));
+    expect(closeApp, findsWidgets);
+    // An opacity layer over them would send the frame off the direct path.
+    for (final text in ['Close all', 'GitHub']) {
+      expect(
+        find.ancestor(
+          of: find.text(text),
+          matching: find.byWidgetPredicate(
+            (widget) => switch (widget) {
+              Opacity(:final opacity) => opacity < 1,
+              FadeTransition(:final opacity) => opacity.value < 1,
+              _ => false,
+            },
+          ),
+        ),
+        findsNothing,
+      );
+    }
+
+    shown.deck.open.jump(0.6);
+    await tester.pump();
+    expect(alphaOf('Close all'), 0);
+    expect(closeApp, findsNothing);
+  });
+
   testWidgets('Close all shows only when there is something to close', (
     tester,
   ) async {
