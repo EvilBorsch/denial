@@ -44,6 +44,12 @@ Future<bool> _validateWidgetSnapshotPath(String path) => Isolate.run(
 
 class _HomeWidgetTileState extends ConsumerState<HomeWidgetTile> {
   Color? _sampledInk;
+
+  Color? _inkOf(BackdropSample? sample) => sample?.inkFor(
+    light: SampledInk.light,
+    dark: SampledInk.dark,
+    current: _sampledInk,
+  );
   bool? _reportedOnLight;
   bool _startingProvider = false;
   String? _validatedSnapshotPath;
@@ -230,14 +236,9 @@ class _HomeWidgetTileState extends ConsumerState<HomeWidgetTile> {
       columns: 1,
       rows: 1,
       child: visual,
+      changes: (sample) => _inkOf(sample) != _sampledInk,
       builder: (context, sample, child) {
-        final ink = sample?.inkFor(
-          fraction: const Rect.fromLTWH(0, 0, 1, 1),
-          light: SampledInk.light,
-          dark: SampledInk.dark,
-          current: _sampledInk,
-        );
-        _sampledInk = ink;
+        final ink = _sampledInk = _inkOf(sample);
         _reportBackdropInk(ink);
         return child!;
       },

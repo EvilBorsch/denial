@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
-import 'package:denial_flutter_sdk/rendering.dart' show BackdropSampler;
+import 'package:denial_flutter_sdk/rendering.dart'
+    show BackdropSample, BackdropSampler;
 import 'package:denial_flutter_sdk/motion.dart';
 
 /// The ink of a mark over what Denial composites behind it, the windows and
@@ -51,20 +52,22 @@ class _SampledInkState extends State<SampledInk> {
   /// The ink picked last, so a backdrop near the middle keeps it.
   Color? _ink;
 
+  Color? _inkOf(BackdropSample? sample) => sample?.inkFor(
+    fraction: widget.part ?? const Rect.fromLTWH(0, 0, 1, 1),
+    light: SampledInk.light,
+    dark: SampledInk.dark,
+    current: _ink,
+  );
+
   @override
   Widget build(BuildContext context) {
     return BackdropSampler(
       columns: widget.columns,
       rows: widget.rows,
+      changes: (sample) => _inkOf(sample) != _ink,
       child: widget.child,
       builder: (context, sample, child) {
-        final ink = sample?.inkFor(
-          fraction: widget.part ?? const Rect.fromLTWH(0, 0, 1, 1),
-          light: SampledInk.light,
-          dark: SampledInk.dark,
-          current: _ink,
-        );
-        _ink = ink;
+        final ink = _ink = _inkOf(sample);
         // The tween needs a colour to end on: the theme's without a sample.
         return TweenAnimationBuilder<Color?>(
           tween: ColorTween(end: ink ?? widget.fallback),

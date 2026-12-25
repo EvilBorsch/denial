@@ -240,6 +240,7 @@ class BackdropSampler extends StatefulWidget {
     this.columns = 1,
     this.rows = 1,
     this.interval = const Duration(milliseconds: 250),
+    this.changes,
     this.child,
     super.key,
   }) : assert(columns >= 1 && columns <= 8),
@@ -252,6 +253,11 @@ class BackdropSampler extends StatefulWidget {
 
   /// How often a changing backdrop is sampled; at least 100 ms.
   final Duration interval;
+
+  /// Меняет ли замер что-нибудь для [builder]; без него — любой новый. Под
+  /// прокруткой замеры приходят по четыре в секунду, и каждая перестройка —
+  /// лишний кадр оболочки.
+  final bool Function(BackdropSample sample)? changes;
 
   final Widget Function(
     BuildContext context,
@@ -275,9 +281,9 @@ class _BackdropSamplerState extends State<BackdropSampler> {
   BackdropSample? _sample;
 
   void _received(BackdropSample sample) {
-    if (mounted && sample != _sample) {
-      setState(() => _sample = sample);
-    }
+    if (!mounted || sample == _sample) return;
+    _sample = sample;
+    if (widget.changes?.call(sample) ?? true) setState(() {});
   }
 
   @override
