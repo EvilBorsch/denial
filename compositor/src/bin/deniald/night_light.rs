@@ -435,8 +435,12 @@ impl NightLight {
         })
     }
 
-    /// When the loop should wake for night light next.
+    /// When the loop should wake for night light next. Never for a dark
+    /// screen: [`Self::service`] looks at the schedule when it lights up.
     pub(super) fn deadline(&self, now: Instant) -> Option<Instant> {
+        if !self.powered {
+            return None;
+        }
         let fade = self.fade.map(|_| now + SWITCH_STEP);
         match (fade, self.next_check) {
             (Some(fade), Some(check)) => Some(fade.min(check)),
@@ -652,5 +656,28 @@ mod tests {
             .expect("faded out");
         assert_eq!(end, NightStage::OFF);
         assert_eq!(night.deadline(start + SWITCH_FADE), None);
+    }
+
+    #[test]
+    fn a_schedule_waits_for_the_screen_to_light_up() {
+        let start = Instant::now();
+        let settings = || NightLightSettings {
+            enabled: true,
+            schedule: Schedule::Times {
+                from: DEFAULT_FROM,
+                to: DEFAULT_TO,
+            },
+            ..NightLightSettings::default()
+        };
+        let mut night = NightLight::default();
+        night.service(1, settings, true, start);
+        assert!(night.deadline(start).is_some_and(|at| at > start));
+
+        night.service(1, settings, false, start);
+        assert_eq!(night.deadline(start), None);
+
+        let morning = start + SCHEDULE_CHECK * 500;
+        night.service(1, settings, true, morning);
+        assert!(night.deadline(morning).is_some_and(|at| at > morning));
     }
 }
