@@ -14,8 +14,8 @@ Settings: Denial's own, or one of the components for that part.
 | Lock screen leaving | Curtain, Down, Left, Right, Shrink, Grow, Fall |
 | Home after unlocking | Pop, Burst, Rise, Rain, From the sides, Deal, Whirl, Gather, Flip |
 
-All of these start on Denial's own. The one thing Mix brings from the start is the
-island, on phones and tablets.
+All of these start on Denial's own. The island, on phones and tablets, starts off
+in this fork (upstream starts it on): its page in Mix's settings turns it on.
 
 App icons have two more choices, which also work with Denial's own shape:
 

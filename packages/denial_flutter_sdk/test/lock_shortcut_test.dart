@@ -10,31 +10,31 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   test('the lock screen\'s buttons keep what the settings say', () {
     final defaults = ShellSettings.fromJson(const {}).lockScreen;
-    expect(defaults.shortcutLeft, LockShortcut.flashlight);
-    expect(defaults.shortcutRight, LockShortcut.camera);
+    expect(defaults.shortcutLeft, LockShortcut.none);
+    expect(defaults.shortcutRight, LockShortcut.none);
     expect(defaults.cameraApp, 'org.denialwm.Camera');
 
     final chosen = ShellSettings.fromJson(const {
       'lockScreen': {
         'shortcutLeft': 'app:org.example.Notes',
-        'shortcutRight': 'none',
+        'shortcutRight': 'camera',
         'cameraApp': 'org.example.Camera',
       },
     }).lockScreen;
     expect(chosen.shortcutLeft.app, 'org.example.Notes');
     expect(chosen.shortcutLeft, const LockShortcut.app('org.example.Notes'));
-    expect(chosen.shortcutRight, LockShortcut.none);
+    expect(chosen.shortcutRight, LockShortcut.camera);
     expect(chosen.shortcutRight.app, isNull);
     expect(chosen.toJson()['shortcutLeft'], 'app:org.example.Notes');
-    expect(chosen.toJson()['shortcutRight'], 'none');
+    expect(chosen.toJson()['shortcutRight'], 'camera');
     expect(chosen.toJson()['cameraApp'], 'org.example.Camera');
 
-    // An unknown value is the default, not an empty corner.
+    // An unknown value is the default.
     final unknown = ShellSettings.fromJson(const {
       'lockScreen': {'shortcutLeft': 'app:', 'shortcutRight': 7},
     }).lockScreen;
-    expect(unknown.shortcutLeft, LockShortcut.flashlight);
-    expect(unknown.shortcutRight, LockShortcut.camera);
+    expect(unknown.shortcutLeft, LockShortcut.none);
+    expect(unknown.shortcutRight, LockShortcut.none);
   });
 
   test('the camera over the lock follows Denial\'s packets', () async {

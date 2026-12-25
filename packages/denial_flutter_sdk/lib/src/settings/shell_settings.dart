@@ -1146,8 +1146,8 @@ class ShellLockScreenSettings {
     this.fingerprintUnlock = true,
     this.callsApp = defaultCallsApp,
     this.clockApp = defaultClockApp,
-    this.shortcutLeft = LockShortcut.flashlight,
-    this.shortcutRight = LockShortcut.camera,
+    this.shortcutLeft = LockShortcut.none,
+    this.shortcutRight = LockShortcut.none,
     this.cameraApp = defaultCameraApp,
     this.tabletPadSide = LockPadSide.right,
     this.tabletClockX = 0.5,
@@ -1205,6 +1205,8 @@ class ShellLockScreenSettings {
   final String clockApp;
 
   /// What the lock screen's bottom left and bottom right buttons start.
+  /// Nothing until the user picks: this fork's default, where upstream starts
+  /// with the flashlight and the camera.
   final LockShortcut shortcutLeft;
   final LockShortcut shortcutRight;
 

@@ -27,10 +27,10 @@ import 'island_shape.dart';
 /// a recording, the flashlight, a charger, a notification. A tap makes it a card,
 /// a swipe up sends it away. With nothing to show it is not there.
 ///
-/// Mix has it on from the start. Another plugin's version of the top of the
-/// screen comes before it.
+/// Off until the user turns it on: this fork's default. Another plugin's
+/// version of the top of the screen comes before it.
 abstract final class Island {
-  static const on = SwitchOption('denial_mix.island.on', initial: true);
+  static const on = SwitchOption('denial_mix.island.on', initial: false);
   static const music = SwitchOption('denial_mix.island.music', initial: true);
   static const ongoing = SwitchOption(
     'denial_mix.island.ongoing',
