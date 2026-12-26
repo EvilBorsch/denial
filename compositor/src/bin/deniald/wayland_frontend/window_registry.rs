@@ -47,6 +47,8 @@ pub(super) struct WindowRecord {
     pub(super) shell_presentation: Option<window_presentation::ShellWindowPresentation>,
     pub(super) vertical_restore_geometry: Option<(f64, f64)>,
     pub(super) minimized: bool,
+    /// Когда окно свернули; у несвёрнутого окна пусто.
+    pub(super) minimized_at: Option<Instant>,
     /// Minimized while the tablet presentation held the panel: the phone
     /// pauses an app the user left. The desktop shows it again.
     pub(super) minimized_in_tablet: bool,

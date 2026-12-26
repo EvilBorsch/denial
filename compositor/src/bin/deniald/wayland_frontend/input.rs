@@ -3698,9 +3698,7 @@ fn process_input_event(
         };
         frontend.note_press_output(output);
         match &event {
-            InputEvent::TouchDown { .. } | InputEvent::TouchUp { .. } => {
-                frontend.note_phone_interaction(touch_output_id);
-            }
+            InputEvent::TouchUp { .. } => frontend.note_phone_touch_up(touch_output_id),
             InputEvent::Keyboard { event, .. }
                 if event.state() == smithay::backend::input::KeyState::Pressed =>
             {

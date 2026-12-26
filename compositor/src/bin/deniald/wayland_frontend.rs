@@ -790,9 +790,8 @@ pub(super) struct WaylandFrontend {
     dark_panels: Vec<String>,
     /// The output under the last touch down or button press.
     last_press_output: Option<OutputId>,
-    /// When the user last pressed on the phone's screen (or a key while the
-    /// phone had focus), for mobile activation grace.
-    last_phone_press_at: Option<std::time::Instant>,
+    /// Последнее нажатие на экран планшета или клавиша, пока фокус был на нём.
+    last_phone_press: Option<phone_desk::PhonePress>,
     idle_inhibitors: IdleInhibitors,
     idle_inhibition_dirty: bool,
     /// Windows were shown, hidden, opened or closed since bypass charging

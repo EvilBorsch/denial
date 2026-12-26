@@ -33,6 +33,30 @@ pub(super) struct DeskPlacement {
     pub(super) return_on_replug: bool,
 }
 
+/// Нажатие пользователя на экран планшета.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PhonePress {
+    began: Instant,
+    lasted_until: Instant,
+}
+
+impl PhonePress {
+    fn new(at: Instant) -> Self {
+        Self {
+            began: at,
+            lasted_until: at,
+        }
+    }
+
+    /// Окно, свёрнутое после начала нажатия, убрал с экрана сам этот жест,
+    /// например свайп домой. Droidloom тут же просит вернуть такое окно:
+    /// Android внутри считает его приложение открытым.
+    fn asks_for(self, minimized_at: Option<Instant>, now: Instant, grace: Duration) -> bool {
+        now.duration_since(self.lasted_until) <= grace
+            && minimized_at.is_none_or(|minimized| minimized < self.began)
+    }
+}
+
 impl WaylandFrontend {
     /// The built-in panel that runs the mobile shell.
     pub(super) fn phone_output(&self) -> Option<&WaylandOutput> {
@@ -146,17 +170,34 @@ impl WaylandFrontend {
         if !self.mobile_shell {
             return;
         }
-        let on_phone = !self.phone_with_desk()
-            || output.is_some_and(|id| self.phone_output().is_some_and(|phone| phone.id == id));
-        if on_phone {
-            self.last_phone_press_at = Some(Instant::now());
+        if self.output_on_phone(output) {
+            self.last_phone_press = Some(PhonePress::new(Instant::now()));
         }
     }
 
-    /// Whether the user pressed on the phone within `grace`.
-    pub(super) fn recent_phone_press(&self, grace: Duration) -> bool {
-        self.last_phone_press_at
-            .is_some_and(|at| at.elapsed() <= grace)
+    /// Палец поднят: нажатие то же самое, но свежесть считается с этого места.
+    pub(super) fn note_phone_touch_up(&mut self, output: Option<OutputId>) {
+        if self.output_on_phone(output)
+            && let Some(press) = self.last_phone_press.as_mut()
+        {
+            press.lasted_until = Instant::now();
+        }
+    }
+
+    fn output_on_phone(&self, output: Option<OutputId>) -> bool {
+        !self.phone_with_desk()
+            || output.is_some_and(|id| self.phone_output().is_some_and(|phone| phone.id == id))
+    }
+
+    /// Может ли последнее нажатие, не старше `grace`, быть просьбой показать
+    /// `window`.
+    pub(super) fn phone_press_asks_for(&self, window: &Window, grace: Duration) -> bool {
+        let minimized_at = self
+            .window_root_surface(window)
+            .and_then(|root| self.window_record_for_surface(&root.id()))
+            .and_then(|record| record.minimized_at);
+        self.last_phone_press
+            .is_some_and(|press| press.asks_for(minimized_at, Instant::now(), grace))
     }
 
     /// The output that contains `point`.
@@ -339,4 +380,52 @@ fn default_desk_geometry(bounds: Rectangle<i32, Logical>) -> Rectangle<i32, Logi
         )),
         size,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::MOBILE_ACTIVATION_GRACE;
+    use super::*;
+
+    const fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    /// Свайп домой длится 220 мс, оболочка сворачивает окно вслед за ним, а
+    /// просьба Droidloom приходит ещё через четверть секунды.
+    #[test]
+    fn a_swipe_home_does_not_ask_for_the_app_it_sent_away() {
+        let start = Instant::now();
+        let mut swipe = PhonePress::new(start);
+        swipe.lasted_until = start + ms(220);
+        let minimized_at = Some(start + ms(240));
+
+        assert!(!swipe.asks_for(minimized_at, start + ms(490), MOBILE_ACTIVATION_GRACE));
+    }
+
+    /// Окно свёрнуто на первом поднятом пальце, второй поднят позже.
+    #[test]
+    fn a_finger_lifted_late_does_not_ask_for_the_app_either() {
+        let start = Instant::now();
+        let mut swipe = PhonePress::new(start);
+        let minimized_at = Some(start + ms(200));
+        swipe.lasted_until = start + ms(230);
+
+        assert!(!swipe.asks_for(minimized_at, start + ms(490), MOBILE_ACTIVATION_GRACE));
+    }
+
+    /// Касание уведомления открывает приложение, свёрнутое раньше.
+    #[test]
+    fn a_tap_asks_for_an_app_minimized_before_it() {
+        let minimized_at = Instant::now();
+        let tap = PhonePress::new(minimized_at + ms(800));
+
+        assert!(tap.asks_for(Some(minimized_at), minimized_at + ms(1000), MOBILE_ACTIVATION_GRACE));
+        assert!(tap.asks_for(None, minimized_at + ms(1000), MOBILE_ACTIVATION_GRACE));
+        assert!(!tap.asks_for(
+            Some(minimized_at),
+            minimized_at + ms(800) + MOBILE_ACTIVATION_GRACE + ms(1),
+            MOBILE_ACTIVATION_GRACE,
+        ));
+    }
 }

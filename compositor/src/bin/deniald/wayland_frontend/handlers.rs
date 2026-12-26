@@ -2795,7 +2795,9 @@ impl XdgActivationHandler for RuntimeState {
         let stale = data.timestamp.elapsed() > XDG_ACTIVATION_TOKEN_LIFETIME;
         let attention_only = data.user_data.get::<AttentionOnly>().is_some();
         let window_on_phone = self.frontend().window_on_phone(&window);
-        let recent_phone_press = self.frontend().recent_phone_press(MOBILE_ACTIVATION_GRACE);
+        let recent_phone_press = self
+            .frontend()
+            .phone_press_asks_for(&window, MOBILE_ACTIVATION_GRACE);
         if !xdg_activation_allows_focus(stale, attention_only, window_on_phone, recent_phone_press) {
             // The app may not take the focus, but the user can hear about it.
             if self.frontend_mut().set_wants_attention(&window, true) {
