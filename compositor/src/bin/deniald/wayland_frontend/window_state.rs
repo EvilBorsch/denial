@@ -1772,6 +1772,7 @@ impl WaylandFrontend {
         record.minimized = minimized;
         if changed || !minimized {
             record.minimized_in_tablet = in_tablet;
+            record.minimized_at = minimized.then(Instant::now);
         }
         if changed {
             if minimized {
