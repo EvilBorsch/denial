@@ -5872,6 +5872,74 @@ fn bindless_tex_quads_batch_many_textures_bit_exact() {
     drop(tile_buffers);
 }
 
+/// A wallpaper enlarged about the screen's centre and pictures with edges
+/// between pixels are drawn without reading their records for every pixel,
+/// and look exactly as with the general program, which a clip around the
+/// whole target makes them take.
+#[test]
+#[ignore = "needs a GPU"]
+fn scaled_images_match_the_general_program_bit_exact() {
+    let mut rig = rig(1, false);
+    fill_with(&mut rig.slices[0].0, |x, y| {
+        [
+            ((x * 5 + y) % 256) as u8,
+            ((x + y * 7) % 256) as u8,
+            ((x * 3 + y * 2) % 256) as u8,
+            255,
+        ]
+    });
+    let (w, h) = (W as f32, H as f32);
+    let picture = |dst, opacity| {
+        record::TexQuad::image(dst, [0.0, 0.0, w, h], (W, H), opacity, true)
+    };
+    // The home wallpaper comes to rest from 1.021 of its size.
+    let grown = |by: f32| [-w * by, -h * by, w * (1.0 + by), h * (1.0 + by)];
+    let quads = [
+        picture(grown(0.0105), 1.0),
+        picture([10.25, 7.5, 90.75, 60.125], 1.0),
+        picture([100.4, 20.6, 180.9, 100.1], 0.62),
+        // Narrower than a pixel, and across the target's edge.
+        picture([200.3, 10.0, 200.9, 90.0], 0.8),
+        picture([230.5, 90.5, w + 20.5, h + 20.5], 0.35),
+    ];
+    let clips = [record::ClipRecord::rect([-1000.0, -1000.0, 2000.0, 2000.0])];
+    let general = quads.map(|quad| quad.with_clips(ClipSpan { first: 0, count: 1 }));
+    let direct_ndc = [
+        [2.0 / w, 0.0, -1.0, 0.0],
+        [0.0, -2.0 / h, 1.0, 0.0],
+    ];
+    let steps = [Step::TexQuads {
+        image: Arc::clone(&rig.slices[0].1),
+        nearest: false,
+        first: 0,
+        count: quads.len() as u32,
+        content: 1,
+    }];
+    let mut frame = Frame::new(&rig.gpu).expect("frame");
+    let mut serial = 0;
+    let mut draw = |quads: &[record::TexQuad]| {
+        serial += 1;
+        let done = frame
+            .submit_with_shapes(
+                serial, &rig.target, &[], &[], &[], None, &clips, &[], &[], &[], quads, &[],
+                direct_ndc, &[], &steps, &[], &[], WHOLE, 0, None, None, None, &[], None,
+            )
+            .expect("submit");
+        if let Some(done) = done {
+            assert!(wait_fd(done.as_fd(), 5000));
+        }
+        frame.wait_idle();
+        read_target(&rig)
+    };
+    let expected = draw(&general);
+    assert!(expected.iter().any(|pixel| *pixel != expected[0]), "nothing drawn");
+    assert_eq!(draw(&quads), expected, "bindless");
+    device::with_bindless_disabled(|| {
+        assert_eq!(draw(&general), expected, "general without bindless");
+        assert_eq!(draw(&quads), expected, "without bindless");
+    });
+}
+
 /// Consecutive simple-slice `Step::Draws` batches from 8 distinct slice images
 /// collapse into 1 instanced bindless draw call with 0 push descriptors and
 /// match the push-descriptor fallback bit-for-bit.

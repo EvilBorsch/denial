@@ -195,10 +195,13 @@ define_programs! {
     ShapePath => ("shape_path.vert", "shape_path.frag", TRIANGLE_STRIP, true),
     /// Zero-SSBO fast path for clipped filled polygon paths.
     ShapePathClipped => ("shape_path.vert", "shape_path_clipped.frag", TRIANGLE_STRIP, true),
-    /// Direct-draw single-tap textured quads: clipped images/glyphs or fractional edges.
+    /// Direct-draw single-tap textured quads: clipped images and glyphs. Reads its
+    /// record from storage for every pixel, so it must not fill the screen.
     DirectTex => ("direct_tex.vert", "direct_tex.frag", TRIANGLE_STRIP, true),
     /// Zero-SSBO, zero-clip fast path for unclipped integer-aligned RGBA images.
     DirectTexImage => ("direct_tex_image.vert", "slice_simple_batch.frag", TRIANGLE_STRIP, true),
+    /// `DirectTexImage` for edges between pixels: a wallpaper being scaled.
+    DirectTexImageEdges => ("direct_tex_image_edges.vert", "slice_simple_edges.frag", TRIANGLE_STRIP, true),
     /// Zero-SSBO, zero-clip fast path for unclipped crisp alpha/color glyphs.
     DirectTexGlyph => ("direct_tex_glyph.vert", "direct_tex_glyph.frag", TRIANGLE_STRIP, true),
     /// Dedicated 5x5 bilinearly-paired Gaussian shader for unclipped blurred text shadows.
@@ -209,6 +212,8 @@ define_programs! {
     DirectTexBindless => ("direct_tex.vert", "direct_tex_bindless.frag", TRIANGLE_STRIP, true),
     /// Vulkan 1.2 bindless multi-texture variant of `DirectTexImage`.
     DirectTexImageBindless => ("direct_tex_image_bindless.vert", "slice_simple_batch_bindless.frag", TRIANGLE_STRIP, true),
+    /// Vulkan 1.2 bindless multi-texture variant of `DirectTexImageEdges`.
+    DirectTexImageEdgesBindless => ("direct_tex_image_edges_bindless.vert", "slice_simple_edges_bindless.frag", TRIANGLE_STRIP, true),
     /// Vulkan 1.2 bindless multi-texture variant of `DirectTexGlyph`.
     DirectTexGlyphBindless => ("direct_tex_glyph_bindless.vert", "direct_tex_glyph_bindless.frag", TRIANGLE_STRIP, true),
     /// Vulkan 1.2 bindless multi-texture variant of `DirectTexBlur`.
@@ -289,6 +294,7 @@ impl Program {
                 | Self::SliceSimpleBatchBindlessOpaque
                 | Self::DirectTexBindless
                 | Self::DirectTexImageBindless
+                | Self::DirectTexImageEdgesBindless
                 | Self::DirectTexGlyphBindless
                 | Self::DirectTexBlurBindless
                 | Self::DirectTexBlurClippedBindless
@@ -2772,15 +2778,17 @@ impl GpuInner {
             Program::ShapeLinearClipped,
             Program::ShapePath,
         ];
-        const CORE_BINDLESS: [Program; 4] = [
+        const CORE_BINDLESS: [Program; 5] = [
             Program::SliceSimpleBatchBindless,
             Program::DirectTexBindless,
             Program::DirectTexImageBindless,
+            Program::DirectTexImageEdgesBindless,
             Program::DirectTexGlyphBindless,
         ];
-        const CORE_FALLBACK_TEX: [Program; 3] = [
+        const CORE_FALLBACK_TEX: [Program; 4] = [
             Program::DirectTex,
             Program::DirectTexImage,
+            Program::DirectTexImageEdges,
             Program::DirectTexGlyph,
         ];
         let mut keys = Vec::with_capacity(CORE_SHARED.len() + CORE_BINDLESS.len());
@@ -8487,6 +8495,7 @@ impl<'a> PassRecorder<'a> {
             (3, false) => Program::DirectTexBlur,
             (3, true) => Program::DirectTexBlurClipped,
             (0, false) if self.is_pixel_aligned_rect(tq.quad) => Program::DirectTexImage,
+            (0, false) => Program::DirectTexImageEdges,
             (1 | 2, false) => Program::DirectTexGlyph,
             _ => Program::DirectTex,
         }
@@ -8497,6 +8506,7 @@ impl<'a> PassRecorder<'a> {
             (3, false) => Program::DirectTexBlurBindless,
             (3, true) => Program::DirectTexBlurClippedBindless,
             (0, false) if self.is_pixel_aligned_rect(tq.quad) => Program::DirectTexImageBindless,
+            (0, false) => Program::DirectTexImageEdgesBindless,
             (1 | 2, false) => Program::DirectTexGlyphBindless,
             _ => Program::DirectTexBindless,
         }
