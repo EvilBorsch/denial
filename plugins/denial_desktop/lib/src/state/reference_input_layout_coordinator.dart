@@ -1,4 +1,5 @@
 import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:denial_flutter_sdk/applications.dart'
     show HomeWidgetRegionsSnapshot;
@@ -8,9 +9,24 @@ import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/platform.dart';
 
 import 'phone_desk_input.dart';
+import 'reference_shell_controller.dart';
 import 'reference_shell_state.dart';
 import 'reference_shell_metrics.dart';
 import 'split_view.dart';
+
+/// The app in front takes the touches up to the screen's edges: nothing of the
+/// shell lies over it, and what the shell keeps at the edges takes swipes only.
+final appTakesEdgesProvider = Provider<bool>(
+  (ref) =>
+      ref.watch(
+        referenceShellProvider.select((state) => state.appTakesTouches),
+      ) &&
+      !ref.watch(
+        shellInteractionRegistryProvider.select(
+          (interactions) => interactions.capturesFullScene,
+        ),
+      ),
+);
 
 /// Publishes the mobile shell's immutable native input-routing snapshot.
 class ReferenceInputLayoutCoordinator {
@@ -203,8 +219,8 @@ class ReferenceInputLayoutCoordinator {
         homeWidgetRegions.interactiveRegions.isNotEmpty;
     final scrollStripVisible = state.keyboardScrollStripVisible;
     // Over a full-screen app the status strip lets touches through and
-    // claims only a pull down from the top edge, the tucked gesture pills'
-    // strip only a swipe up from the bottom edge: they bring them back.
+    // claims only a pull down from the top edge, and the gesture pills step
+    // aside: a swipe from their edge brings them back.
     final statusEdge = state.statusBarTucked;
     final pillsEdge = state.gesturePillsTucked;
     final shellRegions = <Rect>[
@@ -241,22 +257,29 @@ class ReferenceInputLayoutCoordinator {
           region.shift(-_sceneOrigin).intersect(canvas),
     ];
 
-    // Back swipes and full-screen pull-downs start over the app and are handed
-    // to the shell's strips once they move inward. Elsewhere (including home
-    // with interactive widgets) the shell owns edge gestures directly.
+    // Back swipes, swipes up from the bottom edge and full-screen pull-downs
+    // start over the app and are handed to the shell's strips once they move
+    // inward. Elsewhere (including home with interactive widgets) the shell
+    // owns edge gestures directly.
     final edgeSwipeRegions = shellOwnsCanvas
         ? const <InputEdgeSwipeRegion>[]
         : <InputEdgeSwipeRegion>[
+            // Under the keyboard's bottom row there is no edge to swipe.
+            if (!edgePanelActive)
+              for (final rect in [
+                ReferenceShellMetrics.bottomEdgeRect(viewSize),
+                if (!pillsEdge)
+                  ReferenceShellMetrics.edgePanelGestureRect(
+                    viewSize,
+                    area: ReferenceShellMetrics.edgePanelAppGestureSize,
+                  ).intersect(canvas),
+              ])
+                InputEdgeSwipeRegion(rect: rect, edge: InputEdge.bottom),
             ..._backGestureRegions(viewSize, inputBottom),
             if (statusEdge)
               InputEdgeSwipeRegion(
                 rect: ReferenceShellMetrics.statusRect(viewSize),
                 edge: InputEdge.top,
-              ),
-            if (pillsEdge && !edgePanelActive)
-              InputEdgeSwipeRegion(
-                rect: ReferenceShellMetrics.tuckedPillsRect(viewSize),
-                edge: InputEdge.bottom,
               ),
           ];
 

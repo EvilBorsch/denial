@@ -247,6 +247,7 @@ fn claim_edge_swipe(
             EdgeSwipeDecision::Pending => return false,
             EdgeSwipeDecision::Release => {
                 frontend.edge_swipe_candidates.remove(&slot);
+                frontend.text_input.show_panel_for_client_touch();
                 return false;
             }
             EdgeSwipeDecision::Claim => candidate,
@@ -575,7 +576,22 @@ pub(super) fn process_flutter_input_event(
                             std::time::Instant::now(),
                         );
                     }
-                    state.frontend_mut().text_input.note_client_touch();
+                    let edge_swipe = {
+                        let frontend = state.frontend_mut();
+                        let candidate = frontend.input_layout.as_ref().and_then(|layout| {
+                            super::edge_swipe::EdgeSwipeCandidate::at(
+                                &layout.edge_swipe_regions,
+                                scene_position,
+                                position,
+                                touch_event.time().micros(),
+                            )
+                        });
+                        frontend.text_input.authorize_client_touch();
+                        if candidate.is_none() {
+                            frontend.text_input.show_panel_for_client_touch();
+                        }
+                        candidate
+                    };
                     let (focus, location) = route.touch_at(position);
                     touch.down(
                         state,
@@ -596,15 +612,7 @@ pub(super) fn process_flutter_input_event(
                         frontend.client_touch_routes.insert(slot, route);
                         frontend.client_touch_downs.insert(slot, (serial, position));
                         frontend.client_touch_frame_pending = true;
-                        let candidate = frontend.input_layout.as_ref().and_then(|layout| {
-                            super::edge_swipe::EdgeSwipeCandidate::at(
-                                &layout.edge_swipe_regions,
-                                scene_position,
-                                position,
-                                touch_event.time().micros(),
-                            )
-                        });
-                        if let Some(candidate) = candidate {
+                        if let Some(candidate) = edge_swipe {
                             frontend.edge_swipe_candidates.insert(slot, candidate);
                         }
                         if let Some(widget_id) = shared_widget_id {
@@ -740,7 +748,13 @@ pub(super) fn process_flutter_input_event(
             event: touch_event, ..
         } => {
             let slot = i32::from(touch_event.slot());
-            state.frontend_mut().edge_swipe_candidates.remove(&slot);
+            let frontend = state.frontend_mut();
+            // A tap at the screen's edge, no swipe.
+            if frontend.edge_swipe_candidates.remove(&slot).is_some()
+                && frontend.client_touch_routes.contains_key(&slot)
+            {
+                frontend.text_input.show_panel_for_client_touch();
+            }
             if let Some(drag) = state.frontend_mut().touch_dividers.release(slot) {
                 end_touch_divider(state, drag);
                 return true;

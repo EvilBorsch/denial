@@ -362,9 +362,13 @@ where
         }
         // GTK может создать объект text-input только в ответ на первое касание поля.
         self.touch_before_registration = self.focus.is_some() && !has_protocol_endpoint;
-        // A terminal (foot) enables its editor once, when it takes the
-        // keyboard, takes keys anywhere on its surface and sends nothing on a
-        // tap: the tap itself shows the panel.
+        has_protocol_endpoint
+    }
+
+    /// A terminal (foot) enables its editor once, when it takes the keyboard,
+    /// takes keys anywhere on its surface and sends nothing on a tap: the tap
+    /// itself shows the panel.
+    fn show_terminal_panel(&mut self) {
         if let Some(active) = self.active.as_ref()
             && let Some(instance) = self.instances.iter_mut().find(|instance| {
                 &instance.id == active
@@ -378,7 +382,6 @@ where
             instance.touch_dismissed = false;
             self.activation_serial = self.activation_serial.wrapping_add(1);
         }
-        has_protocol_endpoint
     }
 
     fn dismiss_touch_authorization(&mut self) {
@@ -958,7 +961,21 @@ impl TextInputManager {
     /// reopen. Clients with no text-input protocol endpoint use the focused
     /// seat fallback, which is required for terminals and Xwayland apps.
     pub(super) fn note_client_touch(&mut self) {
-        let protocol_available = self.sessions.begin_touch_authorization();
+        self.authorize_client_touch();
+        self.show_panel_for_client_touch();
+    }
+
+    /// Lets the touched client's editors ask for the keyboard.
+    pub(super) fn authorize_client_touch(&mut self) {
+        self.sessions.begin_touch_authorization();
+    }
+
+    /// Shows the panel to a terminal and to a client without the protocol,
+    /// which get it from the touch itself. A touch at the screen's edge comes
+    /// here once it is no swipe for the shell.
+    pub(super) fn show_panel_for_client_touch(&mut self) {
+        self.sessions.show_terminal_panel();
+        let protocol_available = self.sessions.instances.iter().any(|instance| instance.entered);
         self.broker.note_client_touch(protocol_available);
     }
 
@@ -1907,9 +1924,12 @@ mod tests {
         sessions.request_enablement(&1, true);
         sessions.set_content_type(&1, 0, ContentPurpose::Terminal as u32);
         sessions.commit(&1);
-        assert!(sessions.instances[0].touch_dismissed);
         let serial = sessions.activation_serial;
         assert!(sessions.begin_touch_authorization());
+        // The touch may still become the shell's swipe from the edge.
+        assert!(sessions.instances[0].touch_dismissed);
+        assert_eq!(sessions.activation_serial, serial);
+        sessions.show_terminal_panel();
         assert!(!sessions.instances[0].touch_dismissed);
         assert_eq!(sessions.activation_serial, serial.wrapping_add(1));
     }
@@ -1922,6 +1942,7 @@ mod tests {
         sessions.commit(&1);
         let serial = sessions.activation_serial;
         assert!(sessions.begin_touch_authorization());
+        sessions.show_terminal_panel();
         assert!(sessions.instances[0].touch_dismissed);
         assert_eq!(sessions.activation_serial, serial);
     }

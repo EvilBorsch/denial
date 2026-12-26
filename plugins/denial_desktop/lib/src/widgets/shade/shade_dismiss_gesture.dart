@@ -84,13 +84,19 @@ class _ShadeDismissGestureState extends ConsumerState<ShadeDismissGesture> {
         if (_distance <= -48 || velocity <= -500) {
           controller.closeQuickSettings(releaseVelocity: velocity);
         } else {
-          controller.endQuickSettingsDrag(velocity);
+          controller.endQuickSettingsDrag(
+            velocity,
+            viewSize: MediaQuery.sizeOf(context),
+          );
         }
       },
       onVerticalDragCancel: () {
         if (!_dragging) return;
         _dragging = false;
-        controller.endQuickSettingsDrag(0);
+        controller.endQuickSettingsDrag(
+          0,
+          viewSize: MediaQuery.sizeOf(context),
+        );
       },
       child: widget.child,
     );

@@ -1,3 +1,4 @@
+import 'package:denial_desktop/src/state/reference_input_layout_coordinator.dart';
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_desktop/src/state/reference_shell_state.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
@@ -22,7 +23,8 @@ import 'lock/lock_screen_layer.dart' show userVerificationVisibleProvider;
 import 'shade/shade_progress.dart'
     show shadeProgressProvider, shadeSheetProvider;
 
-/// The home pill at the bottom of the screen. An upward pull arms recents,
+/// The home pill at the bottom of the screen, and over an app the bottom
+/// edge on both sides of it. An upward pull arms recents,
 /// with a tap of the haptic motor, and opens it on release; a fast flick
 /// sends an app home or opens recents from home. A downward swipe
 /// closes recents, and a horizontal swipe moves the row of apps, whose
@@ -74,7 +76,7 @@ class _BottomGestureHandleState extends ConsumerState<BottomGestureHandle>
 
   // Keep an independent velocity estimate for compositor-generated pointer
   // streams, where event coalescing can otherwise under-report a short flick.
-  final Stopwatch _panClock = Stopwatch();
+  final Stopwatch _panClock = GestureBinding.instance.samplingClock.stopwatch();
   VelocityTracker _panVelocity = VelocityTracker.withKind(
     PointerDeviceKind.touch,
   );
@@ -204,6 +206,16 @@ class _BottomGestureHandleState extends ConsumerState<BottomGestureHandle>
     final hitHeight = shell.keyboardOpen
         ? ReferenceShellMetrics.gestureKeyboardHitHeight
         : ReferenceShellMetrics.gestureHitHeight;
+    // Over the keyboard the edge has its own touches.
+    final wholeEdge = ref.watch(appTakesEdgesProvider) && !shell.keyboardOpen;
+    // The keyboard's pill keeps its place on the edge.
+    final keyboardPill = ReferenceShellMetrics.edgePanelGestureRect(
+      size,
+      area: ReferenceShellMetrics.edgePanelAppGestureSize,
+    );
+    final hitWidth = wholeEdge
+        ? size.width
+        : ReferenceShellMetrics.gestureHitWidth;
 
     return Positioned(
       left: 0,
@@ -244,10 +256,7 @@ class _BottomGestureHandleState extends ConsumerState<BottomGestureHandle>
                   _pointerDownPosition = event.position;
                   _pointerDismissedKeyboard = false;
                 }
-                _liquid.touch(
-                  event.localPosition.dx -
-                      ReferenceShellMetrics.gestureHitWidth / 2,
-                );
+                _liquid.touch(event.localPosition.dx - hitWidth / 2);
               },
               onPointerMove: (event) {
                 if (_tuckedTouch) return;
@@ -290,7 +299,6 @@ class _BottomGestureHandleState extends ConsumerState<BottomGestureHandle>
                 _liquid.release(PillRelease.settle);
               },
               child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
                 onPanStart: (_) {
                   if (_tuckedTouch) {
                     _revealPan = true;
@@ -327,26 +335,53 @@ class _BottomGestureHandleState extends ConsumerState<BottomGestureHandle>
                   _handlePanEnd(controller, details);
                 },
                 child: SizedBox(
-                  width: ReferenceShellMetrics.gestureHitWidth,
+                  width: hitWidth,
                   height: hitHeight,
-                  child: pillHidden
-                      ? null
-                      : Align(
-                          alignment: Alignment.bottomCenter,
-                          child: Padding(
-                            padding: const EdgeInsets.only(
-                              bottom:
-                                  ReferenceShellMetrics.gesturePillCentre -
-                                  ReferenceShellMetrics.gestureBottomInset -
-                                  _PillOverBackdrop.sampleHeight / 2,
-                            ),
-                            child: _PillOverBackdrop(
-                              liquid: _liquid,
-                              tucked: shell.tucked,
-                              lift: _lift,
-                            ),
-                          ),
+                  child: Stack(
+                    alignment: Alignment.bottomCenter,
+                    children: [
+                      AbsorbPointer(
+                        child: SizedBox(
+                          width: ReferenceShellMetrics.gestureHitWidth,
+                          height: hitHeight,
+                          child: pillHidden
+                              ? null
+                              : Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(
+                                      bottom:
+                                          ReferenceShellMetrics
+                                              .gesturePillCentre -
+                                          ReferenceShellMetrics
+                                              .gestureBottomInset -
+                                          _PillOverBackdrop.sampleHeight / 2,
+                                    ),
+                                    child: _PillOverBackdrop(
+                                      liquid: _liquid,
+                                      tucked: shell.tucked,
+                                      lift: _lift,
+                                    ),
+                                  ),
+                                ),
                         ),
+                      ),
+                      if (wholeEdge)
+                        for (final (left, right) in [
+                          (0.0, keyboardPill.left),
+                          (keyboardPill.right, size.width),
+                        ])
+                          Positioned(
+                            left: left,
+                            width: right - left,
+                            bottom: 0,
+                            height:
+                                ReferenceShellMetrics.bottomEdgeHeight -
+                                ReferenceShellMetrics.gestureBottomInset,
+                            child: const AbsorbPointer(child: SizedBox()),
+                          ),
+                    ],
+                  ),
                 ),
               ),
             ),

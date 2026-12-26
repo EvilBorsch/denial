@@ -165,6 +165,7 @@ class _ShellOskHostState extends ConsumerState<ShellOskHost> {
       autocorrect: osk.autocorrect,
       showKeyPopup: osk.keyPopup,
       split: shape.split,
+      numberPad: osk.numberPad,
       height: shape.height,
       onKey: (intent) {
         if (!intent.ctrl && !intent.alt) widget.onTyped?.call();

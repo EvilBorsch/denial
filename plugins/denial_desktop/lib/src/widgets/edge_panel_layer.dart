@@ -1,3 +1,4 @@
+import 'package:denial_desktop/src/state/reference_input_layout_coordinator.dart';
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 
@@ -489,8 +490,8 @@ class _EdgePanelGestureTarget extends ConsumerStatefulWidget {
   const _EdgePanelGestureTarget({required this.pill});
 
   /// A pill like the home pill, on the same line, marks where the swipe
-  /// starts: only on the pill, between the home pill's area and the right
-  /// edge.
+  /// starts: on the pill or right around it, between the home pill's area
+  /// and the right edge.
   final bool pill;
 
   @override
@@ -526,12 +527,17 @@ class _EdgePanelGestureTargetState
     );
     final controller = ref.read(referenceShellProvider.notifier);
     final size = MediaQuery.sizeOf(context);
-    final target = ReferenceShellMetrics.edgePanelGestureRect(size);
+    final target = ReferenceShellMetrics.edgePanelGestureRect(
+      size,
+      area: pill && ref.watch(appTakesEdgesProvider)
+          ? ReferenceShellMetrics.edgePanelAppGestureSize
+          : ReferenceShellMetrics.edgePanelGestureSize,
+    );
     return Positioned(
       left: target.left,
       bottom: ReferenceShellMetrics.gestureBottomInset,
       width: target.width,
-      height: ReferenceShellMetrics.edgePanelGestureHeight,
+      height: target.height,
       child: TextFieldTapRegion(
         child: IgnorePointer(
           ignoring: edgePanelVisible,
@@ -594,7 +600,8 @@ class _EdgePanelGestureTargetState
                               fallback: context.shellColors.gesturePill,
                               builder: (context, ink, _) => Center(
                                 child: SizedBox(
-                                  width: target.width,
+                                  width:
+                                      ReferenceShellMetrics.edgePanelPillWidth,
                                   height: PillLiquid.restThickness,
                                   child: GesturePillTuck(
                                     tucked: tucked,
