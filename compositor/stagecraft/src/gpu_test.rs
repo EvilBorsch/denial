@@ -5421,6 +5421,73 @@ fn render_graded_client(
     (pixel(target, W / 2, H / 2), converted, copy.calls)
 }
 
+/// An app coming back after another had the screen shows its window from the
+/// image it had, with only what changed meanwhile copied into it. Images no
+/// frame shows go once they exceed the budget, the longest unused first.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_window_shown_again_copies_only_what_changed() {
+    let (composer, target) = composer_with_target();
+    let black = [0, 0, 0, 255];
+    let show = |client| render_graded_client(&composer, &target, black, client).0;
+    let image = |texture_id: i64| {
+        super::lock(&composer.state)
+            .uploads
+            .get(&texture_id)
+            .map(|import| Arc::clone(&import.image))
+    };
+    let another_app_for_a_while = || {
+        for _ in 0..100 {
+            show(shm_solid_client(4, 1, [40, 50, 60, 255], None, None));
+        }
+        composer.reap_vulkan();
+    };
+
+    show(shm_solid_client(2, 1, [200, 0, 0, 255], None, None));
+    let first = image(2).expect("the window's image");
+    another_app_for_a_while();
+    // The window repainted its middle when it got the focus back. Its other
+    // pixels differ here to show that they are not copied.
+    let mut raw = vec![90; (W * H * 4) as usize];
+    let middle = [W / 2 - 8, H / 2 - 8, 16, 16];
+    for y in middle[1]..middle[1] + middle[3] {
+        for x in middle[0]..middle[0] + middle[2] {
+            raw[((y * W + x) * 4) as usize..][..4].copy_from_slice(&[0, 200, 0, 255]);
+        }
+    }
+    let mut again = shm_solid_client(2, 2, [0; 4], None, None);
+    let super::Client::Image { sampled, .. } = &mut again else {
+        unreachable!("a window of one surface");
+    };
+    sampled.source = crate::ExternalTextureSource::Shm(
+        crate::ShmTextureFrame::new_pooled_with_format(
+            W,
+            H,
+            2,
+            raw,
+            super::client_buffer::ShmPixelFormat::Rgba8,
+            &Arc::new(super::client_buffer::ShmSnapshotPool::new()),
+            false,
+            Some(1),
+            Some(vec![middle]),
+        )
+        .expect("shm frame"),
+    );
+    assert_eq!(show(again), [0, 200, 0, 255], "the repainted middle");
+    assert_eq!(pixel(&target, 4, 4), [200, 0, 0, 255], "the unchanged rest");
+    assert!(Arc::ptr_eq(&first, &image(2).expect("the window's image")));
+
+    show(shm_solid_client(3, 1, [0, 0, 200, 255], None, None));
+    another_app_for_a_while();
+    let mut state = super::lock(&composer.state);
+    let serial = state.serial;
+    super::retire_idle_shm_images(&mut state.uploads, serial, u64::from(W * H * 4));
+    drop(state);
+    assert!(image(2).is_none(), "over the budget and unused the longest");
+    assert!(image(3).is_some(), "within the budget");
+    assert!(image(1).is_some() && image(4).is_some(), "on the screen");
+}
+
 /// A straight-alpha client renders identically to a premultiplied reference
 /// natively in Stagecraft Vulkan with zero GLES conversions.
 #[test]

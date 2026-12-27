@@ -285,13 +285,40 @@ fn retain_client_import(
         < CLIENT_IMPORT_IDLE_SUBMITS
 }
 
-/// A texture's SHM pixels, copied into an image of its own. Retired like
-/// client imports, after `CLIENT_IMPORT_IDLE_SUBMITS` unused.
+/// What the SHM images unused for `CLIENT_IMPORT_IDLE_SUBMITS` submissions
+/// may hold together: four full-screen windows of a 3392x2400 panel. An app
+/// coming back to the screen then copies what changed, not its whole window
+/// into a new image, which takes the raster thread longer than a frame.
+const IDLE_SHM_IMAGE_BYTES: u64 = 128 << 20;
+
+/// A texture's SHM pixels, copied into an image of its own. It goes with its
+/// texture, or once the unused ones exceed `IDLE_SHM_IMAGE_BYTES`.
 struct ShmImport {
     image: Arc<Image>,
     /// What a submitted upload left in it; None before the first.
     pixels: Option<crate::ShmPixelsId>,
     last_serial: u64,
+}
+
+/// Releases the longest unused SHM images beyond `budget` bytes.
+fn retire_idle_shm_images(uploads: &mut HashMap<i64, ShmImport>, serial: u64, budget: u64) {
+    let idle = |import: &ShmImport| {
+        serial.saturating_sub(import.last_serial) >= CLIENT_IMPORT_IDLE_SUBMITS
+    };
+    let bytes = |import: &ShmImport| {
+        let (width, height) = import.image.size;
+        u64::from(width) * u64::from(height) * 4
+    };
+    let mut held: u64 = uploads.values().filter(|import| idle(import)).map(bytes).sum();
+    while held > budget {
+        let (&texture_id, longest_unused) = uploads
+            .iter()
+            .filter(|(_, import)| idle(import))
+            .min_by_key(|(_, import)| import.last_serial)
+            .expect("idle images hold these bytes");
+        held -= bytes(longest_unused);
+        uploads.remove(&texture_id);
+    }
 }
 
 /// What the frame must do on the handler's side once it is submitted.
@@ -2509,9 +2536,7 @@ impl SceneComposer {
             !weak.is_gone()
                 && retain_client_import(view_serials, import.view_id, import.last_view_serial)
         });
-        state.uploads.retain(|_, import| {
-            serial.saturating_sub(import.last_serial) < CLIENT_IMPORT_IDLE_SUBMITS
-        });
+        retire_idle_shm_images(&mut state.uploads, serial, IDLE_SHM_IMAGE_BYTES);
         retired
     }
 
