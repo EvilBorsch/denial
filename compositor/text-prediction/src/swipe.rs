@@ -108,8 +108,8 @@ pub struct SwipeLayout {
     pub centers: Vec<(f32, f32)>,
     /// Flat `[key_count * SPECTRAL_DIM]` DCT basis matrix `Phi`.
     pub phi: Vec<f32>,
-    /// Maps ASCII byte -> key index (`0..key_count`), or `u8::MAX` if absent.
-    pub byte_to_key: [u8; 128],
+    /// Maps key byte -> key index (`0..key_count`), or `u8::MAX` if absent.
+    pub byte_to_key: [u8; 256],
     /// Top-row column count and row count for converting `SwipeSample` pitches
     /// into `[0, 1]^2`.
     pub top_cols: f32,
@@ -142,11 +142,9 @@ impl SwipeLayout {
         let count = keys.len().min(MAX_KEYS);
         let keys = keys[..count].to_vec();
         let centers = centers[..count].to_vec();
-        let mut byte_to_key = [u8::MAX; 128];
+        let mut byte_to_key = [u8::MAX; 256];
         for (index, &byte) in keys.iter().enumerate() {
-            if usize::from(byte) < 128 {
-                byte_to_key[usize::from(byte)] = index as u8;
-            }
+            byte_to_key[usize::from(byte)] = index as u8;
         }
         let phi = build_dct_basis(&centers);
         Self {
@@ -1499,18 +1497,16 @@ fn decode_trie_with_buffers(
                         if byte == b'\'' && apostrophe.is_none() {
                             apostrophe = Some(child);
                         }
-                        if usize::from(byte) < 128 {
-                            let k_idx = layout.byte_to_key[usize::from(byte)];
-                            if k_idx != u8::MAX && active_key[usize::from(k_idx)] {
-                                let emit_lp = lp[usize::from(k_idx) + 1] - pen;
-                                let base = if byte == prev_byte {
-                                    pb
-                                } else {
-                                    log_add_exp(pb, pnb)
-                                };
-                                if base > f32::NEG_INFINITY {
-                                    next_pool.add_pnb(child, base + emit_lp);
-                                }
+                        let k_idx = layout.byte_to_key[usize::from(byte)];
+                        if k_idx != u8::MAX && active_key[usize::from(k_idx)] {
+                            let emit_lp = lp[usize::from(k_idx) + 1] - pen;
+                            let base = if byte == prev_byte {
+                                pb
+                            } else {
+                                log_add_exp(pb, pnb)
+                            };
+                            if base > f32::NEG_INFINITY {
+                                next_pool.add_pnb(child, base + emit_lp);
                             }
                         }
                         child = cnode.next_sibling;

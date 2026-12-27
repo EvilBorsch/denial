@@ -3,15 +3,16 @@
 
     tools/build-dictionary SOURCE TARGET [--floor N]
         [--supplement LIST [--exclude OTHER_SOURCE] [--endings LETTERS]
-                           [--foreign LETTERS]]
+                           [--foreign LETTERS] [--raise]]
+        [--offensive REGEX]
     tools/build-dictionary en_US_wordlist.combined.gz data/en.words.gz
     tools/build-dictionary it_wordlist.combined.gz data/it.words.gz \
         --supplement it_50k.txt --exclude en_US_wordlist.combined.gz \
         --endings aeiouàèéìòù --foreign jkwxy
 
 The source is LatinIME's `dictionaries/<locale>_wordlist.combined.gz`
-(Apache-2.0). The output keeps the words the predictor can key (letters,
-accented Latin vowels, ç, ñ and apostrophes) above a frequency floor, and
+(Apache-2.0). The output keeps the words the predictor can key (Latin
+letters, accented vowels, ç, ñ, Russian letters and apostrophes) above a frequency floor, and
 the whitelist shortcuts that fix a non-word, a contraction or
 capitalization. Shortcuts from one real word to another (LatinIME's "nave"
 -> "have") are left out: the keyboard never corrects a valid word into a
@@ -27,7 +28,11 @@ word of the --exclude list (English in Italian subtitles), ends in one of
 --endings and holds none of --foreign when given (Italian words end in a
 vowel; names and romanized Korean mostly do not). One that contains a word
 LatinIME marks offensive, or shares its first five letters with one, is
-marked offensive too.
+marked offensive too, unless --offensive decides. LatinIME's Russian list counts encyclopedia articles and
+ranks "привет" with "уважаемой": --raise lifts a word of both lists to its
+fitted frequency.
+
+--offensive marks the words its regular expression finds, whatever their list.
 
 An unaccented spelling is dropped when an accented one is far more frequent
 ("perche" against "perché"): the list carries such misspellings as words,
@@ -48,7 +53,7 @@ import unicodedata
 
 FREQUENCY_FLOOR = 1
 ACCENTED = "àáâäãåèéêëìíîïòóôöõùúûüçñ"
-LETTERS = "A-Za-z'" + ACCENTED + ACCENTED.upper()
+LETTERS = "A-Za-z'" + ACCENTED + ACCENTED.upper() + "А-Яа-яЁё"
 TYPEABLE = re.compile(f"^[{LETTERS}]+$")
 TYPEABLE_TEXT = re.compile(f"^[{LETTERS} ]+$")
 # How much more frequent (on LatinIME's 0-255 scale) an accented spelling
@@ -61,8 +66,11 @@ SHORT_SUPPLEMENT_FLOOR = 120
 
 
 def fold(word):
+    # The breve stays: "й" is a letter of its own, not an accented "и". The
+    # letters layer has no "ъ", so it is typed as "ь".
     plain = unicodedata.normalize("NFD", word)
-    return "".join(c for c in plain if unicodedata.category(c) != "Mn").lower()
+    kept = "".join(c for c in plain if c == "\u0306" or unicodedata.category(c) != "Mn")
+    return unicodedata.normalize("NFC", kept).lower().replace("ъ", "ь")
 
 
 def fields(line):
@@ -80,8 +88,10 @@ def latinime_words(path):
                 yield fields(line)
 
 
-def supplement(words, path, exclude=None, endings=None, foreign=None):
-    """Adds the words of a frequency list that `words` lacks."""
+def supplement(words, path, exclude=None, endings=None, foreign=None, lift=False, guess=True):
+    """The words of a frequency list that `words` lacks. `lift` raises, in
+    `words`, those that the frequency list has as well. `guess` marks the
+    relatives of offensive words."""
     exact = {word: frequency for frequency, word, _ in words}
     known = {fold(word) for word in exact}
     offensive = {fold(word) for _, word, flag in words if flag}
@@ -101,8 +111,15 @@ def supplement(words, path, exclude=None, endings=None, foreign=None):
     slope = sum((x - mean_x) * (y - mean_y) for x, y in shared) / sum(
         (x - mean_x) ** 2 for x, _ in shared
     )
+    fitted = {
+        word: min(round(mean_y + slope * (math.log(count) - mean_x)), 254) for word, count in rows
+    }
+    if lift:
+        words[:] = [
+            (max(frequency, fitted.get(word, 0)), word, flag) for frequency, word, flag in words
+        ]
     added = []
-    for word, count in rows:
+    for word, frequency in fitted.items():
         folded = fold(word)
         if len(word) < 2 or "'" in word or not TYPEABLE.match(word) or folded in known:
             continue
@@ -110,11 +127,11 @@ def supplement(words, path, exclude=None, endings=None, foreign=None):
             continue
         if foreign and any(letter in foreign for letter in folded):
             continue
-        frequency = round(mean_y + slope * (math.log(count) - mean_x)) - SUPPLEMENT_PENALTY
+        frequency -= SUPPLEMENT_PENALTY
         if frequency < 1 or (len(word) == 2 and frequency < SHORT_SUPPLEMENT_FLOOR):
             continue
-        flag = folded[:5] in stems or any(bad in folded for bad in inner)
-        added.append((min(frequency, 254), word, flag))
+        flag = guess and (folded[:5] in stems or any(bad in folded for bad in inner))
+        added.append((frequency, word, flag))
         known.add(folded)
     return added
 
@@ -126,6 +143,8 @@ def main(
     exclude=None,
     endings=None,
     foreign=None,
+    lift=False,
+    offensive_words=None,
     floor=FREQUENCY_FLOOR,
 ):
     words = []
@@ -168,9 +187,16 @@ def main(
                 shortcuts.append((typed, replacement))
 
     added = (
-        supplement(words, supplement_path, exclude, endings, foreign) if supplement_path else []
+        supplement(words, supplement_path, exclude, endings, foreign, lift, not offensive_words)
+        if supplement_path
+        else []
     )
     words += added
+    if offensive_words:
+        words = [
+            (frequency, word, flag or bool(re.search(offensive_words, word.lower())))
+            for frequency, word, flag in words
+        ]
 
     accented = {}
     for frequency, word, _ in words:
@@ -213,7 +239,17 @@ def main(
 if __name__ == "__main__":
     arguments = sys.argv[1:]
     options = {}
-    for flag in ("--supplement", "--exclude", "--endings", "--foreign", "--floor"):
+    lift = "--raise" in arguments
+    if lift:
+        arguments.remove("--raise")
+    for flag in (
+        "--supplement",
+        "--exclude",
+        "--endings",
+        "--foreign",
+        "--offensive",
+        "--floor",
+    ):
         if flag in arguments:
             index = arguments.index(flag)
             options[flag] = arguments[index + 1]
@@ -226,5 +262,7 @@ if __name__ == "__main__":
         exclude=options.get("--exclude"),
         endings=options.get("--endings"),
         foreign=options.get("--foreign"),
+        lift=lift,
+        offensive_words=options.get("--offensive"),
         floor=int(options.get("--floor", FREQUENCY_FLOOR)),
     )

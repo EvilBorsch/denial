@@ -1,8 +1,10 @@
 //! The word list and its prefix trie.
 //!
-//! Keys are the lowercase spelling of a word without accents (ASCII letters
-//! and apostrophes): the letters layer has no accented keys, so "perche"
-//! and "perché" share a key. One key can carry several written forms, such
+//! Keys are the lowercase spelling of a word without accents, one byte per
+//! key of the letters layer: ASCII letters, the apostrophe, and the Russian
+//! letters from [`CYRILLIC`] on. The layer has no accented keys, so "perche"
+//! and "perché" share a key, and neither ё nor ъ, which share the keys that
+//! offer them on a long press. One key can carry several written forms, such
 //! as "us" and "US" or "e" and "è"; entries sharing a key are adjacent, most
 //! frequent first.
 
@@ -35,9 +37,12 @@ pub struct Lexicon {
     frequency: Vec<u8>,
     offensive: Vec<bool>,
     languages: Vec<Languages>,
-    shortcuts: HashMap<Box<str>, (Box<str>, Languages)>,
+    shortcuts: Shortcuts,
     nodes: Vec<Node>,
 }
+
+/// Whitelist corrections by key, and the languages that make them.
+type Shortcuts = HashMap<Box<[u8]>, (Box<str>, Languages)>;
 
 #[derive(Debug)]
 pub enum LoadError {
@@ -56,12 +61,18 @@ impl std::fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// The key byte of a character: its lowercase ASCII letter with any accent
-/// dropped, or the apostrophe. None for a character no key may contain.
+/// The key byte of "а". The letters up to "я" follow it in alphabetical order.
+pub(crate) const CYRILLIC: u8 = 0x80;
+
+/// The key byte of a character: its lowercase letter with any accent dropped,
+/// or the apostrophe. None for a character no key may contain.
 pub fn key_char(character: char) -> Option<u8> {
     let lower = character.to_lowercase().next()?;
     let byte = match lower {
         'a'..='z' | '\'' => lower as u8,
+        'ъ' => return key_char('ь'),
+        'ё' => return key_char('е'),
+        'а'..='я' => CYRILLIC + (u32::from(lower) - u32::from('а')) as u8,
         'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' => b'a',
         'è' | 'é' | 'ê' | 'ë' => b'e',
         'ì' | 'í' | 'î' | 'ï' => b'i',
@@ -72,6 +83,16 @@ pub fn key_char(character: char) -> Option<u8> {
         _ => return None,
     };
     Some(byte)
+}
+
+/// The lowercase letter, or the apostrophe, of a key byte.
+pub fn key_letter(byte: u8) -> char {
+    match byte.checked_sub(CYRILLIC) {
+        Some(index) => {
+            char::from_u32(u32::from('а') + u32::from(index)).expect("a Cyrillic letter")
+        }
+        None => char::from(byte),
+    }
 }
 
 /// The key for a typed or written word, None if it holds anything but
@@ -129,7 +150,7 @@ impl Lexicon {
             });
         }
         let mut entries: Vec<(Vec<u8>, &str, u8, bool, Languages)> = Vec::new();
-        let mut shortcuts: HashMap<Box<str>, (Box<str>, Languages)> = HashMap::new();
+        let mut shortcuts = Shortcuts::new();
         for (language, text) in texts.iter().enumerate() {
             let bit: Languages = 1 << language;
             Self::parse_into(text.as_ref(), bit, &mut entries, &mut shortcuts)?;
@@ -153,7 +174,7 @@ impl Lexicon {
         text: &'a str,
         language: Languages,
         entries: &mut Vec<(Vec<u8>, &'a str, u8, bool, Languages)>,
-        shortcuts: &mut HashMap<Box<str>, (Box<str>, Languages)>,
+        shortcuts: &mut Shortcuts,
     ) -> Result<(), LoadError> {
         for (index, line) in text.lines().enumerate() {
             let line_number = index + 1;
@@ -168,9 +189,8 @@ impl Lexicon {
                 let (typed, replacement) =
                     rest.split_once('\t').ok_or(bad("shortcut needs a tab"))?;
                 let key = key_of(typed).ok_or(bad("shortcut source is not a word"))?;
-                let key = String::from_utf8(key).expect("ASCII key");
                 shortcuts
-                    .entry(key.into_boxed_str())
+                    .entry(key.into_boxed_slice())
                     .or_insert_with(|| (replacement.into(), 0))
                     .1 |= language;
                 continue;
@@ -194,7 +214,7 @@ impl Lexicon {
     #[allow(clippy::type_complexity)]
     fn build(
         entries: Vec<(Vec<u8>, &str, u8, bool, Languages)>,
-        shortcuts: HashMap<Box<str>, (Box<str>, Languages)>,
+        shortcuts: Shortcuts,
     ) -> Result<Self, LoadError> {
         let mut nodes = vec![Node {
             first_child: NONE,
@@ -354,7 +374,6 @@ impl Lexicon {
     /// A whitelist correction for this lowercase key, and the languages
     /// that make it.
     pub fn shortcut(&self, key: &[u8]) -> Option<(&str, Languages)> {
-        let key = std::str::from_utf8(key).ok()?;
         self.shortcuts
             .get(key)
             .map(|(value, languages)| (&**value, *languages))
@@ -403,6 +422,8 @@ mod tests {
         assert_eq!(key_of("PERCHÉ").as_deref(), Some(&b"perche"[..]));
         assert!(lexicon.contains_key(b"citta"));
         assert_eq!(key_of("straße"), None);
+        assert_eq!(key_of("Объём"), key_of("обьем"));
+        assert_ne!(key_of("мой"), key_of("мои"));
     }
 
     #[test]

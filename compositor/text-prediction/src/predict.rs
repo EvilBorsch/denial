@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::layout::{KeyboardLayout, Point};
-use crate::lexicon::{Lexicon, NONE, ROOT, key_of};
+use crate::lexicon::{CYRILLIC, Lexicon, NONE, ROOT, key_of};
 use crate::tuning::Tuning;
 
 /// What a keyboard has typed of the current word: its text, and where each
@@ -114,7 +114,9 @@ fn has_capitals(word: &str) -> bool {
 
 /// `typed` spells `word`: the same letters and accents, with every capital
 /// of `word` typed as one. "hello" spells "hello" and "Hello" does too, but
-/// "monday" does not spell "Monday", nor "esi" "ESI".
+/// "monday" does not spell "Monday", nor "esi" "ESI". Russian writes "ё" as
+/// "е" too, and a list may have either: "еще" spells "ещё" and "щёлкнул"
+/// spells "щелкнул".
 fn spells(typed: &str, word: &str) -> bool {
     let mut typed = typed.chars();
     let mut word = word.chars();
@@ -122,7 +124,12 @@ fn spells(typed: &str, word: &str) -> bool {
         match (typed.next(), word.next()) {
             (None, None) => return true,
             (Some(t), Some(w)) => {
-                let same = t == w || t.to_lowercase().eq(w.to_lowercase());
+                let same = t == w
+                    || t.to_lowercase().eq(w.to_lowercase())
+                    || matches!(
+                        (t, w),
+                        ('е' | 'Е', 'ё') | ('Е', 'Ё') | ('ё' | 'Ё', 'е') | ('Ё', 'Е')
+                    );
                 if !same || (w.is_uppercase() && !t.is_uppercase()) {
                     return false;
                 }
@@ -132,20 +139,22 @@ fn spells(typed: &str, word: &str) -> bool {
     }
 }
 
-const SYMBOLS: usize = 27;
+/// The Latin letters, the apostrophe and the 32 Cyrillic key bytes.
+const SYMBOLS: usize = 27 + 32;
 
 fn symbol(byte: u8) -> usize {
     match byte {
         b'a'..=b'z' => usize::from(byte - b'a'),
+        CYRILLIC.. => 27 + usize::from(byte - CYRILLIC),
         _ => 26,
     }
 }
 
 fn symbol_byte(index: usize) -> u8 {
-    if index < 26 {
-        b'a' + index as u8
-    } else {
-        b'\''
+    match index {
+        0..=25 => b'a' + index as u8,
+        26 => b'\'',
+        _ => CYRILLIC + (index - 27) as u8,
     }
 }
 
@@ -276,6 +285,9 @@ impl Predictor {
                     let target = symbol_byte(symbol_index);
                     if target == byte {
                         *cost = 0.0;
+                    } else if (target >= CYRILLIC) != (byte >= CYRILLIC) {
+                        // No layout holds both alphabets.
+                        *cost = f32::INFINITY;
                     } else if let (Some(from), Some(to)) = (from, self.layout.center(target)) {
                         let distance = from.distance(to) / pitch;
                         *cost = (t.sub_base + t.sub_scale * distance).clamp(t.sub_min, t.sub_max);
