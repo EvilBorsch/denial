@@ -154,6 +154,8 @@ struct SessionState<I, C, S> {
     active: Option<I>,
     activation_serial: u64,
     touch_before_registration: bool,
+    /// Whether an editor has answered the last touch at the screen's edge.
+    edge_touch_answered: bool,
     had_selection: bool,
     selection_serial: u64,
 }
@@ -166,6 +168,7 @@ impl<I, C, S> Default for SessionState<I, C, S> {
             active: None,
             activation_serial: 0,
             touch_before_registration: false,
+            edge_touch_answered: false,
             had_selection: false,
             selection_serial: 0,
         }
@@ -216,6 +219,7 @@ where
 
         self.active = None;
         self.touch_before_registration = false;
+        self.edge_touch_answered = false;
         self.had_selection = false;
         let mut transition = FocusTransition::default();
         for instance in &mut self.instances {
@@ -329,6 +333,7 @@ where
             if instance.input_panel_visible_hint != Some(visible) {
                 instance.input_panel_visible_hint = Some(visible);
             }
+            self.edge_touch_answered |= visible;
             let touch_authorized = visible && instance.touch_authorized;
             if visible && touch_authorized {
                 instance.touch_dismissed = false;
@@ -362,13 +367,9 @@ where
         }
         // GTK может создать объект text-input только в ответ на первое касание поля.
         self.touch_before_registration = self.focus.is_some() && !has_protocol_endpoint;
-        has_protocol_endpoint
-    }
-
-    /// A terminal (foot) enables its editor once, when it takes the keyboard,
-    /// takes keys anywhere on its surface and sends nothing on a tap: the tap
-    /// itself shows the panel.
-    fn show_terminal_panel(&mut self) {
+        // A terminal (foot) enables its editor once, when it takes the
+        // keyboard, takes keys anywhere on its surface and sends nothing on a
+        // tap: the tap itself shows the panel.
         if let Some(active) = self.active.as_ref()
             && let Some(instance) = self.instances.iter_mut().find(|instance| {
                 &instance.id == active
@@ -382,6 +383,32 @@ where
             instance.touch_dismissed = false;
             self.activation_serial = self.activation_serial.wrapping_add(1);
         }
+        has_protocol_endpoint
+    }
+
+    /// A touch at the screen's edge may still become a swipe for the shell,
+    /// while the editor may answer as soon as it lands (VTE does): the panel
+    /// waits for `confirm_edge_touch`.
+    fn begin_edge_touch(&mut self) {
+        self.edge_touch_answered = false;
+    }
+
+    /// The touch at the edge is no swipe: it works as any other, for an answer
+    /// that has come already as well.
+    fn confirm_edge_touch(&mut self) -> bool {
+        let has_protocol_endpoint = self.begin_touch_authorization();
+        if self.edge_touch_answered
+            && let Some(active) = self.active.as_ref()
+            && let Some(instance) = self
+                .instances
+                .iter_mut()
+                .find(|instance| &instance.id == active)
+            && mem::take(&mut instance.touch_authorized)
+        {
+            instance.touch_dismissed = false;
+            self.activation_serial = self.activation_serial.wrapping_add(1);
+        }
+        has_protocol_endpoint
     }
 
     fn dismiss_touch_authorization(&mut self) {
@@ -410,6 +437,7 @@ where
             || pending.surrounding.is_some()
             || pending.content_type.is_some()
             || pending.cursor_rectangle.is_some();
+        self.edge_touch_answered |= editor_engaged;
         match pending.enabled {
             Some(true) => {
                 if self.active.as_ref().is_some_and(|active| active != id) {
@@ -961,21 +989,16 @@ impl TextInputManager {
     /// reopen. Clients with no text-input protocol endpoint use the focused
     /// seat fallback, which is required for terminals and Xwayland apps.
     pub(super) fn note_client_touch(&mut self) {
-        self.authorize_client_touch();
-        self.show_panel_for_client_touch();
+        let protocol_available = self.sessions.begin_touch_authorization();
+        self.broker.note_client_touch(protocol_available);
     }
 
-    /// Lets the touched client's editors ask for the keyboard.
-    pub(super) fn authorize_client_touch(&mut self) {
-        self.sessions.begin_touch_authorization();
+    pub(super) fn note_edge_touch(&mut self) {
+        self.sessions.begin_edge_touch();
     }
 
-    /// Shows the panel to a terminal and to a client without the protocol,
-    /// which get it from the touch itself. A touch at the screen's edge comes
-    /// here once it is no swipe for the shell.
-    pub(super) fn show_panel_for_client_touch(&mut self) {
-        self.sessions.show_terminal_panel();
-        let protocol_available = self.sessions.instances.iter().any(|instance| instance.entered);
+    pub(super) fn confirm_edge_touch(&mut self) {
+        let protocol_available = self.sessions.confirm_edge_touch();
         self.broker.note_client_touch(protocol_available);
     }
 
@@ -1924,14 +1947,53 @@ mod tests {
         sessions.request_enablement(&1, true);
         sessions.set_content_type(&1, 0, ContentPurpose::Terminal as u32);
         sessions.commit(&1);
+        assert!(sessions.instances[0].touch_dismissed);
         let serial = sessions.activation_serial;
         assert!(sessions.begin_touch_authorization());
-        // The touch may still become the shell's swipe from the edge.
-        assert!(sessions.instances[0].touch_dismissed);
-        assert_eq!(sessions.activation_serial, serial);
-        sessions.show_terminal_panel();
         assert!(!sessions.instances[0].touch_dismissed);
         assert_eq!(sessions.activation_serial, serial.wrapping_add(1));
+    }
+
+    #[test]
+    fn a_terminal_that_answers_an_edge_touch_at_once_gets_the_panel_only_for_a_tap() {
+        let mut sessions = focused();
+        sessions.request_enablement(&1, true);
+        sessions.set_content_type(&1, 0, ContentPurpose::Terminal as u32);
+        sessions.commit(&1);
+        let serial = sessions.activation_serial;
+
+        // VTE sends its state on touch down; the finger may be swiping home.
+        sessions.begin_edge_touch();
+        sessions.set_content_type(&1, 0, ContentPurpose::Terminal as u32);
+        sessions.commit(&1);
+        assert!(sessions.instances[0].touch_dismissed);
+        assert_eq!(sessions.activation_serial, serial);
+
+        // The same touch lifted in place.
+        assert!(sessions.confirm_edge_touch());
+        assert!(!sessions.instances[0].touch_dismissed);
+        assert_eq!(sessions.activation_serial, serial.wrapping_add(1));
+    }
+
+    #[test]
+    fn a_tap_at_the_edge_opens_the_panel_for_a_field_whenever_it_answers() {
+        // The field takes the focus on touch down.
+        let mut sessions = focused();
+        sessions.begin_edge_touch();
+        enable(&mut sessions);
+        assert!(sessions.instances[0].touch_dismissed);
+        sessions.confirm_edge_touch();
+        assert!(!sessions.instances[0].touch_dismissed);
+        assert_eq!(sessions.activation_serial, 1);
+
+        // The field takes it on touch up, as GTK entries do.
+        let mut sessions = focused();
+        sessions.begin_edge_touch();
+        sessions.confirm_edge_touch();
+        assert!(sessions.instances[0].touch_dismissed);
+        enable(&mut sessions);
+        assert!(!sessions.instances[0].touch_dismissed);
+        assert_eq!(sessions.activation_serial, 1);
     }
 
     #[test]
@@ -1942,7 +2004,6 @@ mod tests {
         sessions.commit(&1);
         let serial = sessions.activation_serial;
         assert!(sessions.begin_touch_authorization());
-        sessions.show_terminal_panel();
         assert!(sessions.instances[0].touch_dismissed);
         assert_eq!(sessions.activation_serial, serial);
     }

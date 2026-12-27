@@ -247,7 +247,7 @@ fn claim_edge_swipe(
             EdgeSwipeDecision::Pending => return false,
             EdgeSwipeDecision::Release => {
                 frontend.edge_swipe_candidates.remove(&slot);
-                frontend.text_input.show_panel_for_client_touch();
+                frontend.text_input.confirm_edge_touch();
                 return false;
             }
             EdgeSwipeDecision::Claim => candidate,
@@ -586,9 +586,10 @@ pub(super) fn process_flutter_input_event(
                                 touch_event.time().micros(),
                             )
                         });
-                        frontend.text_input.authorize_client_touch();
-                        if candidate.is_none() {
-                            frontend.text_input.show_panel_for_client_touch();
+                        if candidate.is_some() {
+                            frontend.text_input.note_edge_touch();
+                        } else {
+                            frontend.text_input.note_client_touch();
                         }
                         candidate
                     };
@@ -753,7 +754,7 @@ pub(super) fn process_flutter_input_event(
             if frontend.edge_swipe_candidates.remove(&slot).is_some()
                 && frontend.client_touch_routes.contains_key(&slot)
             {
-                frontend.text_input.show_panel_for_client_touch();
+                frontend.text_input.confirm_edge_touch();
             }
             if let Some(drag) = state.frontend_mut().touch_dividers.release(slot) {
                 end_touch_divider(state, drag);
