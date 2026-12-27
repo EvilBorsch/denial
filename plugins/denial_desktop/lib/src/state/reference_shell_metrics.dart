@@ -21,11 +21,25 @@ class ReferenceShellMetrics {
 
   /// Upward drag over which the home pill rises to its full lift.
   static const double gesturePillLiftTravel = 280.0;
+
+  /// The bottom edge over an app: a swipe up from anywhere along it is the
+  /// home pill's, or brings back the pills that stepped aside for a
+  /// full-screen app. A scroll that starts any higher stays with the app.
+  static const double bottomEdgeHeight = 24.0;
+
+  /// How much farther in than the compositor's edge regions the shell takes
+  /// the start of a swipe. The compositor hands a swipe over 12 pixels in, and
+  /// Flutter's resampler puts its start where the finger is at the next frame:
+  /// a fast flick is this far by then.
+  static const double claimedSwipeTravel = 48.0;
   static const double edgePanelGestureWidth = 220.0;
 
-  /// The keyboard's pill, and the width of its swipe area under it.
+  /// The keyboard's pill, and the area a swipe on it may start in: the
+  /// pill's own, whose touches are all the shell's, and a thumb's size over
+  /// the phone's apps, which keep the taps around the pill.
   static const double edgePanelPillWidth = 48.0;
-  static const double edgePanelGestureHeight = 28.0;
+  static const Size edgePanelGestureSize = Size(48.0, 28.0);
+  static const Size edgePanelAppGestureSize = Size(96.0, 52.0);
 
   /// From the view's bottom edge to the middle of the home pill, whose line
   /// the keyboard's pill shares.
@@ -59,6 +73,10 @@ class ReferenceShellMetrics {
   static const double quickSettingsPanelHeight = 488.0;
   static const double quickSettingsDragDistance = quickSettingsPanelHeight;
 
+  /// How far the finger pulls the shade down before letting go opens it:
+  /// with the touch slop before it about 20 mm on the tablet.
+  static const double quickSettingsOpenTravel = 108.0;
+
   /// ColorOS-style split shades occupy the complete output while their
   /// internal controls and notification list keep their own safe-area insets.
   static double quickSettingsPanelExtent(Size viewSize) =>
@@ -81,39 +99,32 @@ class ReferenceShellMetrics {
     return Rect.fromLTWH(left, top, width, gestureKeyboardHitHeight);
   }
 
-  /// Where the keyboard's swipe starts: right under its pill and as wide as
-  /// it. The pill sits in the middle of the bottom edge's right part, never
-  /// over the home swipe's area: on a narrow view (a phone at a large scale)
-  /// the two would overlap, and a swipe meant for the app switcher would
-  /// open the keyboard. A swipe beside the pill stays with the app.
-  static Rect edgePanelGestureRect(Size viewSize) {
-    final width = edgePanelGestureWidth.clamp(0.0, viewSize.width);
-    final left = math.max(viewSize.width - width, gestureRect(viewSize).right);
-    final centre = (left + viewSize.width) / 2.0;
-    final pill = math.min(edgePanelPillWidth, viewSize.width - left);
-    final top = viewSize.height - edgePanelGestureHeight - gestureBottomInset;
-    return Rect.fromLTRB(
-      centre - pill / 2.0,
-      top,
-      centre + pill / 2.0,
-      top + edgePanelGestureHeight,
+  /// Where the keyboard's swipe starts: around its pill, [area] large. The
+  /// pill sits in the middle of the bottom edge's right part, never over the
+  /// home swipe's area: on a narrow view (a phone at a large scale) the two
+  /// would overlap, and a swipe meant for the app switcher would open the
+  /// keyboard.
+  static Rect edgePanelGestureRect(
+    Size viewSize, {
+    Size area = edgePanelGestureSize,
+  }) {
+    final part = edgePanelGestureWidth.clamp(0.0, viewSize.width);
+    final left = math.max(viewSize.width - part, gestureRect(viewSize).right);
+    final width = math.min(area.width, viewSize.width - left);
+    return Rect.fromLTWH(
+      (left + viewSize.width - width) / 2,
+      viewSize.height - area.height - gestureBottomInset,
+      width,
+      area.height,
     );
   }
 
-  /// Where a swipe up brings back the gesture pills that stepped aside for a
-  /// full-screen app: the pills' line along the bottom edge, from the home
-  /// pill's area to the keyboard's pill, as thin as the keyboard's swipe area
-  /// so the app keeps more of its bottom.
-  static Rect tuckedPillsRect(Size viewSize) {
-    final home = gestureRect(viewSize);
-    final keyboard = edgePanelGestureRect(viewSize);
-    return Rect.fromLTRB(
-      home.left,
-      keyboard.top,
-      math.max(home.right, keyboard.right),
-      keyboard.bottom,
-    );
-  }
+  static Rect bottomEdgeRect(Size viewSize) => Rect.fromLTWH(
+    0,
+    viewSize.height - bottomEdgeHeight,
+    viewSize.width,
+    bottomEdgeHeight,
+  );
 
   /// From here on the keyboard splits in two halves, unless the user keeps
   /// it whole (`osk.split`): two thumbs holding the view at its sides reach

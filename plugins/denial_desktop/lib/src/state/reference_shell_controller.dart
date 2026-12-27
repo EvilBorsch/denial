@@ -380,7 +380,6 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   static const double _gestureAxisLockRatio = 1.18;
   static const double _switchDistance = 82.0;
   static const double _switchFlickVelocity = 720.0;
-  static const double _quickSettingsOpenDistance = 126.0;
   static const double _quickSettingsFlickVelocity = 520.0;
   static const double _edgePanelFlickVelocity = 400.0;
   static const Duration _launchRequestTimeout = Duration(seconds: 15);
@@ -462,6 +461,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
   int _nextLaunchRequestId = 1;
   Timer? _launchRequestTimer;
   Timer? _appSwitchOrderTimer;
+
   /// The lock screen's password panel shows and hides the software keyboard
   /// itself; see [setLockScreenKeyboardOwner].
   bool _lockScreenOwnsKeyboard = false;
@@ -2009,7 +2009,7 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     }
   }
 
-  void endQuickSettingsDrag(double velocity) {
+  void endQuickSettingsDrag(double velocity, {required Size viewSize}) {
     final drag = state.quickSettingsVisible && !_quickSettingsDragMoved
         ? ReferenceShellMetrics.quickSettingsDragDistance
         : _quickSettingsDrag.value *
@@ -2019,7 +2019,9 @@ class ReferenceShellController extends Notifier<ReferenceShellState>
     final shouldOpen =
         !flickClose &&
         ((_quickSettingsDragStartedOpen && !_quickSettingsDragMoved) ||
-            drag >= _quickSettingsOpenDistance ||
+            drag >=
+                ReferenceShellMetrics.quickSettingsOpenTravel *
+                    ReferenceShellMetrics.quickSettingsDragScale(viewSize) ||
             flickOpen);
     _quickSettingsDragStartedOpen = false;
     _quickSettingsDragMoved = false;

@@ -1,4 +1,5 @@
 import 'package:denial_desktop/src/state/osk_shape.dart';
+import 'package:denial_desktop/src/state/reference_input_layout_coordinator.dart';
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 import 'package:denial_desktop/src/state/reference_shell_state.dart';
@@ -94,6 +95,9 @@ class _MobileBackGestureLayerState extends ConsumerState<MobileBackGestureLayer>
                 )
           : null,
     );
+    final travel = widget.onBack == null && ref.watch(appTakesEdgesProvider)
+        ? ReferenceShellMetrics.claimedSwipeTravel
+        : 0.0;
     final edge = _edge;
 
     return Stack(
@@ -106,8 +110,14 @@ class _MobileBackGestureLayerState extends ConsumerState<MobileBackGestureLayer>
           child: Stack(
             fit: StackFit.expand,
             children: [
-              _strip(strips.left, InputEdge.left),
-              _strip(strips.right, InputEdge.right),
+              _strip(
+                EdgeInsets.only(right: travel).inflateRect(strips.left),
+                InputEdge.left,
+              ),
+              _strip(
+                EdgeInsets.only(left: travel).inflateRect(strips.right),
+                InputEdge.right,
+              ),
             ],
           ),
         ),

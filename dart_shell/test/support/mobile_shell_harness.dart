@@ -44,11 +44,13 @@ DenialWindow phoneWindow(
   int? splitPartner,
   double splitRatio = 0,
   int? transientParent,
+  bool fullscreen = false,
 }) {
   final frame = geometry ?? const Rect.fromLTWH(0, 48, 1357, 912);
   return DenialWindow(
     objectId: id,
     objectKind: 'xdg_toplevel',
+    fullscreen: fullscreen,
     surfaceId: id + 100,
     windowId: id + 200,
     textureId: id + 300,
@@ -137,6 +139,12 @@ class MobileShellBridge extends DenialBridge {
   List<DenialWindow> windows = const [];
   int _sequence = 0;
   final requests = <String>[];
+
+  /// The windows sent the Back key.
+  final backs = <int>[];
+
+  @override
+  void navigateBack(DenialWindow window) => backs.add(window.objectId);
 
   /// The compositor publishes [next] as its windows.
   void publish(List<DenialWindow> next) {

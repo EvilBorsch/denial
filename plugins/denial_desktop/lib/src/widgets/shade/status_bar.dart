@@ -394,7 +394,10 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
             return;
           }
           final pushedAway = _travel < 0 && !_isShadeActive();
-          controller.endQuickSettingsDrag(details.primaryVelocity ?? 0.0);
+          controller.endQuickSettingsDrag(
+            details.primaryVelocity ?? 0.0,
+            viewSize: MediaQuery.sizeOf(context),
+          );
           if (pushedAway) {
             controller.tuckStatusBar();
           } else {
@@ -406,7 +409,10 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
             _revealing = false;
             return;
           }
-          controller.endQuickSettingsDrag(0.0);
+          controller.endQuickSettingsDrag(
+            0.0,
+            viewSize: MediaQuery.sizeOf(context),
+          );
           controller.holdStatusBar(false);
         },
         // A clock or battery change repaints only the status bar; sharing a

@@ -184,6 +184,7 @@ class ShellOskPanel extends StatefulWidget {
     this.autocorrect = true,
     this.showKeyPopup = true,
     this.split = true,
+    this.numberPad = true,
     this.height = 1.0,
     this.textInputState,
     this.textInputStates,
@@ -240,6 +241,9 @@ class ShellOskPanel extends StatefulWidget {
   /// A panel wide enough for it splits in two halves
   /// ([ReferenceShellMetrics.oskSplit]); without it the panel stays whole.
   final bool split;
+
+  /// A split panel shows a number pad between its halves where it fits.
+  final bool numberPad;
 
   /// The keys' height against the tuned one, as the panel around them.
   final double height;
@@ -1788,6 +1792,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
                 keyGap: keyGap,
                 rowGap: rowGap,
                 rowHeight: rowHeight,
+                numberPad: widget.numberPad,
                 touchpad: widget.touchpad != null,
               )
             : _OskGeometry.layout(
@@ -2141,7 +2146,7 @@ class _OskGeometry {
     [_leftKey, _downKey, _rightKey],
   ];
 
-  /// Beside the left half, the number pad, over all the rows.
+  /// On the left half's side, the number pad, over all the rows.
   static const _splitNumpad = [
     [
       _OskKeySpec.text('7', part: 3),
@@ -2162,9 +2167,10 @@ class _OskGeometry {
   ];
 
   /// The board in two halves, one under each thumb, [columns] letters wide
-  /// together. Between them: the number pad beside the left half where it
-  /// fits, beside the right half the shortcut keys, with the suggestions
-  /// over them, and with [touchpad] a touchpad between the two.
+  /// together. Between them: with [numberPad] the number pad on the left
+  /// half's side where it fits, beside the right half the shortcut keys,
+  /// with the suggestions over them, and with [touchpad] a touchpad between
+  /// the two.
   /// The board is laid out whole at the halves' pitch, then its right half
   /// moves right: each half keeps the unsplit stagger, and [unsplit] takes
   /// a point back by moving it back. A key whose middle is on the seam goes
@@ -2177,6 +2183,7 @@ class _OskGeometry {
     required double keyGap,
     required double rowGap,
     required double rowHeight,
+    required bool numberPad,
     bool touchpad = false,
   }) {
     final inner = size.width - padding.horizontal;
@@ -2205,6 +2212,58 @@ class _OskGeometry {
     final middleLeft = seam + pitch / 2 + keyGap / 2;
     final middleRight = seam + shift - keyGap / 2;
 
+    final room = math.max(0.0, middleRight - middleLeft);
+    // What the middle holds, in this order while it has the room: the
+    // shortcut keys up to the right half, the touchpad, the number pad on
+    // the left half's side, a wider gap between each.
+    final between = keyGap * 3;
+    double blockWidth(double key) => key * 3 + keyGap * 2;
+    double keyFor(int blocks, bool pad) => math.min(
+      pitch - keyGap,
+      (room -
+              between * (blocks - 1) -
+              (pad ? _splitTouchpadMin + between : 0) -
+              keyGap * 2 * blocks) /
+          (blocks * 3),
+    );
+    var key = keyFor(1, false);
+    var hasTouchpad = false;
+    if (touchpad && keyFor(1, true) >= _splitNumpadKeyMin) {
+      hasTouchpad = true;
+      key = keyFor(1, true);
+    }
+    final numpad = numberPad && keyFor(2, hasTouchpad) >= _splitNumpadKeyMin;
+    if (numpad) key = keyFor(2, hasTouchpad);
+    key = math.max(0.0, key);
+    final arrowsLeft = middleRight - blockWidth(key);
+    // The pad stands clear of the letters, a key's width where half of the
+    // room left over is enough for it.
+    final spare =
+        room -
+        blockWidth(key) * 2 -
+        between -
+        (hasTouchpad ? _splitTouchpadMin + between : 0);
+    final numpadLeft = middleLeft + (spare / 2).clamp(0.0, pitch);
+    final numpadRight = numpadLeft + blockWidth(key);
+    final stripLeft =
+        middleRight -
+        (hasTouchpad
+            ? blockWidth(key)
+            : math.max(
+                blockWidth(key),
+                math.min(
+                  _splitStripWidth,
+                  middleRight -
+                      (numpad ? (numpadRight + arrowsLeft) / 2 : middleLeft),
+                ),
+              ));
+    // Touches between the letters and what stands next to them go to the
+    // nearer, if it is within a key's width: without the number pad the
+    // middle can be empty.
+    final lettersReach = hasTouchpad
+        ? middleLeft
+        : math.min((middleLeft + stripLeft) / 2, middleLeft + pitch);
+
     /// [rects] across from [left] to [right], each reaching to the middle
     /// of the gap to the next.
     List<_PlacedKey> place(
@@ -2232,9 +2291,12 @@ class _OskGeometry {
 
     final rows = <List<_PlacedKey>>[];
     final edges = <({double bottom, double leftEnd, double rightStart})>[];
+    // How far the left half's touches reach in each row.
+    final reaches = <double>[];
     for (final row in whole.rows) {
       if (row.isEmpty) {
         rows.add(const []);
+        reaches.add(lettersReach);
         continue;
       }
       final left = <(_OskKeySpec, Rect)>[];
@@ -2282,54 +2344,26 @@ class _OskGeometry {
         }
       }
       final band = row.first.hit;
+      final leftEnd = left.isEmpty ? seam : left.last.$2.right;
+      final reach = numpad ? (leftEnd + numpadLeft) / 2 : lettersReach;
+      reaches.add(reach);
       rows.add([
-        ...place(left, band, left: 0, right: middleLeft),
+        ...place(left, band, left: 0, right: reach),
         ...place(right, band, left: middleRight, right: size.width),
       ]);
       edges.add((
         bottom: band.bottom,
-        leftEnd: left.isEmpty ? seam : left.last.$2.right,
+        leftEnd: leftEnd,
         rightStart: right.isEmpty ? seam + shift : right.first.$2.left,
       ));
     }
 
-    final room = math.max(0.0, middleRight - middleLeft);
-    // What the middle holds, in this order while it has the room: the
-    // shortcut keys up to the right half, the touchpad, the number pad from
-    // the left half, a wider gap between each.
-    final between = keyGap * 3;
-    double blockWidth(double key) => key * 3 + keyGap * 2;
-    double keyFor(int blocks, bool pad) => math.min(
-      pitch - keyGap,
-      (room -
-              between * (blocks - 1) -
-              (pad ? _splitTouchpadMin + between : 0) -
-              keyGap * 2 * blocks) /
-          (blocks * 3),
-    );
-    var key = keyFor(1, false);
-    var hasTouchpad = false;
-    if (touchpad && keyFor(1, true) >= _splitNumpadKeyMin) {
-      hasTouchpad = true;
-      key = keyFor(1, true);
-    }
-    final numpad = keyFor(2, hasTouchpad) >= _splitNumpadKeyMin;
-    if (numpad) key = keyFor(2, hasTouchpad);
-    key = math.max(0.0, key);
-    final numpadRight = middleLeft + blockWidth(key);
-    final arrowsLeft = middleRight - blockWidth(key);
-    final reach = numpad ? (numpadRight + arrowsLeft) / 2 : middleLeft;
+    final arrowsReach = numpad
+        ? (numpadRight + arrowsLeft) / 2
+        : math.max(lettersReach, arrowsLeft - pitch);
     final drawn = whole.rows.where((row) => row.isNotEmpty).toList();
     final top = drawn.isEmpty ? 0.0 : drawn.first.first.rect.top;
     final bottom = drawn.isEmpty ? 0.0 : drawn.last.first.rect.bottom;
-    final stripLeft =
-        middleRight -
-        (hasTouchpad
-            ? blockWidth(key)
-            : math.max(
-                blockWidth(key),
-                math.min(_splitStripWidth, middleRight - reach),
-              ));
     final strip = drawn.isEmpty
         ? Rect.zero
         : Rect.fromLTRB(
@@ -2351,7 +2385,7 @@ class _OskGeometry {
     void placeBlock(
       List<List<_OskKeySpec>> keys,
       double left,
-      double hitLeft,
+      double Function(int row) hitLeft,
       double hitRight,
     ) {
       final first = math.max(0, whole.rows.length - keys.length);
@@ -2370,7 +2404,7 @@ class _OskGeometry {
             keyGap: keyGap,
             // The top row's touches stop at the suggestions.
             hit: Rect.fromLTRB(
-              hitLeft,
+              hitLeft(index),
               band.top,
               index == 0 ? math.min(hitRight, strip.left) : hitRight,
               band.bottom,
@@ -2384,15 +2418,15 @@ class _OskGeometry {
     if (numpad) {
       placeBlock(
         _splitNumpad,
-        middleLeft,
-        middleLeft,
-        hasTouchpad ? numpadRight + keyGap : reach,
+        numpadLeft,
+        (row) => reaches[row],
+        hasTouchpad ? numpadRight + keyGap : arrowsReach,
       );
     }
     placeBlock(
       _splitArrows,
       arrowsLeft,
-      hasTouchpad ? arrowsLeft - keyGap : reach,
+      (_) => hasTouchpad ? arrowsLeft - keyGap : arrowsReach,
       middleRight,
     );
 
