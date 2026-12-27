@@ -328,6 +328,9 @@ abstract final class _ContentType {
   static const purposeNormal = 0;
   static const purposeAlpha = 1;
   static const purposeName = 7;
+
+  /// A password and a PIN.
+  static const secretPurposes = {8, 9};
   static const numericPurposes = {2, 3, 4, 9};
 }
 
@@ -829,9 +832,10 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     final input = _input;
     return input != null &&
         input.active &&
-        input.contentHint &
-                (_ContentType.hintHidden | _ContentType.hintSensitive) !=
-            0;
+        (input.contentHint &
+                    (_ContentType.hintHidden | _ContentType.hintSensitive) !=
+                0 ||
+            _ContentType.secretPurposes.contains(input.contentPurpose));
   }
 
   /// Suggestions suit the editor, and no input method offers its own.

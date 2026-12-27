@@ -215,6 +215,18 @@ void main() {
     return container;
   }
 
+  Future<void> glide(WidgetTester tester, String from, String to) async {
+    final start = tester.getCenter(find.text(from));
+    final path = tester.getCenter(find.text(to)) - start;
+    final finger = await tester.startGesture(start);
+    for (var step = 0; step < 10; step += 1) {
+      await finger.moveBy(path / 10);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await finger.up();
+    await tester.pumpAndSettle();
+  }
+
   testWidgets(
     'multi-layout OSK globe key calls nextKeyboardLayout and switches to Russian',
     (tester) async {
@@ -328,24 +340,12 @@ void main() {
       addTearDown(bridge.close);
       final container = await mountOsk(tester, bridge);
 
-      Future<void> glide(String from, String to) async {
-        final start = tester.getCenter(find.text(from));
-        final path = tester.getCenter(find.text(to)) - start;
-        final finger = await tester.startGesture(start);
-        for (var step = 0; step < 10; step += 1) {
-          await finger.moveBy(path / 10);
-          await tester.pump(const Duration(milliseconds: 16));
-        }
-        await finger.up();
-        await tester.pumpAndSettle();
-      }
-
-      await glide('q', 'p');
+      await glide(tester, 'q', 'p');
       expect(bridge.swipePredictions, 1);
 
       bridge.nextKeyboardLayout();
       await tester.pumpAndSettle();
-      await glide('й', 'з');
+      await glide(tester, 'й', 'з');
       expect(bridge.swipePredictions, 1);
 
       final panel = container.read(referenceShellProvider.notifier);
@@ -354,7 +354,7 @@ void main() {
       bridge.predictionLanguages = ['en', 'ru'];
       panel.openEdgePanel();
       await tester.pumpAndSettle();
-      await glide('й', 'з');
+      await glide(tester, 'й', 'з');
       expect(bridge.swipePredictions, 2);
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -364,7 +364,8 @@ void main() {
   );
 
   testWidgets(
-    'the copied text is offered over a text field and never over a password',
+    'the copied text and glide typing are offered over a text field and never '
+    'over a password',
     (tester) async {
       final bridge = _FakeOskBridge(
         const DenialKeyboardConfiguration.defaults(),
@@ -398,8 +399,18 @@ void main() {
       // браузере (text-input-v3).
       await focus(hint: 0x40 | 0x80, purpose: 8);
       expect(find.text('ул. Садовая, дом 12'), findsNothing);
+      // Одно назначение password или pin, без признаков.
+      for (final purpose in [8, 9]) {
+        await focus(hint: 0, purpose: purpose);
+        expect(find.text('ул. Садовая, дом 12'), findsNothing);
+      }
+      await focus(hint: 0, purpose: 8);
+      await glide(tester, 'q', 'p');
+      expect(bridge.swipePredictions, 0);
       await focus(hint: 0, purpose: 0);
       expect(find.text('ул. Садовая, дом 12'), findsOneWidget);
+      await glide(tester, 'Q', 'P');
+      expect(bridge.swipePredictions, 1);
 
       await tester.pumpWidget(const SizedBox.shrink());
       container.dispose();
