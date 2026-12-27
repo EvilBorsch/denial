@@ -79,6 +79,34 @@ class _FakeOskBridge extends DenialBridge {
   );
   int nextKeyboardLayoutCalls = 0;
   int swipePredictions = 0;
+
+  /// Языки, слова которых есть у deniald. Пока сеанс заблокирован, на запросы
+  /// он не отвечает.
+  List<String>? predictionLanguages;
+
+  @override
+  void requestTextPrediction({
+    required int serial,
+    required String word,
+    required List<double> touchX,
+    required List<double> touchY,
+    bool manualCapital = false,
+  }) {
+    final languages = predictionLanguages;
+    if (languages == null) return;
+    scheduleMicrotask(
+      () => _predictions.add(
+        DenialTextPrediction(
+          serial: serial,
+          word: word,
+          correction: null,
+          suggestions: const [],
+          languages: languages,
+        ),
+      ),
+    );
+  }
+
   final typed = <String>[];
 
   @override
@@ -281,8 +309,8 @@ void main() {
   );
 
   testWidgets(
-    'a finger travelling over the letters writes a word in Latin and none in '
-    'Russian, which deniald has no swipe model for',
+    'a finger travelling over the letters writes a word in Latin, and in '
+    'Russian from the first showing after the session is unlocked',
     (tester) async {
       final bridge = _FakeOskBridge(
         const DenialKeyboardConfiguration(
@@ -319,6 +347,15 @@ void main() {
       await tester.pumpAndSettle();
       await glide('й', 'з');
       expect(bridge.swipePredictions, 1);
+
+      final panel = container.read(referenceShellProvider.notifier);
+      panel.closeEdgePanel();
+      await tester.pumpAndSettle();
+      bridge.predictionLanguages = ['en', 'ru'];
+      panel.openEdgePanel();
+      await tester.pumpAndSettle();
+      await glide('й', 'з');
+      expect(bridge.swipePredictions, 2);
 
       await tester.pumpWidget(const SizedBox.shrink());
       container.dispose();
