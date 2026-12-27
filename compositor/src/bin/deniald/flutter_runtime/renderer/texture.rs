@@ -1162,16 +1162,16 @@ impl ExternalTextureFrame {
         self.source.color()
     }
 
-    /// Whether the surface declared these pixels opaque: see
-    /// `ExternalTextureSource::opaque`.
-    pub(crate) fn set_opaque(&mut self, value: bool) {
+    /// How much of these pixels the surface declared opaque: see
+    /// `ExternalTextureSource::opaque_region`.
+    pub(crate) fn set_opaque(&mut self, value: OpaqueRegion) {
         match &mut self.source {
             ExternalTextureSource::Dmabuf { opaque, .. } => *opaque = value,
             ExternalTextureSource::Shm(frame) => frame.opaque = value,
         }
     }
 
-    pub(crate) fn with_opaque(mut self, value: bool) -> Self {
+    pub(crate) fn with_opaque(mut self, value: OpaqueRegion) -> Self {
         self.set_opaque(value);
         self
     }
@@ -1199,7 +1199,7 @@ impl ExternalTextureFrame {
                 revision,
                 feedback: None,
                 color: None,
-                opaque: false,
+                opaque: OpaqueRegion::None,
             },
             expects_sample,
             hidden: false,
@@ -1218,7 +1218,7 @@ impl ExternalTextureFrame {
                 revision,
                 feedback: None,
                 color: None,
-                opaque: false,
+                opaque: OpaqueRegion::None,
             },
             expects_sample: false,
             hidden: false,
@@ -1716,7 +1716,7 @@ mod cache_retirement_tests {
         let make_source = |dmabuf: Dmabuf,
                            revision: u64,
                            color: Option<Arc<crate::color_space::SurfaceColor>>,
-                           opaque: bool| {
+                           opaque: OpaqueRegion| {
             let shm = ShmTextureFrame::new_owned(1, 1, revision, vec![0, 0, 0, 255]).unwrap();
             let guard_ref = Arc::downgrade(&shm.rgba);
             let source = ExternalTextureSource::Dmabuf {
@@ -1734,7 +1734,7 @@ mod cache_retirement_tests {
         let interval = Duration::from_millis(16);
         let mut slot = ExternalTextureSlot::default();
         let dmabuf1 = make_dmabuf(64, 64, Fourcc::Argb8888, Modifier::Linear, DmabufFlags::empty());
-        let (src1, guard1_weak) = make_source(dmabuf1.clone(), 1, None, true);
+        let (src1, guard1_weak) = make_source(dmabuf1.clone(), 1, None, OpaqueRegion::Whole);
         assert!(slot.queue(src1, true, None, None, None, now));
         assert!(!slot.current_sampled);
         assert!(slot.match_direct_source(&dmabuf1, None).is_some());
@@ -1751,7 +1751,7 @@ mod cache_retirement_tests {
             presentation: denial_flutter_engine::ExternalTexturePresentation::default(),
             layer: None,
             color: None,
-            opaque: true,
+            opaque: OpaqueRegion::Whole,
             desktop_lut_generation: crate::output_color::desktop_lut_generation(),
             desktop_look_present: crate::output_color::desktop_look_present(),
             correction_enabled: crate::output_color::correction_enabled(),
@@ -1765,8 +1765,8 @@ mod cache_retirement_tests {
         // Queue a compatible successor DMA-BUF and a lookahead successor.
         let dmabuf2 = make_dmabuf(64, 64, Fourcc::Argb8888, Modifier::Linear, DmabufFlags::empty());
         let dmabuf3 = make_dmabuf(64, 64, Fourcc::Argb8888, Modifier::Linear, DmabufFlags::empty());
-        let (src2, guard2_weak) = make_source(dmabuf2.clone(), 2, None, true);
-        let (src3, _guard3_weak) = make_source(dmabuf3.clone(), 3, None, true);
+        let (src2, guard2_weak) = make_source(dmabuf2.clone(), 2, None, OpaqueRegion::Whole);
+        let (src3, _guard3_weak) = make_source(dmabuf3.clone(), 3, None, OpaqueRegion::Whole);
         assert!(slot.queue(src2, true, None, None, None, now + interval));
         assert!(slot.queue(src3, true, None, None, None, now + interval * 2));
 
@@ -1800,7 +1800,7 @@ mod cache_retirement_tests {
 
         // Format mismatch -> fallback without mutating queued state.
         let wrong_fourcc = make_dmabuf(64, 64, Fourcc::Xrgb8888, Modifier::Linear, DmabufFlags::empty());
-        let (bad_fmt, _) = make_source(wrong_fourcc, 4, None, true);
+        let (bad_fmt, _) = make_source(wrong_fourcc, 4, None, OpaqueRegion::Whole);
         assert!(slot.queue(bad_fmt, true, None, None, None, now + interval * 3));
         assert!(slot.try_consume_bypass(&baseline, interval).is_none());
         assert!(slot.has_queued());
@@ -1808,37 +1808,37 @@ mod cache_retirement_tests {
 
         // Size mismatch -> fallback.
         let mut slot_size = ExternalTextureSlot::default();
-        let (s1, _) = make_source(dmabuf1.clone(), 1, None, true);
+        let (s1, _) = make_source(dmabuf1.clone(), 1, None, OpaqueRegion::Whole);
         assert!(slot_size.queue(s1, true, None, None, None, now));
         slot_size.mark_sampled(1);
         let wrong_size = make_dmabuf(128, 64, Fourcc::Argb8888, Modifier::Linear, DmabufFlags::empty());
-        let (s2, _) = make_source(wrong_size, 2, None, true);
+        let (s2, _) = make_source(wrong_size, 2, None, OpaqueRegion::Whole);
         assert!(slot_size.queue(s2, true, None, None, None, now + interval));
         assert!(slot_size.try_consume_bypass(&baseline, interval).is_none());
 
         // Modifier mismatch -> fallback.
         let mut slot_mod = ExternalTextureSlot::default();
-        let (m1, _) = make_source(dmabuf1.clone(), 1, None, true);
+        let (m1, _) = make_source(dmabuf1.clone(), 1, None, OpaqueRegion::Whole);
         assert!(slot_mod.queue(m1, true, None, None, None, now));
         slot_mod.mark_sampled(1);
         let wrong_mod = make_dmabuf(64, 64, Fourcc::Argb8888, Modifier::Invalid, DmabufFlags::empty());
-        let (m2, _) = make_source(wrong_mod, 2, None, true);
+        let (m2, _) = make_source(wrong_mod, 2, None, OpaqueRegion::Whole);
         assert!(slot_mod.queue(m2, true, None, None, None, now + interval));
         assert!(slot_mod.try_consume_bypass(&baseline, interval).is_none());
 
         // Y-inverted buffer -> fallback.
         let mut slot_inv = ExternalTextureSlot::default();
-        let (i1, _) = make_source(dmabuf1.clone(), 1, None, true);
+        let (i1, _) = make_source(dmabuf1.clone(), 1, None, OpaqueRegion::Whole);
         assert!(slot_inv.queue(i1, true, None, None, None, now));
         slot_inv.mark_sampled(1);
         let inverted = make_dmabuf(64, 64, Fourcc::Argb8888, Modifier::Linear, DmabufFlags::Y_INVERT);
-        let (i2, _) = make_source(inverted, 2, None, true);
+        let (i2, _) = make_source(inverted, 2, None, OpaqueRegion::Whole);
         assert!(slot_inv.queue(i2, true, None, None, None, now + interval));
         assert!(slot_inv.try_consume_bypass(&baseline, interval).is_none());
 
         // Color space change -> fallback.
         let mut slot_color = ExternalTextureSlot::default();
-        let (c1, _) = make_source(dmabuf1.clone(), 1, None, true);
+        let (c1, _) = make_source(dmabuf1.clone(), 1, None, OpaqueRegion::Whole);
         assert!(slot_color.queue(c1, true, None, None, None, now));
         slot_color.mark_sampled(1);
         let ycbcr_color = Some(Arc::new(crate::color_space::SurfaceColor {
@@ -1846,25 +1846,25 @@ mod cache_retirement_tests {
             alpha: Default::default(),
             ycbcr: Some((2, 2)),
         }));
-        let (c2, _) = make_source(dmabuf2.clone(), 2, ycbcr_color, true);
+        let (c2, _) = make_source(dmabuf2.clone(), 2, ycbcr_color, OpaqueRegion::Whole);
         assert!(slot_color.queue(c2, true, None, None, None, now + interval));
         assert!(slot_color.try_consume_bypass(&baseline, interval).is_none());
 
         // Opaque flag change -> fallback.
         let mut slot_opaque = ExternalTextureSlot::default();
-        let (o1, _) = make_source(dmabuf1.clone(), 1, None, true);
+        let (o1, _) = make_source(dmabuf1.clone(), 1, None, OpaqueRegion::Whole);
         assert!(slot_opaque.queue(o1, true, None, None, None, now));
         slot_opaque.mark_sampled(1);
-        let (o2, _) = make_source(dmabuf2.clone(), 2, None, false);
+        let (o2, _) = make_source(dmabuf2.clone(), 2, None, OpaqueRegion::None);
         assert!(slot_opaque.queue(o2, true, None, None, None, now + interval));
         assert!(slot_opaque.try_consume_bypass(&baseline, interval).is_none());
 
         // Presentation/transform/crop change -> fallback.
         let mut slot_pres = ExternalTextureSlot::default();
-        let (p1, _) = make_source(dmabuf1.clone(), 1, None, true);
+        let (p1, _) = make_source(dmabuf1.clone(), 1, None, OpaqueRegion::Whole);
         assert!(slot_pres.queue(p1, true, None, None, None, now));
         slot_pres.mark_sampled(1);
-        let (p2, _) = make_source(dmabuf2, 2, None, true);
+        let (p2, _) = make_source(dmabuf2, 2, None, OpaqueRegion::Whole);
         let changed_presentation = denial_flutter_engine::ExternalTexturePresentation {
             width: 64.0,
             height: 64.0,
@@ -1877,7 +1877,7 @@ mod cache_retirement_tests {
 
         // SHM buffer -> fallback.
         let mut slot_shm = ExternalTextureSlot::default();
-        let (h1, _) = make_source(dmabuf1, 1, None, true);
+        let (h1, _) = make_source(dmabuf1, 1, None, OpaqueRegion::Whole);
         assert!(slot_shm.queue(h1, true, None, None, None, now));
         slot_shm.mark_sampled(1);
         let shm2 = ShmTextureFrame::new_owned(64, 64, 2, vec![0; 64 * 64 * 4]).unwrap();

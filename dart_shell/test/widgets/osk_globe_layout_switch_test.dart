@@ -28,6 +28,10 @@ class _TestSettingsController extends ShellSettingsController {
   void cycleOskPredictionLanguage() {
     state = state.copyWith(osk: state.osk.cyclePredictionLanguage());
   }
+
+  void hideNumberPad() {
+    state = state.copyWith(osk: state.osk.copyWith(numberPad: false));
+  }
 }
 
 /// Буфер обмена, в котором только что скопирован адрес.
@@ -75,6 +79,10 @@ class _FakeOskBridge extends DenialBridge {
   );
   int nextKeyboardLayoutCalls = 0;
   int swipePredictions = 0;
+  final typed = <String>[];
+
+  @override
+  void sendKeyboardText(String text) => typed.add(text);
 
   @override
   void requestSwipePrediction({
@@ -131,8 +139,8 @@ void main() {
     WidgetTester tester,
     _FakeOskBridge bridge, {
     ShellSettings? initialSettings,
+    Size view = const Size(1280, 800),
   }) async {
-    const view = Size(1280, 800);
     tester.view
       ..physicalSize = view
       ..devicePixelRatio = 1;
@@ -160,7 +168,7 @@ void main() {
         child: DenialLocalizationScope(
           locale: const Locale('en'),
           child: MediaQuery(
-            data: const MediaQueryData(size: view),
+            data: MediaQueryData(size: view),
             child: ShellTheme(
               data: const ShellThemeData(
                 transparencyMode: ShellTransparencyMode.off,
@@ -398,4 +406,83 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     },
   );
+
+  group('цифровой блок раздельной клавиатуры на планшете', () {
+    const russian = DenialKeyboardConfiguration(
+      revision: 1,
+      layouts: [DenialKeyboardLayout(layout: 'ru', displayName: 'Russian')],
+      options: [],
+      repeatDelayMs: 600,
+      repeatRateHz: 25,
+      activeLayout: 0,
+    );
+
+    Future<void> finish(
+      WidgetTester tester,
+      ProviderContainer container,
+    ) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+      await tester.pump(const Duration(seconds: 5));
+    }
+
+    testWidgets('стоит отдельно от букв, а касание между ними достаётся '
+        'ближайшей клавише', (tester) async {
+      final bridge = _FakeOskBridge(russian);
+      addTearDown(bridge.close);
+      final container = await mountOsk(
+        tester,
+        bridge,
+        view: const Size(1696, 1200),
+      );
+      final letter = tester.getCenter(find.text('н'));
+      final digit = tester.getCenter(find.text('7'));
+      final pitch = letter.dx - tester.getCenter(find.text('е')).dx;
+      expect(digit.dx - letter.dx, greaterThan(pitch * 1.8));
+
+      final between = (digit.dx - letter.dx) / 2;
+      await tester.tapAt(letter.translate(between - 6, 0));
+      await tester.pumpAndSettle();
+      expect(bridge.typed, ['н']);
+      await tester.tapAt(letter.translate(between + 6, 0));
+      await tester.pumpAndSettle();
+      expect(bridge.typed, ['н', '7']);
+      // Нижний ряд букв кончается раньше: до «0» от Super дальше.
+      await tester.tapAt(tester.getCenter(find.text('0')).translate(-45, 0));
+      await tester.pumpAndSettle();
+      expect(bridge.typed, ['н', '7', '0']);
+      await finish(tester, container);
+    });
+
+    testWidgets('убирается настройкой, буквы остаются на месте', (
+      tester,
+    ) async {
+      final bridge = _FakeOskBridge(russian);
+      addTearDown(bridge.close);
+      final container = await mountOsk(
+        tester,
+        bridge,
+        initialSettings: const ShellSettings(),
+        view: const Size(1696, 1200),
+      );
+      final letters = [
+        for (final key in ['й', 'н', 'г', 'х'])
+          tester.getCenter(find.text(key)),
+      ];
+      (container.read(
+        shellSettingsProvider.notifier,
+      ) as _TestSettingsController).hideNumberPad();
+      await tester.pumpAndSettle();
+      expect(find.text('7'), findsNothing);
+      expect([
+        for (final key in ['й', 'н', 'г', 'х'])
+          tester.getCenter(find.text(key)),
+      ], letters);
+      // Посередине теперь пусто: в стороне от букв нажатие ничего не печатает.
+      await tester.tapAt(tester.getCenter(find.text('п')).translate(308, 0));
+      await tester.pumpAndSettle();
+      expect(bridge.typed, isEmpty);
+      await finish(tester, container);
+    });
+  });
 }

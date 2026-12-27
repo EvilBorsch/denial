@@ -15,6 +15,8 @@ use denial_flutter_engine::scene::{
     Clip, EntryLocal, FrozenFrost, Material, Matrix3, Rect, SliceBlit, WindowStyle,
 };
 
+use crate::OpaqueRegion;
+
 pub(super) const KIND_SLICE: u32 = 0;
 pub(super) const KIND_TEXTURE: u32 = 1;
 pub(super) const KIND_WINDOW: u32 = 2;
@@ -1112,9 +1114,9 @@ impl Draw {
         ]
     }
 
-    /// Target pixels this draw paints opaque, for a client image whose
-    /// alpha is one: a texture or window drawn whole, without clips.
-    /// `surface` is where the client lies in its local frame; `strip` is where
+    /// Target pixels this draw paints opaque: a texture or window drawn
+    /// whole, without clips. `surface` is where the client's alpha is one,
+    /// in the draw's local frame; `strip` is where
     /// an optional backing strip lies in the same frame. A window's rounded
     /// corners leave two rectangles. Its antialiased edges cover a pixel whole
     /// once its centre is half a pixel inside (`edge` in clip_coverage.glsl),
@@ -1128,7 +1130,8 @@ impl Draw {
         let whole = self.flags[1] == 0 && self.params[1] == 1.0;
         match self.flags[0] {
             KIND_TEXTURE if whole && self.flags[2] == 0 && self.strip[2] <= self.strip[0] => {
-                [self.covered(self.quad, size), None]
+                let rect = surface.map_or(Some(self.quad), |s| intersect(self.quad, s));
+                [rect.and_then(|rect| self.covered(rect, size)), None]
             }
             KIND_TEXTURE if whole && self.flags[2] == 0 => {
                 let surf = surface.and_then(|s| self.covered(s, size));
@@ -1155,6 +1158,34 @@ impl Draw {
         }
     }
 
+    /// `opaque` for a draw whose clips may cut it: the part of each rectangle
+    /// where every clip lets the pixels through whole. A window on its way to
+    /// a card is clipped to the card's corners and hides the wallpaper below
+    /// just the same.
+    pub(super) fn opaque_within_clips(
+        &self,
+        surface: Option<[f32; 4]>,
+        strip: Option<[f32; 4]>,
+        clips: &[ClipRecord],
+        edges: &[[f32; 4]],
+        scene_from_target: &[[f32; 4]; 3],
+        size: (u32, u32),
+    ) -> [Option<[i32; 4]>; 2] {
+        let span = ClipSpan {
+            first: self.clip_first,
+            count: self.flags[1],
+        };
+        let mut whole = *self;
+        whole.flags[1] = 0;
+        whole.opaque(surface, strip, size).map(|cover| {
+            let cover = cover?.map(|v| v as f32);
+            inscribed_pixels(
+                shrink_rect_by_clips(cover, scene_from_target, span, clips, edges)?,
+                1,
+            )
+        })
+    }
+
     /// Diagnostic: why the draw makes no cover over the target, in the
     /// order `opaque` checks; None when it covers.
     pub(super) fn why_no_cover(
@@ -1165,10 +1196,10 @@ impl Draw {
         size: (u32, u32),
     ) -> Option<&'static str> {
         if !opaque_client {
-            return Some("client image has alpha and no opaque region, or is not imported");
+            return Some("no opaque region over all of the client image, or not imported");
         }
         if self.flags[1] != 0 {
-            return Some("clipped");
+            return Some("covers only within its clips");
         }
         if self.params[1] != 1.0 {
             return Some("drawn with opacity");
@@ -1789,8 +1820,8 @@ impl Draw {
     }
 }
 
-/// Where a window's client lies in the window's local frame: its
-/// placement through `texture_transform`, when that keeps it a rectangle.
+/// Where a window's client lies in the window's local frame, when
+/// `texture_transform` keeps it a rectangle.
 pub(super) fn window_surface(
     texture_transform: &Matrix3,
     placement: &Placement,
@@ -1807,7 +1838,11 @@ pub(super) fn window_strip(
     transform_aligned_rect(texture_transform, &placement.strip.as_ref()?.destination)
 }
 
-fn transform_aligned_rect(texture_transform: &Matrix3, rect: &Rect) -> Option<[f32; 4]> {
+/// `rect` through `texture_transform`, when that keeps it a rectangle.
+pub(super) fn transform_aligned_rect(
+    texture_transform: &Matrix3,
+    rect: &Rect,
+) -> Option<[f32; 4]> {
     let [a, b, c, d, e, f, g, h, i] = texture_transform.0;
     let aligned = (b == 0.0 && d == 0.0) || (a == 0.0 && e == 0.0);
     if g != 0.0 || h != 0.0 || i <= 0.0 || !aligned {
@@ -2127,6 +2162,20 @@ impl Placement {
                     axis(source[1], source[1] + source[3]),
                 ],
             }),
+        })
+    }
+
+    /// The local rectangle that shows `pixels` of the image.
+    pub(super) fn shown(&self, pixels: [f32; 4]) -> Option<Rect> {
+        let [left, top, right, bottom] = intersect(self.source, pixels)?;
+        let d = &self.destination;
+        let kx = (d.right - d.left) / (self.source[2] - self.source[0]);
+        let ky = (d.bottom - d.top) / (self.source[3] - self.source[1]);
+        Some(Rect {
+            left: d.left + (left - self.source[0]) * kx,
+            top: d.top + (top - self.source[1]) * ky,
+            right: d.left + (right - self.source[0]) * kx,
+            bottom: d.top + (bottom - self.source[1]) * ky,
         })
     }
 
@@ -2523,6 +2572,18 @@ impl Layer {
         }
     }
 
+    /// The window's pixels where this layer, of an image of `size` pixels,
+    /// hides the layers below it.
+    pub(super) fn hides(&self, opaque: OpaqueRegion, size: (u32, u32)) -> Option<[f32; 4]> {
+        if self.opacity != 1.0 {
+            return None;
+        }
+        let row = |(along_x, along_y, offset)| [along_x, along_y, offset];
+        let opaque =
+            invert_axis_aligned_rect(row(self.slopes(0)), row(self.slopes(1)), opaque.samples(size)?)?;
+        intersect(self.quad, opaque)
+    }
+
     fn area(&self) -> bool {
         let [left, top, right, bottom] = self.quad;
         right - left > 0.0 && bottom - top > 0.0
@@ -2671,6 +2732,55 @@ impl Draw {
     /// Names where the records `layered` returned for this draw are stored.
     pub(super) fn set_layers(&mut self, first: u32) {
         self.layers_first = first;
+    }
+
+    /// This layered draw limited to where the layer in `slot`, 0 the lowest,
+    /// hides the others: `opaque` of its image of `size` pixels. It samples
+    /// that layer alone. Stored right after the `further` records `layered`
+    /// returned, which name it.
+    pub(super) fn alone(
+        &self,
+        further: &mut [Self; DRAW_LAYERS - 1],
+        slot: usize,
+        opaque: OpaqueRegion,
+        size: (u32, u32),
+    ) -> Option<Self> {
+        let layer = if slot == 0 { self } else { &further[slot - 1] };
+        let coverage = intersect(layer.coverage, opaque.samples(size)?)?;
+        let row = |[along_x, along_y, offset, _]: [f32; 4]| [along_x, along_y, offset];
+        let shown = invert_axis_aligned_rect(row(layer.uv_x), row(layer.uv_y), coverage)?;
+        let alone = Self {
+            quad: intersect(self.quad, shown)?,
+            uv_x: layer.uv_x,
+            uv_y: layer.uv_y,
+            limits: layer.limits,
+            coverage,
+            strip: [0.0; 4],
+            strip_texel: [0.0; 2],
+            ..*self
+        };
+        further[0].flags[3] = slot as u32 + 1;
+        Some(alone)
+    }
+
+    /// Where among `draws` this layered draw's `alone` record is, and the
+    /// slot of the layer it shows.
+    pub(super) fn alone_in(&self, draws: &[Self]) -> Option<(u32, usize)> {
+        let slot = draws[self.layers_first as usize].flags[3].checked_sub(1)?;
+        Some((self.layers_first + DRAW_LAYERS as u32 - 1, slot as usize))
+    }
+
+    /// Whole target pixels an `alone` record paints, and how.
+    pub(super) fn alone_interior(
+        &self,
+        clips: &[ClipRecord],
+        scene_from_target: Option<&[[f32; 4]; 3]>,
+        target: (u32, u32),
+    ) -> Option<([i32; 4], SliceSimplePass)> {
+        if self.is_simple_slice() {
+            return Some((self.covered(self.quad, target)?, self.slice_simple_pass()));
+        }
+        self.simple_interior_rect(clips, scene_from_target, target)
     }
 
     /// `features` of a layered draw stored among `draws`: also what its
@@ -6769,6 +6879,22 @@ pub(super) mod tests {
         assert!((further[1].strip_texel[0] - 5.5 / 200.0).abs() < 1e-6);
         assert!((further[1].strip_texel[1] - 5.5 / 100.0).abs() < 1e-6);
         assert_ne!(with_strip.features(&[]) & FEATURE_STRIP, 0);
+        // An opaque part hides one texel less on each side than it covers.
+        let part = OpaqueRegion::Part([0.25, 0.2, 0.75, 1.0]);
+        let near = |got: Option<[f32; 4]>, want: [f32; 4]| {
+            let got = got.expect("a hidden part");
+            assert!(
+                got.iter().zip(want).all(|(got, want)| (got - want).abs() < 1e-3),
+                "{got:?} is not {want:?}"
+            );
+        };
+        near(full.hides(OpaqueRegion::Whole, size), full.quad);
+        near(full.hides(part, size), [51.0, 21.0, 149.0, 99.0]);
+        assert_eq!(full.hides(OpaqueRegion::None, size), None);
+        assert_eq!(layer(full.quad, full.uv, 0.5).hides(part, size), None);
+        // A quarter turn: the buffer's columns are the window's rows.
+        let turned = layer(full.quad, [[0.0, 1.0], [0.0, 0.0], [1.0, 1.0]], 1.0);
+        near(turned.hides(part, (100, 200)), [1.0, 26.0, 159.0, 74.0]);
         // Whole and opaque only with its buffer over every pixel.
         assert!(full.fills(size));
         assert!(!layer(full.quad, full.uv, 0.5).fills(size));

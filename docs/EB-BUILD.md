@@ -199,11 +199,11 @@ the placement test did.
 Settings and Welcome are one program, `/usr/lib/denial-apps/settings`: the
 GPUI application `apps/settings` of
 [denial-apps](https://github.com/denialwm/denial-apps), built against
-[gpui-touch](https://github.com/denialwm/gpui-touch). `settings/SOURCE_LOCK.json`
+[gpui](https://github.com/denialwm/gpui). `settings/SOURCE_LOCK.json`
 names the upstream release pins. The tablet's package uses the app fork's
-`eb/main` or `mainforme` and gpui-touch `859cd0cf98`.
+`eb/main` or `mainforme` and gpui `559328586c`.
 
-denial-apps finds gpui-touch beside itself (`../../../gpui-touch` from
+denial-apps finds gpui beside itself (`../../../gpui` from
 `apps/settings`), so the two checkouts sit side by side:
 
 ```sh
@@ -211,8 +211,8 @@ cd ~/androidlinux/components
 git clone https://github.com/EvilBorsch/denial-apps
 git -C denial-apps remote add upstream https://github.com/denialwm/denial-apps
 git -C denial-apps switch eb/main
-git clone https://github.com/denialwm/gpui-touch
-git -C gpui-touch checkout --detach 859cd0cf989a5fe4d2f2bb0cf5442940fc4aba6
+git clone https://github.com/denialwm/gpui
+git -C gpui checkout --detach 559328586ce062d375fa6e79be13d8a8468b5ac4
 ```
 
 Build as the release does (`tools/denial-settings build`: `cargo build

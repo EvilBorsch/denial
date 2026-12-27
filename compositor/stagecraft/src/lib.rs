@@ -47,7 +47,9 @@ pub mod native_window;
 pub mod native_window_pool;
 pub mod surface_feedback;
 
-pub use client_buffer::{DamageHistory, ExternalTextureSource, ShmPixelsId, ShmTextureFrame};
+pub use client_buffer::{
+    DamageHistory, ExternalTextureSource, OpaqueRegion, ShmPixelsId, ShmTextureFrame,
+};
 pub use gl_api::GlApi;
 use smithay::backend::allocator::Buffer as _;
 use smithay::backend::egl::display::EGLDisplayHandle;
@@ -285,13 +287,41 @@ fn retain_client_import(
         < CLIENT_IMPORT_IDLE_SUBMITS
 }
 
-/// A texture's SHM pixels, copied into an image of its own. Retired like
-/// client imports, after `CLIENT_IMPORT_IDLE_SUBMITS` unused.
+/// What the SHM images unused for `CLIENT_IMPORT_IDLE_SUBMITS` submissions
+/// may hold together: four full-screen windows of a 3392x2400 panel. An app
+/// coming back to the screen then needs no new image, and if it drew once
+/// meanwhile, copies what changed instead of its whole window, which takes the
+/// raster thread longer than a frame.
+const IDLE_SHM_IMAGE_BYTES: u64 = 128 << 20;
+
+/// A texture's SHM pixels, copied into an image of its own. It goes with its
+/// texture, or once the unused ones exceed `IDLE_SHM_IMAGE_BYTES`.
 struct ShmImport {
     image: Arc<Image>,
     /// What a submitted upload left in it; None before the first.
     pixels: Option<crate::ShmPixelsId>,
     last_serial: u64,
+}
+
+/// Releases the longest unused SHM images beyond `budget` bytes.
+fn retire_idle_shm_images(uploads: &mut HashMap<i64, ShmImport>, serial: u64, budget: u64) {
+    let idle = |import: &ShmImport| {
+        serial.saturating_sub(import.last_serial) >= CLIENT_IMPORT_IDLE_SUBMITS
+    };
+    let bytes = |import: &ShmImport| {
+        let (width, height) = import.image.size;
+        u64::from(width) * u64::from(height) * 4
+    };
+    let mut held: u64 = uploads.values().filter(|import| idle(import)).map(bytes).sum();
+    while held > budget {
+        let (&texture_id, longest_unused) = uploads
+            .iter()
+            .filter(|(_, import)| idle(import))
+            .min_by_key(|(_, import)| import.last_serial)
+            .expect("idle images hold these bytes");
+        held -= bytes(longest_unused);
+        uploads.remove(&texture_id);
+    }
 }
 
 /// What the frame must do on the handler's side once it is submitted.
@@ -387,7 +417,7 @@ struct TrackedLayerSpec {
     grade: record::ClientGrade,
     size: (u32, u32),
     target_bounds: [i32; 4],
-    opaque: bool,
+    opaque: OpaqueRegion,
     ycbcr: bool,
     /// The matrix of a layer sampled as its planes (`device::Chroma`).
     planes: Option<u32>,
@@ -440,7 +470,7 @@ struct RetainedLayerState {
     grade: record::ClientGrade,
     size: (u32, u32),
     target_bounds: [i32; 4],
-    opaque: bool,
+    opaque: OpaqueRegion,
     ycbcr: bool,
     planes: Option<u32>,
     last_generation: u64,
@@ -1374,7 +1404,7 @@ fn apply_replay_updates(
 
 struct ResolvedReplayLayer {
     sampled: SampledClient,
-    declared_opaque: bool,
+    declared_opaque: OpaqueRegion,
     backing: Backing,
     content: u64,
 }
@@ -2509,9 +2539,7 @@ impl SceneComposer {
             !weak.is_gone()
                 && retain_client_import(view_serials, import.view_id, import.last_view_serial)
         });
-        state.uploads.retain(|_, import| {
-            serial.saturating_sub(import.last_serial) < CLIENT_IMPORT_IDLE_SUBMITS
-        });
+        retire_idle_shm_images(&mut state.uploads, serial, IDLE_SHM_IMAGE_BYTES);
         retired
     }
 
@@ -3674,7 +3702,7 @@ impl SceneComposer {
                         changed |= layer.sampled.texture_id != exp.sampled_texture_id
                             || layer.sampled.generation != exp.last_generation
                             || backing != exp.last_backing;
-                        let layer_declared_opaque = layer.sampled.source.opaque();
+                        let layer_declared_opaque = layer.sampled.source.opaque_region();
                         let layer_content = merged_layer_content(&layer);
                         kept_layers.push(ResolvedReplayLayer {
                             sampled: layer.sampled,
@@ -4006,7 +4034,7 @@ impl SceneComposer {
                                     break;
                                 };
                                 if image.size != exp.size
-                                    || (image.opaque || layer.declared_opaque) != exp.opaque
+                                    || layer.declared_opaque.of_image(image.opaque) != exp.opaque
                                     || image.ycbcr.is_some() != exp.ycbcr
                                     || image.chroma.as_ref().map(|chroma| chroma.matrix)
                                         != exp.planes
@@ -7154,7 +7182,7 @@ fn layers_cover_whole(layers: &[(bool, record::Layer)], size: (u32, u32)) -> boo
 struct LayeredTrackInput {
     sampled_texture_id: i64,
     grade: record::ClientGrade,
-    opaque: bool,
+    opaque: OpaqueRegion,
     generation: u64,
     backing: Backing,
     content: u64,
@@ -7179,6 +7207,9 @@ struct ResolvedClient {
     grade: record::ClientGrade,
     /// Its pixels hide what lies under them.
     opaque: bool,
+    /// Where they do, as `placement` places them: all of the client, or the
+    /// largest part of it a layer makes opaque.
+    hides: Option<Rect>,
     /// Texture IDs of covered or transparent subsurfaces credited alongside
     /// this client.
     unseen_textures: Vec<i64>,
@@ -7240,6 +7271,7 @@ impl ResolvedClient {
         let mut tracked_layers = Vec::with_capacity(total_layers);
         let mut kept_images = Vec::with_capacity(slots.len());
         let mut regions = LayerRegions::default();
+        let mut alone = None;
         for (index, (((image, placed), track), target_bounds)) in images
             .into_iter()
             .zip(layers)
@@ -7267,6 +7299,15 @@ impl ResolvedClient {
             let planes = image.chroma.as_ref().map(|chroma| chroma.matrix);
             if let Some(matrix) = planes {
                 record::chroma_layer(&mut further, kept_images.len() + 1, matrix);
+            }
+            // Where the top layer hides the others, it alone is drawn.
+            if index + 1 == total_layers
+                && placed.opacity == 1.0
+                && track.grade.is_none()
+                && image.ycbcr.is_none()
+                && planes.is_none()
+            {
+                alone = draw.alone(&mut further, kept_images.len(), track.opaque, image.size);
             }
             tracked_layers.push(TrackedLayerSpec {
                 sampled_texture_id: track.sampled_texture_id,
@@ -7297,6 +7338,7 @@ impl ResolvedClient {
             std::array::from_fn(|_| kept_iter.next().unwrap_or_else(|| Arc::clone(&stand_in)));
         draw.set_layers(draws.len() as u32);
         draws.extend(further);
+        draws.extend(alone);
         let tracked = (!tracked_layers.is_empty()).then_some(TrackedClientKind::Layered {
             total_layers,
             kept,
@@ -7708,10 +7750,12 @@ impl SceneComposer {
     ) -> Result<Option<ResolvedClient>, Decline> {
         let declared_opaque = client.declared_opaque();
         let grade = client.color_grade();
-        let whole = |image: Arc<Image>, placement, look, grade, unseen_textures| {
+        let whole = |image: Arc<Image>, placement: Placement, look, grade, unseen_textures| {
+            let opaque = image.opaque || declared_opaque;
             Some(ResolvedClient {
                 size: image.size,
-                opaque: image.opaque || declared_opaque,
+                opaque,
+                hides: opaque.then_some(placement.destination),
                 image,
                 placement,
                 look,
@@ -7808,7 +7852,7 @@ impl SceneComposer {
         sampled: SampledClient,
         planes: bool,
         resolve: &mut dyn Resolve,
-    ) -> Result<(Arc<Image>, bool), Decline> {
+    ) -> Result<(Arc<Image>, OpaqueRegion), Decline> {
         resolved_once(staged, &sampled)?;
         let (image, copied) = match self.client_image(
             state,
@@ -7823,7 +7867,7 @@ impl SceneComposer {
                 // GLES cannot read it either and leaves the window to its surfaces.
                 Resolved::Unreadable => return Err("native window input GLES cannot read"),
             };
-        let opaque = image.opaque || sampled.source.opaque();
+        let opaque = sampled.source.opaque_region().of_image(image.opaque);
         if copied {
             staged.converted += 1;
             staged.credits.push(sampled);
@@ -7868,6 +7912,8 @@ impl SceneComposer {
         let mut layers = Vec::with_capacity(merged.layers.len());
         let mut track_inputs = Vec::with_capacity(merged.layers.len());
         let mut coverage = Vec::with_capacity(merged.layers.len());
+        let mut hides = None::<Rect>;
+        let area = |rect: &Rect| (rect.right - rect.left) * (rect.bottom - rect.top);
         for layer in merged.layers {
             let layer_content = merged_layer_content(&layer);
             let sampled_texture_id = layer.sampled.texture_id;
@@ -7882,7 +7928,13 @@ impl SceneComposer {
                 limits: layer.limits,
                 opacity: layer.opacity,
             };
-            coverage.push((layer_opaque, placed));
+            coverage.push((layer_opaque == OpaqueRegion::Whole, placed));
+            hides = placed
+                .hides(layer_opaque, image.size)
+                .and_then(|pixels| placement.shown(pixels))
+                .into_iter()
+                .chain(hides)
+                .max_by(|a, b| area(a).total_cmp(&area(b)));
             images.push(image);
             layers.push(placed);
             track_inputs.push(LayeredTrackInput {
@@ -7909,6 +7961,7 @@ impl SceneComposer {
             look,
             grade,
             opaque,
+            hides: if opaque { Some(placement.destination) } else { hides },
             unseen_textures,
             layers: Some(ResolvedLayers {
                 images,
@@ -8288,6 +8341,7 @@ impl SceneComposer {
                             continue;
                         };
                         let opaque = client.opaque;
+                        let hides = client.hides;
                         let client_size = client.size;
                         let client_placement = client.placement;
                         let client_grade = client.grade;
@@ -8344,8 +8398,8 @@ impl SceneComposer {
                             );
                         }
                         // Diagnostic: the first few clips that keep a client over
-                        // the whole output from covering it.
-                        if staged.full_cover == Some(Some("clipped")) {
+                        // the whole output from covering all of it.
+                        if staged.full_cover == Some(Some("covers only within its clips")) {
                             log_clipped_cover(
                                 "texture",
                                 texture_id,
@@ -8362,9 +8416,16 @@ impl SceneComposer {
                         staged
                             .client_draws
                             .push((crate::native_window::surface_texture(texture_id), index));
-                        if opaque {
+                        if let Some(hides) = hides {
                             for cover in draw
-                                .opaque(Some(shown_local), strip_local, (width, height))
+                                .opaque_within_clips(
+                                    Some([hides.left, hides.top, hides.right, hides.bottom]),
+                                    strip_local.filter(|_| opaque),
+                                    &staged.clips,
+                                    &staged.edges,
+                                    &scene_from_target_rows,
+                                    (width, height),
+                                )
                                 .into_iter()
                                 .flatten()
                             {
@@ -8515,6 +8576,7 @@ impl SceneComposer {
                             .as_mut()
                             .map_or_else(Vec::new, |client| std::mem::take(&mut client.unseen_textures));
                         let opaque = client.as_ref().is_some_and(|client| client.opaque);
+                        let hides = client.as_ref().and_then(|client| client.hides);
                         let image = client.map(|client| (client.image, client.placement));
                         // A frame without a surface samples nothing; the
                         // previous image or the placeholder keeps the
@@ -8544,10 +8606,9 @@ impl SceneComposer {
                             }
                             None => None,
                         };
-                        let surface = image.as_ref().and_then(|(_, placement)| {
-                            opaque
-                                .then(|| record::window_surface(texture_transform, placement))
-                                .flatten()
+                        // Where the client is opaque, in the window's frame.
+                        let surface = hides.and_then(|hides| {
+                            record::transform_aligned_rect(texture_transform, &hides)
                         });
                         let strip_local = image.as_ref().and_then(|(_, placement)| {
                             record::window_strip(texture_transform, placement)
@@ -8605,7 +8666,7 @@ impl SceneComposer {
                             );
                         }
                         // Diagnostic, as for textures.
-                        if staged.full_cover == Some(Some("clipped")) {
+                        if staged.full_cover == Some(Some("covers only within its clips")) {
                             log_clipped_cover(
                                 "window",
                                 texture_id,
@@ -8672,7 +8733,14 @@ impl SceneComposer {
                             if surface.is_some() {
                                 let index = staged.draws.len() as u32;
                                 for cover in draw
-                                    .opaque(surface, opaque_strip, (width, height))
+                                    .opaque_within_clips(
+                                        surface,
+                                        opaque_strip,
+                                        &staged.clips,
+                                        &staged.edges,
+                                        &scene_from_target_rows,
+                                        (width, height),
+                                    )
                                     .into_iter()
                                     .flatten()
                                 {
@@ -12345,7 +12413,7 @@ mod retained_scene_tests {
                         grade: record::ClientGrade::None,
                         size: (2, 2),
                         target_bounds: [0, 0, 2, 2],
-                        opaque: false,
+                        opaque: OpaqueRegion::None,
                         ycbcr: false,
                         planes: None,
                         last_generation: 2,
@@ -12360,7 +12428,7 @@ mod retained_scene_tests {
                         grade: record::ClientGrade::None,
                         size: (2, 2),
                         target_bounds: [0, 0, 2, 2],
-                        opaque: false,
+                        opaque: OpaqueRegion::None,
                         ycbcr: false,
                         planes: None,
                         last_generation: 3,

@@ -652,6 +652,40 @@ impl Drop for ShmPixelStorage {
     }
 }
 
+/// How much of a buffer hides what lies under it: the surface shows it at
+/// full opacity and its opaque region (`wl_surface.set_opaque_region`) covers
+/// it, whatever alpha the buffer's format carries.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum OpaqueRegion {
+    #[default]
+    None,
+    /// A rectangle of it: left, top, right and bottom, normalized.
+    Part([f32; 4]),
+    Whole,
+}
+
+impl OpaqueRegion {
+    /// This region, or all of an image that is `opaque` by itself.
+    pub(crate) fn of_image(self, opaque: bool) -> Self {
+        if opaque { Self::Whole } else { self }
+    }
+
+    /// The texture coordinates of an image of `size` pixels where every
+    /// sample is opaque. Filtering mixes in the texels around a part, so
+    /// that loses one on each side.
+    pub(crate) fn samples(self, size: (u32, u32)) -> Option<[f32; 4]> {
+        match self {
+            Self::None => None,
+            Self::Part([left, top, right, bottom]) => {
+                let (x, y) = (1.0 / size.0 as f32, 1.0 / size.1 as f32);
+                let inner = [left + x, top + y, right - x, bottom - y];
+                (inner[2] > inner[0] && inner[3] > inner[1]).then_some(inner)
+            }
+            Self::Whole => Some([0.0, 0.0, 1.0, 1.0]),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ShmTextureFrame {
     pub width: u32,
@@ -660,8 +694,8 @@ pub struct ShmTextureFrame {
     pub rgba: Arc<ShmPixelStorage>,
     pub feedback: Option<crate::surface_feedback::SurfaceFeedback>,
     pub color: Option<Arc<denial_color::color_space::SurfaceColor>>,
-    /// The surface's opaque region covers it: see `ExternalTextureSource::opaque`.
-    pub opaque: bool,
+    /// See `ExternalTextureSource::opaque`.
+    pub opaque: OpaqueRegion,
 }
 
 impl ShmTextureFrame {
@@ -807,7 +841,7 @@ impl ShmTextureFrame {
             revision,
             feedback: None,
             color: None,
-            opaque: false,
+            opaque: OpaqueRegion::None,
             // Keep the snapshot's Vec allocation intact. Converting Vec<u8>
             // into Arc<[u8]> may copy the complete client frame.
             rgba: Arc::new(ShmPixelStorage {
@@ -836,7 +870,7 @@ impl ShmTextureFrame {
             revision,
             feedback: None,
             color: None,
-            opaque: false,
+            opaque: OpaqueRegion::None,
             rgba: Arc::new(ShmPixelStorage {
                 pixels: None,
                 pool: Weak::new(),
@@ -1076,7 +1110,7 @@ pub enum ExternalTextureSource {
         feedback: Option<crate::surface_feedback::SurfaceFeedback>,
         color: Option<Arc<denial_color::color_space::SurfaceColor>>,
         /// See `ExternalTextureSource::opaque`.
-        opaque: bool,
+        opaque: OpaqueRegion,
     },
     Shm(ShmTextureFrame),
 }
@@ -1124,6 +1158,11 @@ impl ExternalTextureSource {
     /// (`wl_surface.set_opaque_region`) covers all of it: what lies under it
     /// cannot be seen, whatever alpha the buffer's format carries.
     pub fn opaque(&self) -> bool {
+        self.opaque_region() == OpaqueRegion::Whole
+    }
+
+    /// The part of these pixels `opaque` holds for.
+    pub fn opaque_region(&self) -> OpaqueRegion {
         match self {
             Self::Dmabuf { opaque, .. } => *opaque,
             Self::Shm(frame) => frame.opaque,

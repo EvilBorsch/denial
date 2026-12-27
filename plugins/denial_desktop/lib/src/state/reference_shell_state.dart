@@ -331,6 +331,11 @@ class ReferenceShellState {
     return primaryWindow;
   }
 
+  /// The app on screen takes the touches: neither the shade nor Denial's own
+  /// dialog lies over it.
+  bool get appTakesTouches =>
+      inputWindow != null && !quickSettingsEngaged && systemOverlay == null;
+
   /// The surfaces the compositor places on its own that show over the apps:
   /// an input method's popup and the menus of X11 apps.
   List<DenialWindow> get mobilePopupSurfaces =>

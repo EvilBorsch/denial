@@ -1961,6 +1961,7 @@ class ShellOskSettings {
     this.activePredictionLanguage,
     this.resizeApps = false,
     this.split = true,
+    this.numberPad = true,
     this.height = 1.0,
   });
 
@@ -1973,6 +1974,9 @@ class ShellOskSettings {
   /// A keyboard on a view wide enough for it parts in two halves, one under
   /// each thumb. Off, it stays one board across the view.
   final bool split;
+
+  /// A split keyboard with room between its halves has a number pad there.
+  final bool numberPad;
 
   /// The height of the keys against the tuned one.
   final double height;
@@ -2027,6 +2031,7 @@ class ShellOskSettings {
     bool clearActivePredictionLanguage = false,
     bool? resizeApps,
     bool? split,
+    bool? numberPad,
     double? height,
   }) {
     return ShellOskSettings(
@@ -2038,6 +2043,7 @@ class ShellOskSettings {
           : activePredictionLanguage ?? this.activePredictionLanguage,
       resizeApps: resizeApps ?? this.resizeApps,
       split: split ?? this.split,
+      numberPad: numberPad ?? this.numberPad,
       height: height ?? this.height,
     );
   }
@@ -2049,6 +2055,7 @@ class ShellOskSettings {
     'activePredictionLanguage': activePredictionLanguage,
     'resizeApps': resizeApps,
     'split': split,
+    'numberPad': numberPad,
     'height': height,
   };
 
@@ -2093,6 +2100,9 @@ class ShellOskSettings {
           ? json['resizeApps'] as bool
           : defaults.resizeApps,
       split: json['split'] is bool ? json['split'] as bool : defaults.split,
+      numberPad: json['numberPad'] is bool
+          ? json['numberPad'] as bool
+          : defaults.numberPad,
       height: _number(
         json['height'],
         defaults.height,
@@ -2111,6 +2121,7 @@ class ShellOskSettings {
         other.activePredictionLanguage == activePredictionLanguage &&
         other.resizeApps == resizeApps &&
         other.split == split &&
+        other.numberPad == numberPad &&
         other.height == height;
   }
 
@@ -2122,6 +2133,7 @@ class ShellOskSettings {
     activePredictionLanguage,
     resizeApps,
     split,
+    numberPad,
     height,
   );
 }

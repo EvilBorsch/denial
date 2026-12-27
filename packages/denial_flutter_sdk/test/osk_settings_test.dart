@@ -103,4 +103,20 @@ void main() {
       });
     },
   );
+
+  test('the number pad is there by default and its switch survives a save', () {
+    expect(const ShellOskSettings().numberPad, isTrue);
+    expect(ShellOskSettings.fromJson({'numberPad': 0}).numberPad, isTrue);
+
+    final without = ShellOskSettings.fromJson({'numberPad': false});
+    expect(without.numberPad, isFalse);
+    expect(without.toJson()['numberPad'], isFalse);
+    expect(without.cyclePredictionLanguage().numberPad, isFalse);
+
+    const on = ShellSettings();
+    final off = on.copyWith(osk: on.osk.copyWith(numberPad: false));
+    expect(off.differenceFrom(on), {
+      'osk': {'numberPad': false},
+    });
+  });
 }

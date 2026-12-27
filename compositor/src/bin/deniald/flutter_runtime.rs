@@ -118,8 +118,8 @@ use output_pipeline::{
 use render_audit::{RenderAuditStage, RenderDamageAudit};
 pub use renderer::SampledBufferHoldBatch;
 pub(super) use renderer::{
-    BufferDamage, ExternalTextureFrame, OutputGeometryTransition, OutputRotationAdvance,
-    ShmSnapshotPool, ShmTextureFrame, SyncedWaylandScene,
+    BufferDamage, ExternalTextureFrame, OpaqueRegion, OutputGeometryTransition,
+    OutputRotationAdvance, ShmSnapshotPool, ShmTextureFrame, SyncedWaylandScene,
 };
 use renderer::{
     FlutterGlHandler, ROTATION_HOLD_LIMIT, ROTATION_LIMIT, RuntimeRenderOutput,
@@ -697,7 +697,7 @@ pub(crate) struct DirectBypassBaseline {
     pub(in crate::flutter_runtime) presentation: denial_flutter_engine::ExternalTexturePresentation,
     pub(in crate::flutter_runtime) layer: Option<renderer::native_window::LayerPlacement>,
     pub(in crate::flutter_runtime) color: Option<Arc<crate::color_space::SurfaceColor>>,
-    pub(in crate::flutter_runtime) opaque: bool,
+    pub(in crate::flutter_runtime) opaque: OpaqueRegion,
     pub(in crate::flutter_runtime) desktop_lut_generation: u64,
     pub(in crate::flutter_runtime) desktop_look_present: bool,
     pub(in crate::flutter_runtime) correction_enabled: bool,
@@ -732,7 +732,7 @@ impl DirectBypassBaseline {
             presentation: denial_flutter_engine::ExternalTexturePresentation::default(),
             layer: None,
             color: None,
-            opaque: true,
+            opaque: OpaqueRegion::Whole,
             desktop_lut_generation: crate::output_color::desktop_lut_generation(),
             desktop_look_present: crate::output_color::desktop_look_present(),
             correction_enabled: crate::output_color::correction_enabled(),

@@ -2151,7 +2151,7 @@ fn a_client_the_composer_cannot_import_is_copied_by_gles() {
             revision: 1,
             feedback: None,
             color: None,
-            opaque: false,
+            opaque: crate::OpaqueRegion::None,
         },
     };
     let mut state = super::lock(&composer.state);
@@ -2489,8 +2489,8 @@ fn a_draw_split_around_a_cover_draws_the_same_pixels() {
 }
 
 /// Every pixel an opaque window claims to cover is the client's colour
-/// alone, at its antialiased edges too: what the window hides below may go
-/// undrawn.
+/// alone, at its antialiased edges and inside rounded clips too: what the
+/// window hides below may go undrawn.
 #[test]
 #[ignore = "needs a GPU"]
 fn an_opaque_window_paints_every_pixel_it_covers() {
@@ -2500,11 +2500,20 @@ fn an_opaque_window_paints_every_pixel_it_covers() {
     fill_with(&mut rig.slices[1].0, |_, _| [255, 0, 0, 255]);
     let client = Arc::clone(&rig.slices[1].1);
     let mut frame = Frame::new(&rig.gpu).expect("frame");
-    // Whole pixels, then a scale and edges between pixels.
-    for (scale, rect) in [
-        (1.0, [40.0, 20.0, 216.0, 108.0]),
-        (1.5, [27.3, 13.1, 144.2, 72.6]),
+    // Whole pixels, then a scale and edges between pixels, each also cut to
+    // a card's corners.
+    for (scale, rect, corner) in [
+        (1.0, [40.0, 20.0, 216.0, 108.0], None),
+        (1.5, [27.3, 13.1, 144.2, 72.6], None),
+        (1.0, [40.0, 20.0, 216.0, 108.0], Some(12.0)),
+        (1.5, [27.3, 13.1, 144.2, 72.6], Some(18.5)),
     ] {
+        let clips: Vec<_> = corner
+            .map(|radius: f32| {
+                record::ClipRecord::rrect(rect.map(|v: f32| v * scale), [radius; 4], [radius; 4])
+            })
+            .into_iter()
+            .collect();
         let rect = Rect {
             left: rect[0],
             top: rect[1],
@@ -2526,7 +2535,10 @@ fn an_opaque_window_paints_every_pixel_it_covers() {
         let placement = record::Placement::new(rect, client.size, None).expect("placement");
         let draw = record::window(
             &local,
-            ClipSpan::default(),
+            ClipSpan {
+                first: 0,
+                count: clips.len() as u32,
+            },
             &record::ndc_from_target(W, H),
             &style,
             &Matrix3::IDENTITY,
@@ -2535,8 +2547,15 @@ fn an_opaque_window_paints_every_pixel_it_covers() {
         )
         .expect("window draw");
         let surface = record::window_surface(&Matrix3::IDENTITY, &placement);
-        let [Some([left, top, right, bottom]), None] = draw.opaque(surface, None, (W, H)) else {
-            panic!("no cover at scale {scale}");
+        let [Some([left, top, right, bottom]), None] = draw.opaque_within_clips(
+            surface,
+            None,
+            &clips,
+            &[],
+            &record::rows(&Matrix3::IDENTITY),
+            (W, H),
+        ) else {
+            panic!("no cover at scale {scale}, corner {corner:?}");
         };
         let (mut draws, mut steps) = scene(&rig, 1, false);
         let index = draws.len() as u32;
@@ -2551,21 +2570,208 @@ fn an_opaque_window_paints_every_pixel_it_covers() {
             damage_tracked: false,
             layers: None,
         }));
-        submit_and_wait(&rig, &mut frame, &draws, &[], &steps);
+        submit_with_clips(&rig, &mut frame, 1, &draws, &[], &clips, &[], &steps, WHOLE);
         let inside = pixel(&rig.target_buffer, 128, H - 1 - 50);
         for y in top..bottom {
             for x in left..right {
                 let got = pixel(&rig.target_buffer, x as u32, H - 1 - y as u32);
-                assert_eq!(got, inside, "pixel ({x}, {y}) at scale {scale}");
+                assert_eq!(got, inside, "pixel ({x}, {y}) at scale {scale}, corner {corner:?}");
             }
         }
-        // The cover reaches the window's edges.
+        // The cover reaches the window's edges, or its corners' arcs.
         let edge = |v: f32| (v * scale).round() as i32;
+        let short = corner.map_or(1, |radius| (radius * 0.3) as i32 + 6);
         assert!(
-            (left - edge(rect.left)).abs() <= 1 && (right - edge(rect.right)).abs() <= 1,
-            "cover {left}..{right} at scale {scale}"
+            (left - edge(rect.left)).abs() <= short && (right - edge(rect.right)).abs() <= short,
+            "cover {left}..{right} at scale {scale}, corner {corner:?}"
         );
         assert!(frame.idle());
+    }
+}
+
+/// A page that is opaque but for its margins, over the rest of its window:
+/// where it is opaque it is drawn alone, with the pixels all the layers make
+/// together, and nothing below shows inside its cover.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_page_with_clear_margins_is_drawn_alone_where_it_is_opaque() {
+    use denial_flutter_engine::scene::WindowStyle;
+    const WINDOW: (u32, u32) = (128, 64);
+    const PAGE: (u32, u32) = (128, 56);
+    const MARGIN: u32 = 8;
+    let (composer, target) = composer_with_target();
+    let layer = |texture_id: i64,
+                 size: (u32, u32),
+                 opaque: crate::OpaqueRegion,
+                 color: &dyn Fn(u32, u32) -> [u8; 4]| {
+        let pixels = (0..size.1)
+            .flat_map(|y| (0..size.0).flat_map(move |x| color(x, y)))
+            .collect();
+        let mut frame =
+            crate::ShmTextureFrame::new_owned(size.0, size.1, 1, pixels).expect("SHM frame");
+        frame.opaque = opaque;
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        super::MergedLayer {
+            sampled: super::SampledClient {
+                texture_id,
+                generation: 1,
+                source: crate::ExternalTextureSource::Shm(frame),
+            },
+            quad: [0.0, WINDOW.1 as f32 - h, w, WINDOW.1 as f32],
+            uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            limits: [0.5 / w, 0.5 / h, 1.0 - 0.5 / w, 1.0 - 0.5 / h],
+            opacity: 1.0,
+            history: Default::default(),
+        }
+    };
+    let mut texture_id = 0;
+    let mut render = |opaque,
+                      below: [u8; 4],
+                      at: [f32; 2],
+                      scale: f32,
+                      radius,
+                      corner: Option<f32>| {
+        let rect = Rect {
+            left: at[0],
+            top: at[1],
+            right: at[0] + WINDOW.0 as f32,
+            bottom: at[1] + WINDOW.1 as f32,
+        };
+        // New textures every time: the pixels of a serial never change.
+        texture_id += 2;
+        let client = super::Client::Merged {
+            placement: record::Placement::new(rect, WINDOW, None).expect("placement"),
+            merged: super::MergedClient {
+                texture_id: 100,
+                app: None,
+                size: WINDOW,
+                layers: vec![
+                    layer(texture_id, WINDOW, crate::OpaqueRegion::None, &|_, _| below),
+                    layer(texture_id + 1, PAGE, opaque, &|x, y| {
+                        match (MARGIN..PAGE.0 - MARGIN).contains(&x) {
+                            true => [(x * 2) as u8, (y * 4) as u8, (x ^ y) as u8, 255],
+                            false => [0; 4],
+                        }
+                    }),
+                ],
+                unseen: Vec::new(),
+            },
+            look: None,
+        };
+        let mut staged = empty_staged(-1);
+        staged.output_from_scene = Matrix3::IDENTITY;
+        staged.clips.extend(corner.map(|corner| {
+            record::ClipRecord::rrect(
+                [rect.left, rect.top, rect.right, rect.bottom].map(|v| v * scale),
+                [corner; 4],
+                [corner; 4],
+            )
+        }));
+        let mut state = super::lock(&composer.state);
+        let mut resolved = composer
+            .resolved_image(
+                &mut state,
+                &mut staged,
+                &mut Vec::new(),
+                client,
+                true,
+                &mut CopyAs { image: None, calls: 0 },
+            )
+            .expect("not declined")
+            .expect("a client");
+        drop(state);
+        let mut draw = record::window(
+            &EntryLocal {
+                scene_from_local: Matrix3([scale, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 1.0]),
+                ..record::tests::plain_local()
+            },
+            ClipSpan {
+                first: 0,
+                count: staged.clips.len() as u32,
+            },
+            &record::ndc_from_target(W, H),
+            &WindowStyle {
+                bounds: rect,
+                content_bounds: rect,
+                material_bounds: None,
+                radius,
+                frame_color: 0,
+                direct_texture: true,
+            },
+            &Matrix3::IDENTITY,
+            1.0,
+            Some((&resolved.placement, resolved.size)),
+        )
+        .expect("window draw");
+        let (layers, _, _) = resolved
+            .layer(&mut draw, &mut staged.draws, &mut staged.grades, None, (W, H))
+            .expect("layers");
+        let covers = resolved.hides.map_or([None; 2], |hides| {
+            draw.opaque_within_clips(
+                Some([hides.left, hides.top, hides.right, hides.bottom]),
+                None,
+                &staged.clips,
+                &[],
+                &record::rows(&Matrix3::IDENTITY),
+                (W, H),
+            )
+        });
+        let alone = draw.alone_in(&staged.draws).is_some();
+        let first = staged.draws.len() as u32;
+        staged.draws.push(draw);
+        staged.steps.push(Step::Draws(Batch {
+            image: resolved.image,
+            look: Arc::clone(&composer.no_look),
+            nearest: false,
+            first,
+            count: 1,
+            content: 0,
+            damage_tracked: false,
+            layers,
+        }));
+        (read_submitted(&composer, &target, &mut staged), covers, alone)
+    };
+    let part = crate::OpaqueRegion::Part([
+        MARGIN as f32 / PAGE.0 as f32,
+        0.0,
+        1.0 - MARGIN as f32 / PAGE.0 as f32,
+        1.0,
+    ]);
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    // Whole pixels; a window with round corners between pixels; one cut to
+    // a card's corners.
+    for (at, scale, radius, corner) in [
+        ([20.0, 10.0], 1.0, 0.0, None),
+        ([20.3, 10.1], 1.5, 6.0, None),
+        ([20.3, 10.1], 1.5, 0.0, Some(18.5)),
+    ] {
+        let case = format!("scale {scale}, radius {radius}, corner {corner:?}");
+        let (together, _, alone) =
+            render(crate::OpaqueRegion::None, red, at, scale, radius, corner);
+        assert!(!alone, "{case}: no layer is opaque");
+        let (pixels, covers, alone) = render(part, red, at, scale, radius, corner);
+        assert!(alone, "{case}: the page is drawn alone");
+        for (index, (got, want)) in pixels.iter().zip(&together).enumerate() {
+            let (x, y) = (index as u32 % W, H - 1 - index as u32 / W);
+            // The programs may round a filtered sample apart.
+            let step = i32::from(scale != 1.0);
+            assert!(
+                (0..4).all(|c| (i32::from(got[c]) - i32::from(want[c])).abs() <= step),
+                "{case}: pixel ({x}, {y}) is {got:?}, not {want:?}"
+            );
+        }
+        let (other, _, _) = render(part, blue, at, scale, radius, corner);
+        let covers: Vec<_> = covers.into_iter().flatten().collect();
+        let area: i32 = covers.iter().map(|[l, t, r, b]| (r - l) * (b - t)).max().unwrap_or(0);
+        assert!(area as f32 > 80.0 * 40.0 * scale * scale, "{case}: cover {covers:?}");
+        for [left, top, right, bottom] in covers {
+            for y in top..bottom {
+                for x in left..right {
+                    let index = ((H as i32 - 1 - y) * W as i32 + x) as usize;
+                    assert_eq!(pixels[index], other[index], "{case}: ({x}, {y}) shows what is below");
+                }
+            }
+        }
     }
 }
 
@@ -5421,6 +5627,73 @@ fn render_graded_client(
     (pixel(target, W / 2, H / 2), converted, copy.calls)
 }
 
+/// An app coming back after another had the screen shows its window from the
+/// image it had, with only what changed meanwhile copied into it. Images no
+/// frame shows go once they exceed the budget, the longest unused first.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_window_shown_again_copies_only_what_changed() {
+    let (composer, target) = composer_with_target();
+    let black = [0, 0, 0, 255];
+    let show = |client| render_graded_client(&composer, &target, black, client).0;
+    let image = |texture_id: i64| {
+        super::lock(&composer.state)
+            .uploads
+            .get(&texture_id)
+            .map(|import| Arc::clone(&import.image))
+    };
+    let another_app_for_a_while = || {
+        for _ in 0..100 {
+            show(shm_solid_client(4, 1, [40, 50, 60, 255], None, None));
+        }
+        composer.reap_vulkan();
+    };
+
+    show(shm_solid_client(2, 1, [200, 0, 0, 255], None, None));
+    let first = image(2).expect("the window's image");
+    another_app_for_a_while();
+    // The window repainted its middle when it got the focus back. Its other
+    // pixels differ here to show that they are not copied.
+    let mut raw = vec![90; (W * H * 4) as usize];
+    let middle = [W / 2 - 8, H / 2 - 8, 16, 16];
+    for y in middle[1]..middle[1] + middle[3] {
+        for x in middle[0]..middle[0] + middle[2] {
+            raw[((y * W + x) * 4) as usize..][..4].copy_from_slice(&[0, 200, 0, 255]);
+        }
+    }
+    let mut again = shm_solid_client(2, 2, [0; 4], None, None);
+    let super::Client::Image { sampled, .. } = &mut again else {
+        unreachable!("a window of one surface");
+    };
+    sampled.source = crate::ExternalTextureSource::Shm(
+        crate::ShmTextureFrame::new_pooled_with_format(
+            W,
+            H,
+            2,
+            raw,
+            super::client_buffer::ShmPixelFormat::Rgba8,
+            &Arc::new(super::client_buffer::ShmSnapshotPool::new()),
+            false,
+            Some(1),
+            Some(vec![middle]),
+        )
+        .expect("shm frame"),
+    );
+    assert_eq!(show(again), [0, 200, 0, 255], "the repainted middle");
+    assert_eq!(pixel(&target, 4, 4), [200, 0, 0, 255], "the unchanged rest");
+    assert!(Arc::ptr_eq(&first, &image(2).expect("the window's image")));
+
+    show(shm_solid_client(3, 1, [0, 0, 200, 255], None, None));
+    another_app_for_a_while();
+    let mut state = super::lock(&composer.state);
+    let serial = state.serial;
+    super::retire_idle_shm_images(&mut state.uploads, serial, u64::from(W * H * 4));
+    drop(state);
+    assert!(image(2).is_none(), "over the budget and unused the longest");
+    assert!(image(3).is_some(), "within the budget");
+    assert!(image(1).is_some() && image(4).is_some(), "on the screen");
+}
+
 /// A straight-alpha client renders identically to a premultiplied reference
 /// natively in Stagecraft Vulkan with zero GLES conversions.
 #[test]
@@ -5870,6 +6143,74 @@ fn bindless_tex_quads_batch_many_textures_bit_exact() {
         assert_eq!(mixed_bindless_pushes, 0);
     }
     drop(tile_buffers);
+}
+
+/// A wallpaper enlarged about the screen's centre and pictures with edges
+/// between pixels are drawn without reading their records for every pixel,
+/// and look exactly as with the general program, which a clip around the
+/// whole target makes them take.
+#[test]
+#[ignore = "needs a GPU"]
+fn scaled_images_match_the_general_program_bit_exact() {
+    let mut rig = rig(1, false);
+    fill_with(&mut rig.slices[0].0, |x, y| {
+        [
+            ((x * 5 + y) % 256) as u8,
+            ((x + y * 7) % 256) as u8,
+            ((x * 3 + y * 2) % 256) as u8,
+            255,
+        ]
+    });
+    let (w, h) = (W as f32, H as f32);
+    let picture = |dst, opacity| {
+        record::TexQuad::image(dst, [0.0, 0.0, w, h], (W, H), opacity, true)
+    };
+    // The home wallpaper comes to rest from 1.021 of its size.
+    let grown = |by: f32| [-w * by, -h * by, w * (1.0 + by), h * (1.0 + by)];
+    let quads = [
+        picture(grown(0.0105), 1.0),
+        picture([10.25, 7.5, 90.75, 60.125], 1.0),
+        picture([100.4, 20.6, 180.9, 100.1], 0.62),
+        // Narrower than a pixel, and across the target's edge.
+        picture([200.3, 10.0, 200.9, 90.0], 0.8),
+        picture([230.5, 90.5, w + 20.5, h + 20.5], 0.35),
+    ];
+    let clips = [record::ClipRecord::rect([-1000.0, -1000.0, 2000.0, 2000.0])];
+    let general = quads.map(|quad| quad.with_clips(ClipSpan { first: 0, count: 1 }));
+    let direct_ndc = [
+        [2.0 / w, 0.0, -1.0, 0.0],
+        [0.0, -2.0 / h, 1.0, 0.0],
+    ];
+    let steps = [Step::TexQuads {
+        image: Arc::clone(&rig.slices[0].1),
+        nearest: false,
+        first: 0,
+        count: quads.len() as u32,
+        content: 1,
+    }];
+    let mut frame = Frame::new(&rig.gpu).expect("frame");
+    let mut serial = 0;
+    let mut draw = |quads: &[record::TexQuad]| {
+        serial += 1;
+        let done = frame
+            .submit_with_shapes(
+                serial, &rig.target, &[], &[], &[], None, &clips, &[], &[], &[], quads, &[],
+                direct_ndc, &[], &steps, &[], &[], WHOLE, 0, None, None, None, &[], None,
+            )
+            .expect("submit");
+        if let Some(done) = done {
+            assert!(wait_fd(done.as_fd(), 5000));
+        }
+        frame.wait_idle();
+        read_target(&rig)
+    };
+    let expected = draw(&general);
+    assert!(expected.iter().any(|pixel| *pixel != expected[0]), "nothing drawn");
+    assert_eq!(draw(&quads), expected, "bindless");
+    device::with_bindless_disabled(|| {
+        assert_eq!(draw(&general), expected, "general without bindless");
+        assert_eq!(draw(&quads), expected, "without bindless");
+    });
 }
 
 /// Consecutive simple-slice `Step::Draws` batches from 8 distinct slice images
@@ -8904,6 +9245,41 @@ fn video_dmabuf(
     video
 }
 
+/// Submits `staged` over the whole target and reads the target, row by row
+/// in memory.
+fn read_submitted(
+    composer: &super::SceneComposer,
+    target: &GbmBuffer,
+    staged: &mut super::Staged,
+) -> Vec<[u8; 4]> {
+    let whole = [denial_flutter_engine::sys::FlutterRect {
+        left: 0.0,
+        top: 0.0,
+        right: f64::from(W),
+        bottom: f64::from(H),
+    }];
+    let damage = super::FrameDamage {
+        frame: &whole,
+        buffer: &whole,
+    };
+    let submitted = composer
+        .submit(staged, 1, damage, None)
+        .expect("submit");
+    if let Some(done) = submitted.completion {
+        assert!(wait_fd(done.as_fd(), 5000), "submission did not complete");
+    }
+    target
+        .map(0, 0, W, H, |mapping| {
+            let stride = mapping.stride() as usize;
+            let bytes = mapping.buffer();
+            (0..H as usize)
+                .flat_map(|y| (0..W as usize).map(move |x| y * stride + x * 4))
+                .map(|at| bytes[at..at + 4].try_into().unwrap())
+                .collect()
+        })
+        .expect("map target")
+}
+
 /// Stages `client` whole over an opaque background, submits it and reads
 /// the target: the pixels, how many windows were drawn from their layers and
 /// how many clients GLES copied.
@@ -8958,32 +9334,7 @@ fn render_client(
         }));
     }
     let layered = staged.layered as u32;
-    let whole = [denial_flutter_engine::sys::FlutterRect {
-        left: 0.0,
-        top: 0.0,
-        right: f64::from(W),
-        bottom: f64::from(H),
-    }];
-    let damage = super::FrameDamage {
-        frame: &whole,
-        buffer: &whole,
-    };
-    let submitted = composer
-        .submit(&mut staged, 1, damage, None)
-        .expect("submit");
-    if let Some(done) = submitted.completion {
-        assert!(wait_fd(done.as_fd(), 5000), "submission did not complete");
-    }
-    let pixels = target
-        .map(0, 0, W, H, |mapping| {
-            let stride = mapping.stride() as usize;
-            let bytes = mapping.buffer();
-            (0..H as usize)
-                .flat_map(|y| (0..W as usize).map(move |x| y * stride + x * 4))
-                .map(|at| bytes[at..at + 4].try_into().unwrap())
-                .collect()
-        })
-        .expect("map target");
+    let pixels = read_submitted(composer, target, &mut staged);
     (pixels, layered, copy.calls)
 }
 
@@ -9035,7 +9386,7 @@ fn video_layers_draw_without_a_copy() {
             revision: 1,
             feedback: None,
             color,
-            opaque: false,
+            opaque: crate::OpaqueRegion::None,
         },
     };
     let surface = |texture_id: i64, color: &dyn Fn(u32, u32) -> [u8; 4]| super::SampledClient {
@@ -9172,7 +9523,7 @@ fn video_layers_draw_without_a_copy() {
                 alpha: AlphaMode::PremultipliedElectrical,
                 ycbcr: Some(matrix),
             })),
-            opaque: false,
+            opaque: crate::OpaqueRegion::None,
         },
     };
     let matrices = [(4, 2), (2, 2), (6, 2), (2, 1)];
