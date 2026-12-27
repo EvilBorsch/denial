@@ -8965,19 +8965,54 @@ impl<'a> PassRecorder<'a> {
                     features | scene.draws[i as usize].layered_features(scene.draws, scene.clips)
                 });
                 let layout = gpu.layered_layout(&batch.image, layers)?;
-                self.use_program_in(Program::ComposeLayered, layout, features)?;
-                self.ensure_images_in(
-                    layout,
-                    &batch.image,
-                    batch.nearest,
-                    Some(&batch.look),
-                    None,
-                    Some(layers),
-                );
                 for draw_index in first..first + count {
-                    self.push(&draw_index);
-                    d.cmd_draw(command, 4, 1, 0, draw_index);
+                    let draw = &scene.draws[draw_index as usize];
+                    let outer = intersect_rect(self.vk_rect(draw.bounds(self.size)), cur_area);
+                    // Where the top layer hides the others, its image alone
+                    // is sampled, once and without blending.
+                    let alone = draw.alone_in(scene.draws).and_then(|(index, slot)| {
+                        let (interior, pass) = scene.draws[index as usize].alone_interior(
+                            scene.clips,
+                            self.scene_from_target.as_ref(),
+                            self.size,
+                        )?;
+                        let inner = intersect_rect(self.vk_rect(interior), outer);
+                        let image = if slot == 0 { &batch.image } else { &layers[slot - 1] };
+                        (inner == outer
+                            || u64::from(inner.extent.width) * u64::from(inner.extent.height)
+                                >= 32 * 32)
+                            .then_some((index, image, inner, pass))
+                    });
+                    let mut rest = InlineRects::<4>::new();
+                    match alone {
+                        Some((index, image, inner, pass)) => {
+                            self.use_program(slice_simple_program(true, pass.opacity))?;
+                            self.ensure_images(image, batch.nearest, None, None);
+                            self.push(&pass);
+                            self.set_scissor(inner);
+                            d.cmd_draw(command, 4, 1, 0, index);
+                            rest.extend(subtract_rect_strips(outer, inner));
+                        }
+                        None => rest.push(cur_area),
+                    }
+                    if !rest.is_empty() {
+                        self.use_program_in(Program::ComposeLayered, layout, features)?;
+                        self.ensure_images_in(
+                            layout,
+                            &batch.image,
+                            batch.nearest,
+                            Some(&batch.look),
+                            None,
+                            Some(layers),
+                        );
+                        self.push(&draw_index);
+                        for &strip in rest.as_slice() {
+                            self.set_scissor(strip);
+                            d.cmd_draw(command, 4, 1, 0, draw_index);
+                        }
+                    }
                 }
+                self.set_scissor(cur_area);
                 self.instances += count;
                 self.stamps.stamp(Some(draw_timing_kind(
                     &scene.draws[first as usize],

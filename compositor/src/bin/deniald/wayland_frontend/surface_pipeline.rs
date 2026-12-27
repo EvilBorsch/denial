@@ -410,28 +410,153 @@ mod popup_visible_geometry_tests {
     }
 }
 
-/// Whether a surface hides what lies under it: shown at full opacity, with an
-/// opaque region (`wl_surface.set_opaque_region`) that covers all it shows.
-/// The Vulkan composer then leaves out what it covers even when the buffer's
-/// format carries alpha.
+/// How much of a surface hides what lies under it: shown at full opacity,
+/// within its opaque region (`wl_surface.set_opaque_region`). The Vulkan
+/// composer then leaves out what it covers even when the buffer's format
+/// carries alpha.
 fn surface_opaque(
     states: &smithay::wayland::compositor::SurfaceData,
     renderer_state: &smithay::backend::renderer::utils::RendererSurfaceState,
-) -> bool {
+) -> OpaqueRegion {
     let opacity = states
         .cached_state
         .get::<AlphaModifierSurfaceCachedState>()
         .current()
         .multiplier_f32()
         .unwrap_or(1.0);
-    opacity == 1.0
-        && renderer_state.view().is_some_and(|view| {
-            renderer_state.opaque_regions().is_some_and(|regions| {
-                Rectangle::from_size(view.dst)
-                    .subtract_rects(regions.iter().copied())
-                    .is_empty()
-            })
-        })
+    match (
+        renderer_state.view(),
+        renderer_state.opaque_regions(),
+        renderer_state.buffer_size(),
+    ) {
+        (Some(view), Some(regions), Some(buffer)) if opacity == 1.0 => {
+            opaque_region(&view, regions, renderer_state.buffer_transform(), buffer)
+        }
+        _ => OpaqueRegion::None,
+    }
+}
+
+/// All of a surface's buffer when the opaque `regions` cover all the surface
+/// shows, else the largest of them: a client that rounds its window's corners
+/// leaves only a margin out. `buffer` is the buffer's size on the surface's
+/// own axes.
+fn opaque_region(
+    view: &smithay::backend::renderer::utils::SurfaceView,
+    regions: &[Rectangle<i32, Logical>],
+    transform: Transform,
+    buffer: Size<i32, Logical>,
+) -> OpaqueRegion {
+    let shown = Rectangle::from_size(view.dst);
+    if shown.subtract_rects(regions.iter().copied()).is_empty() {
+        return OpaqueRegion::Whole;
+    }
+    let Some(part) = regions
+        .iter()
+        .filter_map(|region| region.intersection(shown))
+        .max_by_key(|part| i64::from(part.size.w) * i64::from(part.size.h))
+    else {
+        return OpaqueRegion::None;
+    };
+    let buffer = buffer.to_f64();
+    let to_buffer = |rect| surface_crop_to_buffer(rect, 1.0, transform, buffer);
+    let (kx, ky) = (
+        view.src.size.w / f64::from(view.dst.w),
+        view.src.size.h / f64::from(view.dst.h),
+    );
+    let part = part.to_f64();
+    let part = to_buffer(Rectangle::new(
+        view.src.loc + Point::from((part.loc.x * kx, part.loc.y * ky)),
+        (part.size.w * kx, part.size.h * ky).into(),
+    ));
+    let size = to_buffer(Rectangle::from_size(buffer)).size;
+    OpaqueRegion::Part([
+        (part.loc.x / size.w) as f32,
+        (part.loc.y / size.h) as f32,
+        ((part.loc.x + part.size.w) / size.w) as f32,
+        ((part.loc.y + part.size.h) / size.h) as f32,
+    ])
+}
+
+#[cfg(test)]
+mod opaque_region_tests {
+    use super::*;
+
+    fn view(src: [f64; 4], dst: (i32, i32)) -> smithay::backend::renderer::utils::SurfaceView {
+        smithay::backend::renderer::utils::SurfaceView {
+            src: Rectangle::new((src[0], src[1]).into(), (src[2], src[3]).into()),
+            dst: dst.into(),
+            offset: Point::default(),
+        }
+    }
+
+    fn near(region: OpaqueRegion, want: [f32; 4]) {
+        let OpaqueRegion::Part(part) = region else {
+            panic!("{region:?} is no part");
+        };
+        assert!(
+            part.iter().zip(want).all(|(got, want)| (got - want).abs() < 1e-5),
+            "{part:?} is not {want:?}"
+        );
+    }
+
+    #[test]
+    fn a_page_with_rounded_window_corners_is_opaque_but_for_its_margins() {
+        // Firefox's page in a maximized window on the tablet.
+        let page = view([0.0, 0.0, 1696.0, 1152.0], (1696, 1152));
+        let regions = [Rectangle::new((8, 0).into(), (1680, 1152).into())];
+        let region = opaque_region(&page, &regions, Transform::Normal, (1696, 1152).into());
+        near(region, [8.0 / 1696.0, 0.0, 1688.0 / 1696.0, 1.0]);
+    }
+
+    #[test]
+    fn regions_over_all_a_surface_shows_make_it_opaque() {
+        let page = view([0.0, 0.0, 800.0, 600.0], (800, 600));
+        let halves = [
+            Rectangle::new((0, 0).into(), (800, 300).into()),
+            Rectangle::new((0, 300).into(), (800, 400).into()),
+        ];
+        let region = |regions: &[_]| {
+            opaque_region(&page, regions, Transform::Normal, (800, 600).into())
+        };
+        assert_eq!(region(&halves), OpaqueRegion::Whole);
+        // Alone, the larger one stands for the surface.
+        near(
+            region(&[halves[0], Rectangle::new((0, 500).into(), (800, 50).into())]),
+            [0.0, 0.0, 1.0, 0.5],
+        );
+        assert_eq!(region(&[]), OpaqueRegion::None);
+    }
+
+    #[test]
+    fn a_part_lies_where_the_buffer_holds_it() {
+        // A viewport shows the middle of the buffer at twice its size.
+        let cropped = view([100.0, 50.0, 200.0, 100.0], (400, 200));
+        let left_half = [Rectangle::new((0, 0).into(), (200, 200).into())];
+        near(
+            opaque_region(&cropped, &left_half, Transform::Normal, (400, 200).into()),
+            [0.25, 0.25, 0.5, 0.75],
+        );
+        // The surface's top left quarter in a turned or mirrored buffer, where
+        // `NativeWindowLayer::uv_at` samples it from.
+        let whole = view([0.0, 0.0, 400.0, 200.0], (400, 200));
+        let top_left = [Rectangle::new((0, 0).into(), (100, 50).into())];
+        let (start, end) = ((0.0, 0.25), (0.75, 1.0));
+        for (transform, (left, right), (top, bottom)) in [
+            (Transform::Normal, start, start),
+            (Transform::_90, start, end),
+            (Transform::_180, end, end),
+            (Transform::_270, end, start),
+            (Transform::Flipped, end, start),
+            (Transform::Flipped90, start, start),
+            (Transform::Flipped180, start, end),
+            (Transform::Flipped270, end, end),
+        ] {
+            near(
+                opaque_region(&whole, &top_left, transform, (400, 200).into()),
+                [left, top, right, bottom],
+            );
+        }
+    }
 }
 
 /// Maps a rectangle in a [`cropped_buffer_canvas`] back to buffer pixels.
@@ -1291,7 +1416,7 @@ impl WaylandFrontend {
             transform: Transform,
             scale: i32,
             source: Rectangle<f64, smithay::utils::Buffer>,
-            opaque: bool,
+            opaque: OpaqueRegion,
             dmabuf: Option<Dmabuf>,
             buffer_guard: Option<smithay::backend::renderer::utils::Buffer>,
             damage: Option<BufferDamage>,
@@ -1544,7 +1669,7 @@ impl WaylandFrontend {
                     scale_120: u32::try_from(scale).unwrap_or(1).saturating_mul(120),
                     composition_order: u32::try_from(layers.len()).unwrap_or(u32::MAX),
                     opacity,
-                    opaque,
+                    opaque: opaque == OpaqueRegion::Whole,
                     window_geometry,
                 });
             },

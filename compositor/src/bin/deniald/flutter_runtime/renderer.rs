@@ -31,5 +31,6 @@ pub(super) use texture::FlutterGlHandler;
 pub use texture::SampledBufferHoldBatch;
 pub(crate) use texture::client_formats;
 pub(crate) use texture::{
-    BufferDamage, ExternalTextureFrame, ShmSnapshotPool, ShmTextureFrame, SyncedWaylandScene,
+    BufferDamage, ExternalTextureFrame, OpaqueRegion, ShmSnapshotPool, ShmTextureFrame,
+    SyncedWaylandScene,
 };
