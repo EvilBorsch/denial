@@ -1155,6 +1155,34 @@ impl Draw {
         }
     }
 
+    /// `opaque` for a draw whose clips may cut it: the part of each rectangle
+    /// where every clip lets the pixels through whole. A window on its way to
+    /// a card is clipped to the card's corners and hides the wallpaper below
+    /// just the same.
+    pub(super) fn opaque_within_clips(
+        &self,
+        surface: Option<[f32; 4]>,
+        strip: Option<[f32; 4]>,
+        clips: &[ClipRecord],
+        edges: &[[f32; 4]],
+        scene_from_target: &[[f32; 4]; 3],
+        size: (u32, u32),
+    ) -> [Option<[i32; 4]>; 2] {
+        let span = ClipSpan {
+            first: self.clip_first,
+            count: self.flags[1],
+        };
+        let mut whole = *self;
+        whole.flags[1] = 0;
+        whole.opaque(surface, strip, size).map(|cover| {
+            let cover = cover?.map(|v| v as f32);
+            inscribed_pixels(
+                shrink_rect_by_clips(cover, scene_from_target, span, clips, edges)?,
+                1,
+            )
+        })
+    }
+
     /// Diagnostic: why the draw makes no cover over the target, in the
     /// order `opaque` checks; None when it covers.
     pub(super) fn why_no_cover(

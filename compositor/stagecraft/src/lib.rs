@@ -8389,7 +8389,14 @@ impl SceneComposer {
                             .push((crate::native_window::surface_texture(texture_id), index));
                         if opaque {
                             for cover in draw
-                                .opaque(Some(shown_local), strip_local, (width, height))
+                                .opaque_within_clips(
+                                    Some(shown_local),
+                                    strip_local,
+                                    &staged.clips,
+                                    &staged.edges,
+                                    &scene_from_target_rows,
+                                    (width, height),
+                                )
                                 .into_iter()
                                 .flatten()
                             {
@@ -8697,7 +8704,14 @@ impl SceneComposer {
                             if surface.is_some() {
                                 let index = staged.draws.len() as u32;
                                 for cover in draw
-                                    .opaque(surface, opaque_strip, (width, height))
+                                    .opaque_within_clips(
+                                        surface,
+                                        opaque_strip,
+                                        &staged.clips,
+                                        &staged.edges,
+                                        &scene_from_target_rows,
+                                        (width, height),
+                                    )
                                     .into_iter()
                                     .flatten()
                                 {

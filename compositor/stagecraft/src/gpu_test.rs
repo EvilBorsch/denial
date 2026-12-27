@@ -2489,8 +2489,8 @@ fn a_draw_split_around_a_cover_draws_the_same_pixels() {
 }
 
 /// Every pixel an opaque window claims to cover is the client's colour
-/// alone, at its antialiased edges too: what the window hides below may go
-/// undrawn.
+/// alone, at its antialiased edges and inside rounded clips too: what the
+/// window hides below may go undrawn.
 #[test]
 #[ignore = "needs a GPU"]
 fn an_opaque_window_paints_every_pixel_it_covers() {
@@ -2500,11 +2500,20 @@ fn an_opaque_window_paints_every_pixel_it_covers() {
     fill_with(&mut rig.slices[1].0, |_, _| [255, 0, 0, 255]);
     let client = Arc::clone(&rig.slices[1].1);
     let mut frame = Frame::new(&rig.gpu).expect("frame");
-    // Whole pixels, then a scale and edges between pixels.
-    for (scale, rect) in [
-        (1.0, [40.0, 20.0, 216.0, 108.0]),
-        (1.5, [27.3, 13.1, 144.2, 72.6]),
+    // Whole pixels, then a scale and edges between pixels, each also cut to
+    // a card's corners.
+    for (scale, rect, corner) in [
+        (1.0, [40.0, 20.0, 216.0, 108.0], None),
+        (1.5, [27.3, 13.1, 144.2, 72.6], None),
+        (1.0, [40.0, 20.0, 216.0, 108.0], Some(12.0)),
+        (1.5, [27.3, 13.1, 144.2, 72.6], Some(18.5)),
     ] {
+        let clips: Vec<_> = corner
+            .map(|radius: f32| {
+                record::ClipRecord::rrect(rect.map(|v: f32| v * scale), [radius; 4], [radius; 4])
+            })
+            .into_iter()
+            .collect();
         let rect = Rect {
             left: rect[0],
             top: rect[1],
@@ -2526,7 +2535,10 @@ fn an_opaque_window_paints_every_pixel_it_covers() {
         let placement = record::Placement::new(rect, client.size, None).expect("placement");
         let draw = record::window(
             &local,
-            ClipSpan::default(),
+            ClipSpan {
+                first: 0,
+                count: clips.len() as u32,
+            },
             &record::ndc_from_target(W, H),
             &style,
             &Matrix3::IDENTITY,
@@ -2535,8 +2547,15 @@ fn an_opaque_window_paints_every_pixel_it_covers() {
         )
         .expect("window draw");
         let surface = record::window_surface(&Matrix3::IDENTITY, &placement);
-        let [Some([left, top, right, bottom]), None] = draw.opaque(surface, None, (W, H)) else {
-            panic!("no cover at scale {scale}");
+        let [Some([left, top, right, bottom]), None] = draw.opaque_within_clips(
+            surface,
+            None,
+            &clips,
+            &[],
+            &record::rows(&Matrix3::IDENTITY),
+            (W, H),
+        ) else {
+            panic!("no cover at scale {scale}, corner {corner:?}");
         };
         let (mut draws, mut steps) = scene(&rig, 1, false);
         let index = draws.len() as u32;
@@ -2551,19 +2570,20 @@ fn an_opaque_window_paints_every_pixel_it_covers() {
             damage_tracked: false,
             layers: None,
         }));
-        submit_and_wait(&rig, &mut frame, &draws, &[], &steps);
+        submit_with_clips(&rig, &mut frame, 1, &draws, &[], &clips, &[], &steps, WHOLE);
         let inside = pixel(&rig.target_buffer, 128, H - 1 - 50);
         for y in top..bottom {
             for x in left..right {
                 let got = pixel(&rig.target_buffer, x as u32, H - 1 - y as u32);
-                assert_eq!(got, inside, "pixel ({x}, {y}) at scale {scale}");
+                assert_eq!(got, inside, "pixel ({x}, {y}) at scale {scale}, corner {corner:?}");
             }
         }
-        // The cover reaches the window's edges.
+        // The cover reaches the window's edges, or its corners' arcs.
         let edge = |v: f32| (v * scale).round() as i32;
+        let short = corner.map_or(1, |radius| (radius * 0.3) as i32 + 6);
         assert!(
-            (left - edge(rect.left)).abs() <= 1 && (right - edge(rect.right)).abs() <= 1,
-            "cover {left}..{right} at scale {scale}"
+            (left - edge(rect.left)).abs() <= short && (right - edge(rect.right)).abs() <= short,
+            "cover {left}..{right} at scale {scale}, corner {corner:?}"
         );
         assert!(frame.idle());
     }
