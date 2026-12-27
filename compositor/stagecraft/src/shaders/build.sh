@@ -24,6 +24,9 @@ glslc -O --target-env=vulkan1.3 -DSINGLE_DRAW -DLAYERED compose.frag -o compose_
 for shader in window_glass.vert window_glass.frag; do
   glslc -O --target-env=vulkan1.3 -DLAYERED "$shader" -o "${shader%.*}_layered.${shader##*.}.spv"
 done
+# Images whose edges lie between pixels.
+glslc -O --target-env=vulkan1.3 -DEDGES direct_tex_image.vert -o direct_tex_image_edges.vert.spv
+glslc -O --target-env=vulkan1.3 -DBATCH -DEDGES slice_simple.frag -o slice_simple_edges.frag.spv
 # Compute frost shaders (fused blur, zero-apron downsample, subgroup downsample, and stacked frost chaining).
 glslc -O --target-env=vulkan1.3 frost_fused.comp -o frost_fused.comp.spv
 glslc -O --target-env=vulkan1.3 frost_downsample.comp -o frost_downsample.comp.spv
@@ -36,6 +39,8 @@ glslc -O --target-env=vulkan1.2 -DBATCH -DBINDLESS slice_simple.vert -o slice_si
 glslc -O --target-env=vulkan1.2 -DBATCH -DBINDLESS slice_simple.frag -o slice_simple_batch_bindless.frag.spv
 glslc -O --target-env=vulkan1.2 -DBINDLESS direct_tex.frag -o direct_tex_bindless.frag.spv
 glslc -O --target-env=vulkan1.2 -DBINDLESS direct_tex_image.vert -o direct_tex_image_bindless.vert.spv
+glslc -O --target-env=vulkan1.2 -DEDGES -DBINDLESS direct_tex_image.vert -o direct_tex_image_edges_bindless.vert.spv
+glslc -O --target-env=vulkan1.2 -DBATCH -DEDGES -DBINDLESS slice_simple.frag -o slice_simple_edges_bindless.frag.spv
 glslc -O --target-env=vulkan1.2 -DBINDLESS direct_tex_glyph.vert -o direct_tex_glyph_bindless.vert.spv
 glslc -O --target-env=vulkan1.2 -DBINDLESS direct_tex_glyph.frag -o direct_tex_glyph_bindless.frag.spv
 glslc -O --target-env=vulkan1.2 -DBINDLESS direct_tex_blur.vert -o direct_tex_blur_bindless.vert.spv
