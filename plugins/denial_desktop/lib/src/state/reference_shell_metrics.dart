@@ -26,6 +26,12 @@ class ReferenceShellMetrics {
   /// home pill's, or brings back the pills that stepped aside for a
   /// full-screen app. A scroll that starts any higher stays with the app.
   static const double bottomEdgeHeight = 24.0;
+
+  /// How much farther in than the compositor's edge regions the shell takes
+  /// the start of a swipe. The compositor hands a swipe over 12 pixels in, and
+  /// Flutter's resampler puts its start where the finger is at the next frame:
+  /// a fast flick is this far by then.
+  static const double claimedSwipeTravel = 48.0;
   static const double edgePanelGestureWidth = 220.0;
 
   /// The keyboard's pill, and the area a swipe on it may start in: the

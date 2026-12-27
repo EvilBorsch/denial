@@ -140,6 +140,12 @@ class MobileShellBridge extends DenialBridge {
   int _sequence = 0;
   final requests = <String>[];
 
+  /// The windows sent the Back key.
+  final backs = <int>[];
+
+  @override
+  void navigateBack(DenialWindow window) => backs.add(window.objectId);
+
   /// The compositor publishes [next] as its windows.
   void publish(List<DenialWindow> next) {
     windows = List.unmodifiable(next);

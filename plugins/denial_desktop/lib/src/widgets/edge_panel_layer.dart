@@ -527,9 +527,10 @@ class _EdgePanelGestureTargetState
     );
     final controller = ref.read(referenceShellProvider.notifier);
     final size = MediaQuery.sizeOf(context);
+    final overApp = pill && ref.watch(appTakesEdgesProvider);
     final target = ReferenceShellMetrics.edgePanelGestureRect(
       size,
-      area: pill && ref.watch(appTakesEdgesProvider)
+      area: overApp
           ? ReferenceShellMetrics.edgePanelAppGestureSize
           : ReferenceShellMetrics.edgePanelGestureSize,
     );
@@ -537,7 +538,9 @@ class _EdgePanelGestureTargetState
       left: target.left,
       bottom: ReferenceShellMetrics.gestureBottomInset,
       width: target.width,
-      height: target.height,
+      height:
+          target.height +
+          (overApp ? ReferenceShellMetrics.claimedSwipeTravel : 0),
       child: TextFieldTapRegion(
         child: IgnorePointer(
           ignoring: edgePanelVisible,

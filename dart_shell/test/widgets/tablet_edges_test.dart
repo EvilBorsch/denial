@@ -2,6 +2,7 @@ import 'package:denial_desktop/src/state/reference_input_layout_coordinator.dart
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 import 'package:denial_desktop/src/state/reference_shell_state.dart';
+import 'package:denial_desktop/src/widgets/back_gesture_layer.dart';
 import 'package:denial_desktop/src/widgets/bottom_gesture_handle.dart';
 import 'package:denial_desktop/src/widgets/edge_panel_layer.dart';
 import 'package:denial_desktop/src/widgets/shade/status_bar.dart';
@@ -58,6 +59,7 @@ void main() {
                         onTap: () => tapsBelow += 1,
                       ),
                     ),
+                    if (!desktop) const MobileBackGestureLayer(),
                     if (!desktop) const ShadeStatusBar(),
                     EdgePanelLayer(hints: !desktop),
                     if (!desktop) const BottomGestureHandle(),
@@ -98,6 +100,10 @@ void main() {
       .firstOrNull
       ?.edge;
 
+  /// Где для оболочки начинается свайп, который отдал ей композитор: он узнаёт
+  /// его за 12 точек, а рывок к ближайшему кадру успевает уйти ещё дальше.
+  const claimed = Offset(0, -45);
+
   /// Палец ведёт [count] шагов по [step], по [milliseconds] на шаг, и
   /// поднимается через [hold].
   Future<void> drag(
@@ -122,7 +128,7 @@ void main() {
     testWidgets('рывок вверх от нижнего края на ${across * 100} % ширины '
         'уводит программу домой', (tester) async {
       final shell = await mount(tester);
-      final finger = Offset(tabletView.width * across, tabletView.height - 6);
+      final finger = Offset(tabletView.width * across, tabletView.height - 23);
       final layout = layoutOf(shell);
       expect(edgeAt(layout, finger), InputEdge.bottom);
       // Обычное нажатие там же по-прежнему достаётся программе.
@@ -133,7 +139,7 @@ void main() {
 
       await drag(
         tester,
-        finger,
+        finger + claimed,
         const Offset(4, -32),
         count: 8,
         milliseconds: 10,
@@ -145,6 +151,34 @@ void main() {
       await shell.finish(tester);
     });
   }
+
+  testWidgets(
+    'рывок «назад» с любого места полосы у края доходит до программы',
+    (tester) async {
+      final shell = await mount(tester);
+      for (final (from, inward) in [
+        (const Offset(1, 400), 1.0),
+        (const Offset(31, 400), 1.0),
+        (Offset(tabletView.width - 31, 400), -1.0),
+      ]) {
+        shell.bridge.backs.clear();
+        expect(
+          edgeAt(layoutOf(shell), from),
+          inward > 0 ? InputEdge.left : InputEdge.right,
+        );
+        await drag(
+          tester,
+          from + Offset(45 * inward, 0),
+          Offset(24 * inward, 0),
+          count: 6,
+          milliseconds: 10,
+        );
+        expect(shell.bridge.backs, [notes.objectId]);
+        await shell.settle(tester);
+      }
+      await shell.finish(tester);
+    },
+  );
 
   testWidgets('медленное движение от угла открывает «Недавние»', (
     tester,
@@ -219,7 +253,7 @@ void main() {
   testWidgets('рядом с кнопкой клавиатуры свайп открывает её, а нажатие '
       'достаётся программе', (tester) async {
     final shell = await mount(tester);
-    final finger = keyboardPill + const Offset(-44, -28);
+    final finger = keyboardPill + const Offset(-44, -31);
     final layout = layoutOf(shell);
     expect(edgeAt(layout, finger), InputEdge.bottom);
     expect(
@@ -229,7 +263,7 @@ void main() {
       ].any((region) => region.contains(finger)),
       isFalse,
     );
-    await tester.flingFrom(finger, const Offset(0, -140), 1200);
+    await tester.flingFrom(finger + claimed, const Offset(0, -140), 1200);
     await tester.pumpAndSettle();
     expect(stateOf(shell).edgePanelVisible, isTrue);
     expect(stateOf(shell).foregroundObjectId, notes.objectId);

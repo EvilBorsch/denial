@@ -203,11 +203,15 @@ class _BottomGestureHandleState extends ConsumerState<BottomGestureHandle>
     final controller = ref.read(referenceShellProvider.notifier);
     final shadeProgress = ref.watch(shadeProgressProvider);
     final sheet = ref.watch(shadeSheetProvider);
-    final hitHeight = shell.keyboardOpen
-        ? ReferenceShellMetrics.gestureKeyboardHitHeight
-        : ReferenceShellMetrics.gestureHitHeight;
     // Over the keyboard the edge has its own touches.
     final wholeEdge = ref.watch(appTakesEdgesProvider) && !shell.keyboardOpen;
+    final hitHeight = wholeEdge
+        ? ReferenceShellMetrics.bottomEdgeHeight -
+              ReferenceShellMetrics.gestureBottomInset +
+              ReferenceShellMetrics.claimedSwipeTravel
+        : shell.keyboardOpen
+        ? ReferenceShellMetrics.gestureKeyboardHitHeight
+        : ReferenceShellMetrics.gestureHitHeight;
     // The keyboard's pill keeps its place on the edge.
     final keyboardPill = ReferenceShellMetrics.edgePanelGestureRect(
       size,
@@ -374,10 +378,8 @@ class _BottomGestureHandleState extends ConsumerState<BottomGestureHandle>
                           Positioned(
                             left: left,
                             width: right - left,
+                            top: 0,
                             bottom: 0,
-                            height:
-                                ReferenceShellMetrics.bottomEdgeHeight -
-                                ReferenceShellMetrics.gestureBottomInset,
                             child: const AbsorbPointer(child: SizedBox()),
                           ),
                     ],
