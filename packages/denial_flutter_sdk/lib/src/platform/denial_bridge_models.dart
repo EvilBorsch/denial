@@ -326,6 +326,7 @@ class DenialTextPrediction {
     required this.correction,
     required this.suggestions,
     required this.languages,
+    this.nextLetters = const {},
   });
 
   /// The serial of the request this answers.
@@ -340,6 +341,10 @@ class DenialTextPrediction {
 
   /// The languages the suggestions come from, such as `en` and `it`.
   final List<String> languages;
+
+  /// Какие буквы бывают после [word] и как часто, в долях единицы; пробел —
+  /// слово на нём заканчивается. Для пустого слова — первые буквы слов.
+  final Map<String, double> nextLetters;
 }
 
 class DenialSettingsDocument {

@@ -260,6 +260,12 @@ final class BridgeEventsClient {
               languages: List<String>.unmodifiable(
                 payload.languages ?? const <String>[],
               ),
+              nextLetters: Map<String, double>.unmodifiable(
+                Map.fromIterables(
+                  (payload.nextLetters ?? '').split(''),
+                  payload.nextWeights ?? const <double>[],
+                ),
+              ),
             ),
           );
         }

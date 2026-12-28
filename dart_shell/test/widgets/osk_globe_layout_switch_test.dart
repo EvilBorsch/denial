@@ -495,7 +495,7 @@ void main() {
       await tester.tapAt(letter.translate(between + 6, 0));
       await tester.pumpAndSettle();
       expect(bridge.typed, ['н', '7']);
-      // Нижний ряд букв кончается раньше: до «0» от Super дальше.
+      // Нижний ряд букв кончается раньше: до «0» от пробела дальше.
       await tester.tapAt(tester.getCenter(find.text('0')).translate(-45, 0));
       await tester.pumpAndSettle();
       expect(bridge.typed, ['н', '7', '0']);

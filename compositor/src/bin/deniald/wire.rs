@@ -450,6 +450,7 @@ pub struct TextPrediction {
     pub correction: Option<String>,
     pub suggestions: Vec<String>,
     pub languages: Vec<String>,
+    pub next_letters: Vec<(char, f32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1,6 +1,7 @@
 //! Run the keyboard predictor on its own.
 //!
 //!   denial-predict [GLOBAL] suggest WORD...
+//!   denial-predict [GLOBAL] next CORPUS...
 //!   denial-predict [GLOBAL] bench CORPUS... [BENCH]
 //!   denial-predict [GLOBAL] tune CORPUS... --params NAME[,NAME...] [TUNE]
 //!   denial-predict [GLOBAL] pairs FILE... [--failures N]
@@ -158,6 +159,29 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
+        // Таблица для e2e-замера клавиатуры: каждое начало слова текста и
+        // вероятности букв после него.
+        "next" => {
+            let mut prefixes = std::collections::BTreeSet::from([String::new()]);
+            for path in &args.rest {
+                let text =
+                    std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+                for word in text.to_lowercase().split(|c: char| !c.is_alphabetic()) {
+                    let ends = word.char_indices().map(|(at, c)| at + c.len_utf8());
+                    prefixes.extend(ends.map(|end| word[..end].to_owned()));
+                }
+            }
+            for prefix in prefixes {
+                let letters: Vec<String> = predictor
+                    .lexicon
+                    .next_letters(&prefix)
+                    .iter()
+                    .map(|(letter, share)| format!("{letter}{share:.6}"))
+                    .collect();
+                println!("{prefix}\t{}", letters.join("\t"));
+            }
+            Ok(())
+        }
         "bench" => bench_command(&mut predictor, args),
         "tune" => tune_command(&mut predictor, args),
         "swipe" => swipe_command(&predictor, args),
@@ -188,7 +212,7 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
-        _ => Err("command: suggest, bench, tune, pairs, tuning, swipe or swipe-bench".into()),
+        _ => Err("command: suggest, next, bench, tune, pairs, tuning, swipe or swipe-bench".into()),
     }
 }
 
