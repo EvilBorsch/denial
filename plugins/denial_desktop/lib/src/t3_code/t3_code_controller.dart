@@ -5,6 +5,7 @@ import 'package:denial_flutter_sdk/models.dart' show DenialWindow;
 import 'package:denial_flutter_sdk/settings.dart';
 import 'package:denial_flutter_sdk/state.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../desktop/desktop_workspace.dart';
@@ -276,13 +277,7 @@ class T3CodeController extends Notifier<T3IslandState> {
           onError: _failVoice,
         );
     // Пока человек говорит, T3 Code успевает запуститься.
-    unawaited(
-      _connectIfAvailable(launchIfStopped: true).then((connected) {
-        if (!connected && voice == _voice) {
-          _failVoice('Не удалось подключиться к T3 Code');
-        }
-      }),
-    );
+    unawaited(_connectIfAvailable(launchIfStopped: true));
     try {
       await voice.started;
     } on StateError catch (error) {
@@ -325,9 +320,17 @@ class T3CodeController extends Notifier<T3IslandState> {
     );
   }
 
+  /// Голосовой запрос не ушёл. Что успели сказать, остаётся в буфере обмена.
   void _failVoice(String message) {
+    final spoken = state.voiceTranscript;
     cancelVoice();
-    _showTransientNotice(message, isError: true);
+    if (spoken.isNotEmpty) {
+      unawaited(Clipboard.setData(ClipboardData(text: spoken)));
+    }
+    _showTransientNotice(
+      spoken.isEmpty ? message : '$message. Сказанное — в буфере обмена',
+      isError: true,
+    );
   }
 
   /// Sends a text prompt (from Search AI button, voice result, or Dynamic
@@ -338,22 +341,24 @@ class T3CodeController extends Notifier<T3IslandState> {
   }) async {
     final trimmed = prompt.trim();
     if (trimmed.isEmpty) return;
+    // Пока отправляется один запрос, человек уже может диктовать другой.
+    void fail(String message) => _voice == null
+        ? _failVoice(message)
+        : _showTransientNotice(message, isError: true);
 
     final connected = await _connectIfAvailable(launchIfStopped: true);
     final paths = _paths;
     if (!connected || paths == null) {
-      state = state.copyWith(voicePhase: T3VoicePhase.idle);
-      _showTransientNotice(
+      fail(
         paths == null
             ? 'T3 Code не установлен (Настройки → T3 Code)'
             : 'T3 Code не отвечает',
-        isError: true,
       );
       return;
     }
 
     state = state.copyWith(
-      voicePhase: T3VoicePhase.sending,
+      voicePhase: _voice == null ? T3VoicePhase.sending : null,
       clearErrorMessage: true,
     );
 
@@ -389,9 +394,9 @@ class T3CodeController extends Notifier<T3IslandState> {
       final unread = Set<String>.of(state.unreadCompletedThreadIds)
         ..remove(threadId);
       state = state.copyWith(
-        voicePhase: T3VoicePhase.idle,
-        voiceTranscript: '',
-        clearVoiceTargetThreadId: true,
+        voicePhase: _voice == null ? T3VoicePhase.idle : null,
+        voiceTranscript: _voice == null ? '' : null,
+        clearVoiceTargetThreadId: _voice == null,
         selectedThreadId: threadId,
         expanded: false,
         unreadCompletedThreadIds: unread,
@@ -401,8 +406,7 @@ class T3CodeController extends Notifier<T3IslandState> {
       _client.subscribeThread(threadId, _handleThreadEvent);
     } catch (error) {
       debugPrint('T3CodeController sendTextPrompt failed: $error');
-      state = state.copyWith(voicePhase: T3VoicePhase.idle);
-      _showTransientNotice('Не удалось отправить запрос в T3', isError: true);
+      fail('Не удалось отправить запрос в T3');
     }
   }
 

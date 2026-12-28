@@ -8,6 +8,7 @@ import 'package:denial_desktop/src/t3_code/t3_code_models.dart';
 import 'package:denial_flutter_sdk/platform.dart';
 import 'package:denial_flutter_sdk/settings.dart' show shellSettingsProvider;
 import 'package:denial_flutter_sdk/state.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -160,20 +161,54 @@ void main() {
     expect(server.prompts, [('new', speech.result)]);
   });
 
-  test(
-    'T3 Code не запустился: запись прекращается, пузырёк говорит почему',
-    () async {
-      server
-        ..running = false
-        ..launch = Completer<bool>();
-      await controller().toggleVoice();
-      server.launch!.complete(false);
-      await until((state) => state.errorMessage != null);
-      expect(island().errorMessage, 'Не удалось подключиться к T3 Code');
-      expect(island().voicePhase, T3VoicePhase.idle);
-      await until((_) => !speech.recording);
-    },
-  );
+  test('T3 Code не запустился: сказанное остаётся в буфере обмена', () async {
+    String? clipboard;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        });
+    server
+      ..running = false
+      ..launch = (Completer<bool>()..complete(false));
+    await controller().toggleVoice();
+    await controller().toggleVoice();
+    expect(
+      island().errorMessage,
+      'T3 Code не отвечает. Сказанное — в буфере обмена',
+    );
+    expect(clipboard, speech.result);
+    expect(island().voicePhase, T3VoicePhase.idle);
+    expect(server.prompts, isEmpty);
+  });
+
+  test('запрос из поиска, пока человек диктует, записи не мешает', () async {
+    await controller().toggleVoice();
+    await controller().sendTextPrompt('Какая погода?');
+    expect(island().voicePhase, T3VoicePhase.recording);
+    expect(speech.recording, isTrue);
+    await controller().toggleVoice();
+    expect(server.prompts, [('new', 'Какая погода?'), ('new', speech.result)]);
+  });
+
+  test('пока распознаётся одна запись, вторая не начинается и первую не '
+      'обрывает', () async {
+    await controller().toggleVoice();
+    speech.transcription = Completer<void>();
+    final sent = controller().toggleVoice();
+    await until((state) => state.voicePhase == T3VoicePhase.finishing);
+    final dictation = speech.recognizer.listen(
+      onHeard: (_) {},
+      onLevel: (_) {},
+      onError: fail,
+    );
+    await expectLater(dictation.started, throwsStateError);
+    speech.transcription!.complete();
+    await sent;
+    expect(server.prompts, [('new', speech.result)]);
+  });
 
   test('ответ голосом уходит в тот же тред, отменённый не уходит', () async {
     await controller().toggleVoice(replyToThreadId: 'thr-7');

@@ -232,23 +232,25 @@ void main() {
     await close(tester, container);
   });
 
-  testWidgets('распознаватель упал: полоса говорит об этом, следующая диктовка '
-      'запускает его заново', (tester) async {
+  testWidgets('распознаватель упал: услышанное печатается, полоса говорит, что '
+      'случилось, следующая диктовка запускает его заново', (tester) async {
     final (editor, speech, container) = await open(tester);
     await tester.tap(microphone);
+    await tester.pumpAndSettle();
+    speech.hear('Привет, буду');
     await tester.pumpAndSettle();
     speech.crash();
     await tester.pumpAndSettle();
     expect(find.text('Распознаватель речи остановился'), findsOneWidget);
     expect(speech.screenKeptOn, isFalse);
-    expect(editor.typed, isEmpty);
+    expect(editor.typed, ['Привет, буду']);
 
     await tester.tap(microphone);
     await tester.pumpAndSettle();
     await tester.tap(stop);
     await tester.pumpAndSettle();
     expect(speech.launches, 2);
-    expect(editor.typed, [speech.result]);
+    expect(editor.typed.last, ' ${speech.result}');
     await close(tester, container);
   });
 

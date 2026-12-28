@@ -73,7 +73,11 @@ class OskDictationController extends Notifier<OskDictation> {
             heard: state.heard,
             level: level,
           ),
-          onError: _fail,
+          onError: (message) {
+            final heard = state.heard;
+            _fail(message);
+            if (heard.isNotEmpty) onText(heard);
+          },
         );
     try {
       await session.started;

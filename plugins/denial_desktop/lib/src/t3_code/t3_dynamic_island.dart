@@ -352,7 +352,7 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill> {
       inner = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (isRecording) ...[
+          if (state.voicePhase != T3VoicePhase.sending) ...[
             _PillActionDot(
               icon: Icons.close_rounded,
               background: p.subtleFill,

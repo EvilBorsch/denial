@@ -17,6 +17,9 @@ class FakeSpeechRecognizer {
   /// Пока GigaAM загружается, запись не начинается.
   Completer<void>? warmup;
 
+  /// Запись остановлена, но ещё распознаётся.
+  Completer<void>? transcription;
+
   int launches = 0;
   int? _recording;
   _FakeProcess? _process;
@@ -95,6 +98,7 @@ class FakeSpeechRecognizer {
       case 'stop_and_transcribe':
         _recording = null;
         _emit({'event': 'recording_stopped', 'session_id': session});
+        await transcription?.future;
         _emit({
           'event': 'final_transcript',
           'session_id': session,

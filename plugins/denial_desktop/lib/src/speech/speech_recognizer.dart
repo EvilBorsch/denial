@@ -43,20 +43,27 @@ class SpeechRecognizer {
   int _sessions = 0;
   int _levels = 0;
 
-  /// Начинает слушать. Микрофон один, поэтому прежняя диктовка прерывается.
+  /// Начинает слушать. Микрофон один: прежняя диктовка прерывается, а если её
+  /// запись уже распознаётся, то новая не начинается.
   SpeechSession listen({
     required void Function(String heard) onHeard,
     required void Function(double level) onLevel,
     required void Function(String message) onError,
   }) {
-    _session?._fail('Микрофон занят другой диктовкой');
-    final session = _session = SpeechSession._(
+    final session = SpeechSession._(
       this,
       ++_sessions,
       onHeard,
       onLevel,
       onError,
     );
+    final previous = _session;
+    if (previous?._text != null) {
+      session._started.completeError(StateError('Распознаю предыдущую запись'));
+      return session;
+    }
+    previous?._fail('Микрофон занят другой диктовкой');
+    _session = session;
     unawaited(_begin(session));
     return session;
   }
@@ -96,11 +103,11 @@ class SpeechRecognizer {
         .transform(const LineSplitter())
         .listen(
           (line) => _handle(jsonDecode(line) as Map<String, dynamic>),
-          onDone: () async {
-            if (await _process != process) return;
+          onDone: () => _process?.then((current) {
+            if (current != process) return;
             _process = null;
             _session?._fail('Распознаватель речи остановился');
-          },
+          }).ignore(),
         );
     for (final command in const [
       {
@@ -114,13 +121,13 @@ class SpeechRecognizer {
     return process;
   }
 
-  void _send(Map<String, Object> command) => unawaited(
-    _process?.then((process) => process.stdin.writeln(jsonEncode(command))),
-  );
+  void _send(Map<String, Object> command) => _process
+      ?.then((process) => process.stdin.writeln(jsonEncode(command)))
+      .ignore();
 
   /// Процесс завершается сам, когда ему больше неоткуда ждать команд.
   void _quit() {
-    unawaited(_process?.then((process) => process.stdin.close()));
+    _process?.then((process) => process.stdin.close()).ignore();
     _process = null;
   }
 
@@ -189,7 +196,7 @@ class SpeechSession {
   Future<void> get started => _started.future;
 
   /// Перестаёт слушать и отдаёт весь текст. Если распознать запись целиком не
-  /// вышло, то услышанное по ходу речи.
+  /// вышло, то услышанное по ходу речи, а если не было и его, то пустой.
   Future<String> finish() {
     _recognizer
       .._send({'command': 'stop_and_transcribe', 'session_id': _id})
@@ -209,7 +216,7 @@ class SpeechSession {
 
   void _complete(String text) {
     _end();
-    _text!.complete(text);
+    _text!.complete(text.isEmpty ? _heard : text);
   }
 
   void _fail(String message) {
