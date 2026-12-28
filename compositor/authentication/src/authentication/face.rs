@@ -220,17 +220,20 @@ fn look(
     // A look cancelled by the screen going dark may already be wanted again.
     if current && result != Look::Cancelled {
         state.face.requested = false;
-        match result {
-            Look::Match => fingerprint::begin_unlock(shared, &mut state, "Face recognized"),
-            Look::NoMatch => {
-                state.face.rejected = true;
-                state.face.rejections += 1;
-                if state.face.exhausted() {
-                    info!("too many unknown faces; only the PIN or password unlocks");
-                }
-            }
-            Look::Nobody | Look::Cancelled | Look::Unavailable => {}
+    }
+    match result {
+        Look::Match if current => {
+            fingerprint::begin_unlock(shared, &mut state, "Face recognized");
         }
+        // Turning the screen off does not give a stranger the try back.
+        Look::NoMatch if shared.locked.load(Ordering::Acquire) && state.lock_epoch == epoch => {
+            state.face.rejected = true;
+            state.face.rejections += 1;
+            if state.face.exhausted() {
+                info!("too many unknown faces; only the PIN or password unlocks");
+            }
+        }
+        _ => {}
     }
     shared.push_event(credential_event(shared, &state));
 }
@@ -258,7 +261,8 @@ impl SocketBackend {
     }
 
     /// Asks for one look and waits for its answer. A cancelled look is told to
-    /// stop, and the service stays for the next one.
+    /// stop, and the service stays for the next one; it still says when it
+    /// has seen a wrong face by then.
     fn ask(
         connection: &Async<UnixStream>,
         cancelled: &dyn Fn() -> bool,
@@ -288,9 +292,9 @@ impl SocketBackend {
                 }
             }
             Ok(match answer.as_slice() {
+                b"no\n" => Look::NoMatch,
                 _ if stopped => Look::Cancelled,
                 b"ok\n" => Look::Match,
-                b"no\n" => Look::NoMatch,
                 b"nobody\n" => Look::Nobody,
                 _ => Look::Unavailable,
             })

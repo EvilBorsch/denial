@@ -738,7 +738,7 @@ impl RuntimeState {
         crate::cpu_scheduling::note_interaction();
         // Камера поверх экрана блокировки занята съёмкой.
         if let Some(authentication) = self.authentication.as_ref()
-            && !self.lock_camera.active()
+            && !self.lock_camera.granted()
         {
             authentication.note_locked_activity(now);
         }
