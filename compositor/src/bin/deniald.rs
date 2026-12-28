@@ -446,6 +446,14 @@ fn main() {
         }
         return;
     }
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next().is_some_and(|mode| mode == "--pam") {
+        if let Err(error) = authentication::pam_process::run(arguments) {
+            eprintln!("deniald PAM: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     let result = denial_main();
     let teardown = gpu_transfer::finish_process_workers();

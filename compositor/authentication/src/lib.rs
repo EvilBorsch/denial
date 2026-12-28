@@ -17,6 +17,8 @@ mod gatekeeper;
 pub mod home_key;
 #[path = "authentication/lock_capability.rs"]
 mod lock_capability;
+#[path = "authentication/pam_process.rs"]
+pub mod pam_process;
 #[path = "authentication/pin.rs"]
 pub mod pin;
 #[path = "authentication/session_lock.rs"]
@@ -442,7 +444,6 @@ impl PamApi {
 }
 
 struct PamBackend {
-    api: PamApi,
     service: CString,
 }
 
@@ -454,20 +455,22 @@ const PIN_SERVICE: &CStr = c"denial-pin";
 
 impl PamBackend {
     fn load() -> Result<Self, String> {
+        PamApi::load()?;
         let service = configured_pam_service();
         Ok(Self {
-            api: PamApi::load()?,
             service: CString::new(service).expect("validated PAM service contains no NUL"),
         })
     }
+}
 
-    /// Runs `service`'s authentication, then its account policy if asked.
-    /// None where PAM could not start.
-    fn run_authentication(
+impl PamApi {
+    /// Runs the asked parts of `service`: its authentication, then its account
+    /// policy. None where PAM could not start.
+    fn run(
         &self,
         service: &CStr,
         username: &CStr,
-        account_policy: bool,
+        steps: PamSteps,
         context: &mut PamConversationContext<'_>,
     ) -> Option<c_int> {
         let adapter = PamConversation {
@@ -477,23 +480,31 @@ impl PamBackend {
         let mut handle = ptr::null_mut();
         // SAFETY: service, username, adapter and handle out-pointer remain live for pam_start.
         let mut result =
-            unsafe { (self.api.start)(service.as_ptr(), username.as_ptr(), &adapter, &mut handle) };
+            unsafe { (self.start)(service.as_ptr(), username.as_ptr(), &adapter, &mut handle) };
         if result != PAM_SUCCESS || handle.is_null() {
             return None;
         }
         // SAFETY: handle is live until pam_end, which balances the successful
         // pam_start exactly once.
         unsafe {
-            (self.api.fail_delay)(handle, 0);
-            (self.api.set_item)(handle, PAM_TTY, c"denial".as_ptr().cast());
-            result = (self.api.authenticate)(handle, PAM_DISALLOW_NULL_AUTHTOK);
-            if account_policy && result == PAM_SUCCESS {
-                result = (self.api.account_management)(handle, PAM_SILENT);
+            (self.fail_delay)(handle, 0);
+            (self.set_item)(handle, PAM_TTY, c"denial".as_ptr().cast());
+            if steps.credentials {
+                result = (self.authenticate)(handle, PAM_DISALLOW_NULL_AUTHTOK);
             }
-            (self.api.end)(handle, result);
+            if steps.account_policy && result == PAM_SUCCESS {
+                result = (self.account_management)(handle, PAM_SILENT);
+            }
+            (self.end)(handle, result);
         }
         Some(result)
     }
+}
+
+#[derive(Clone, Copy)]
+struct PamSteps {
+    credentials: bool,
+    account_policy: bool,
 }
 
 const PAM_SUCCESS: c_int = 0;
@@ -681,29 +692,12 @@ impl AuthenticationBackend for PamBackend {
             conversation: &mut conversation,
             cancelled: &cancelled,
         };
-        let adapter = PamConversation {
-            conv: Some(pam_conversation),
-            appdata_ptr: (&mut context as *mut PamConversationContext<'_>).cast(),
+        let steps = PamSteps {
+            credentials: false,
+            account_policy: true,
         };
-        let mut handle = ptr::null_mut();
-        // SAFETY: all pointers remain live until the balanced pam_end below.
-        let mut result = unsafe {
-            (self.api.start)(
-                self.service.as_ptr(),
-                username.as_ptr(),
-                &adapter,
-                &mut handle,
-            )
-        };
-        if result != PAM_SUCCESS || handle.is_null() {
-            return Err(format!("PAM account initialization failed: {result}"));
-        }
-        // SAFETY: handle is owned by this call and ended exactly once.
-        unsafe {
-            (self.api.set_item)(handle, PAM_TTY, c"denial".as_ptr().cast());
-            result = (self.api.account_management)(handle, PAM_SILENT);
-            (self.api.end)(handle, result);
-        }
+        let result = pam_process::ask(&self.service, &username, steps, &mut context)
+            .ok_or("PAM account initialization failed")?;
         if result == PAM_SUCCESS {
             Ok(())
         } else {
@@ -724,7 +718,11 @@ impl AuthenticationBackend for PamBackend {
             conversation,
             cancelled,
         };
-        let result = self.run_authentication(&self.service, &username, true, &mut context);
+        let steps = PamSteps {
+            credentials: true,
+            account_policy: true,
+        };
+        let result = pam_process::ask(&self.service, &username, steps, &mut context);
         let was_cancelled = cancelled();
         let Some(result) = result else {
             return if was_cancelled {
@@ -774,7 +772,11 @@ impl AuthenticationBackend for PamBackend {
             conversation: &mut conversation,
             cancelled: &|| false,
         };
-        let result = self.run_authentication(PIN_SERVICE, &username, false, &mut context);
+        let steps = PamSteps {
+            credentials: true,
+            account_policy: false,
+        };
+        let result = pam_process::ask(PIN_SERVICE, &username, steps, &mut context);
         if result != Some(PAM_SUCCESS) {
             warn!(?result, "the denial-pin PAM service did not take the PIN");
         }
