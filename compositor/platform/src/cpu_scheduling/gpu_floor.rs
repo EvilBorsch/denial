@@ -14,14 +14,18 @@
 //! GPU holds a minimum frequency, and afterwards Denial withdraws it (writes
 //! 0, devfreq's "no minimum"):
 //!
-//! - On drivers that honor frame fence deadlines (Adreno, panfrost), the floor
-//!   is the lowest operating point of at least half the highest. The deadlines
+//! - While the user only interacts, such as scrolling an application, on
+//!   drivers that honor frame fence deadlines (Adreno, panfrost), the floor is
+//!   the lowest operating point of at least half the highest. The deadlines
 //!   Denial sets on frame fences raise the clock from there for any frame that
-//!   needs more. The shell's own motion has a level of its own,
-//!   [`SHELL_MOTION_CLOCK`].
+//!   needs more.
 //! - On drivers that ignore fence deadlines (panthor, and msm in a kernel
 //!   without [`MSM_DEADLINE_LEAD`]), nothing would raise the clock from the
 //!   lower level, so the floor stays at the highest operating point.
+//! - While the shell itself moves, the floor is the highest operating point
+//!   everywhere: its blurred frames fill a large panel's refresh interval, and
+//!   a deadline raises the clock only for a frame still running just before it,
+//!   too late to finish in time.
 //!
 //! Identical swipes on a Motorola Edge 70 at 120 Hz (Adreno, 259 to 1150 MHz,
 //! 2026-12-24), as frames dropped and battery power:
@@ -31,6 +35,10 @@
 //! | none | 2.2 %, 1.53 W | 2.7 %, 1.58 W | |
 //! | 645 MHz | 1.6 %, 1.57 W | 1.8 %, 1.62 W | 0.0-0.3 % |
 //! | 1150 MHz | 1.5 %, 2.02 W | 0.2 %, 1.86 W | 0.0-0.2 % |
+//!
+//! The shell's animations on a OnePlus Pad 3 at 120 Hz (Adreno, 160 to
+//! 1100 MHz, 2026-12-27), late frames of 6300 each: 54 at a minimum of 607 MHz
+//! and 14 at 1100 MHz.
 //!
 //! Withdrawing restores no value read back: `min_freq` reads the effective
 //! minimum, which includes the GPU driver's own short boosts
@@ -71,21 +79,6 @@ const WITHOUT_DEADLINES: &[&str] = &["panthor"];
 /// него msm перестаёт их замечать после 256 кадров, когда номер кадра
 /// переходит через 2^32, и опоздавшему кадру частоту не поднимет никто.
 const MSM_DEADLINE_LEAD: &str = "/sys/module/msm/parameters/deadline_lead_us";
-
-/// The clock the GPU holds while the shell itself moves, under a finger or in
-/// an animation. Input alone, such as scrolling an application, holds half.
-const SHELL_MOTION_CLOCK: Clock = Clock::Half;
-
-/// A minimum frequency on a GPU whose driver honors fence deadlines; without
-/// them every floor is the highest operating point.
-#[derive(Clone, Copy)]
-#[allow(dead_code, reason = "SHELL_MOTION_CLOCK names one of them")]
-enum Clock {
-    /// The lowest operating point of at least half the highest.
-    Half,
-    /// The highest operating point.
-    Top,
-}
 
 /// Why the GPU has a floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,9 +130,8 @@ pub(super) struct GpuFloor<D: DevfreqAccess = SysfsDevfreq> {
     devfreq: D,
     /// The minimum frequency held for [`Level::Input`].
     input: u64,
-    /// The minimum frequency held for [`Level::Shell`].
-    shell: u64,
-    /// The highest operating point, used to detect external frequency caps.
+    /// The highest operating point: the minimum frequency held for
+    /// [`Level::Shell`]. A maximum below it is an external cap.
     top: u64,
     state: State,
     /// Whether the last interaction found the GPU capped, to log changes only.
@@ -222,15 +214,10 @@ impl<D: DevfreqAccess> GpuFloor<D> {
     /// deadlines.
     fn new(device: PathBuf, devfreq: D, frequencies: &str, deadlines: bool) -> Option<Self> {
         let (half, top) = half_and_highest(frequencies)?;
-        let hz = |clock| match clock {
-            Clock::Half if deadlines => half,
-            Clock::Half | Clock::Top => top,
-        };
         let floor = Self {
             device,
             devfreq,
-            input: hz(Clock::Half),
-            shell: hz(SHELL_MOTION_CLOCK),
+            input: if deadlines { half } else { top },
             top,
             state: State::Withdrawn,
             capped: false,
@@ -246,8 +233,7 @@ impl<D: DevfreqAccess> GpuFloor<D> {
         tracing::info!(
             device = %floor.device.display(),
             input_hz = floor.input,
-            shell_hz = floor.shell,
-            highest_hz = floor.top,
+            shell_hz = floor.top,
             minimum_hz = floor.current(),
             "GPU interaction floor active"
         );
@@ -262,7 +248,7 @@ impl<D: DevfreqAccess> GpuFloor<D> {
     pub(super) fn raise(&mut self, level: Level) {
         let hz = match level {
             Level::Input => self.input,
-            Level::Shell => self.shell,
+            Level::Shell => self.top,
         };
         if self.state == State::Declined || self.state == State::Raised(hz) {
             return;
@@ -498,7 +484,6 @@ mod tests {
     fn the_shell_level_replaces_the_input_level_and_both_withdraw() {
         let devfreq = Devfreq::new();
         let mut floor = mock_floor(&devfreq);
-        floor.shell = HIGHEST;
         floor.raise(Level::Input);
         assert_eq!(devfreq.user_hz(), HALF);
         floor.raise(Level::Shell);
@@ -642,7 +627,7 @@ mod tests {
                 fs::write(sysfs.deadline_lead(), lead).unwrap();
             }
             let floor = sysfs.discover().unwrap();
-            assert_eq!((floor.input, floor.shell), (HIGHEST, HIGHEST), "{lead:?}");
+            assert_eq!(floor.input, HIGHEST, "{lead:?}");
         }
     }
 
@@ -676,7 +661,6 @@ mod tests {
             device: device.clone(),
             devfreq: SysfsDevfreq { min_freq, max_freq },
             input: 646_000_000,
-            shell: 1_200_000_000,
             top: 1_200_000_000,
             state: State::Withdrawn,
             capped: false,

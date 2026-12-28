@@ -19,10 +19,11 @@
 //!   game is in front. Each demotion remembers the processes it moved, so
 //!   a job that left the tree, such as a build a terminal detached, comes
 //!   back with its application, or when that application exits.
-//! - For the same interaction hold, and while the shell itself moves (a finger
-//!   dragging it, or an animation such as an arriving banner plus a short hold
-//!   after), a GPU that its platform lets Denial raise runs at no less than
-//!   half its highest frequency, unless something caps it. See `gpu_floor`.
+//! - For the same interaction hold, a GPU that its platform lets Denial raise
+//!   runs at no less than half its highest frequency, and at its highest while
+//!   the shell itself moves (a finger dragging it, or an animation such as an
+//!   arriving banner plus a short hold after), unless something caps it. See
+//!   `gpu_floor`.
 //!
 //! Configuration is read once:
 //! - DENIAL_CPU_HINTS=0 disables the CPU hints, DENIAL_GPU_HINTS=0 the GPU
