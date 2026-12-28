@@ -2388,6 +2388,7 @@ fn text_prediction_encodes_suggestions() {
         correction: Some("perché".into()),
         suggestions: vec!["perché".into(), "perche".into(), "perciò".into()],
         languages: vec!["en".into(), "it".into()],
+        next_letters: vec![(' ', 0.75), ('é', 0.25)],
     };
     let bytes = bridge.encode_text_prediction(&prediction).unwrap().to_vec();
     let envelope = fb::root_as_envelope(&bytes).unwrap();
@@ -2403,6 +2404,11 @@ fn text_prediction_encodes_suggestions() {
     assert_eq!(
         decoded.languages().unwrap().iter().collect::<Vec<_>>(),
         ["en", "it"]
+    );
+    assert_eq!(decoded.next_letters(), Some(" é"));
+    assert_eq!(
+        decoded.next_weights().unwrap().iter().collect::<Vec<_>>(),
+        [0.75, 0.25]
     );
 
     let none = TextPrediction {

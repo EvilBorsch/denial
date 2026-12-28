@@ -5491,6 +5491,16 @@ class AppLocalizationsRu extends AppLocalizations {
       'Слишком много неудачных попыток по отпечатку';
 
   @override
+  String get lockFaceLooking => 'Ищу ваше лицо';
+
+  @override
+  String get lockFaceNotRecognized =>
+      'Лицо не распознано. Коснитесь, чтобы повторить';
+
+  @override
+  String get lockPinAfterFaces => 'Слишком много неудачных попыток по лицу';
+
+  @override
   String get lockEnterPin => 'Введите PIN-код';
 
   @override

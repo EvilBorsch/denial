@@ -664,6 +664,10 @@ impl WireBridge {
             .map(|value| builder.create_string(value))
             .collect();
         let languages = builder.create_vector(&languages);
+        let (letters, weights): (String, Vec<f32>) =
+            prediction.next_letters.iter().copied().unzip();
+        let next_letters = builder.create_string(&letters);
+        let next_weights = builder.create_vector(&weights);
         let payload = fb::TextPrediction::create(
             builder,
             &fb::TextPredictionArgs {
@@ -672,6 +676,8 @@ impl WireBridge {
                 correction,
                 suggestions: Some(suggestions),
                 languages: Some(languages),
+                next_letters: Some(next_letters),
+                next_weights: Some(next_weights),
             },
         );
         let envelope = fb::Envelope::create(

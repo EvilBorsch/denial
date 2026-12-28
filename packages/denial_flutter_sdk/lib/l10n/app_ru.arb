@@ -7221,6 +7221,18 @@
   "@lockPinAfterFingerprints": {
     "description": "Lock screen banner, and hint under its PIN entry: fingerprint unlock waits for the PIN or password after five wrong fingers."
   },
+  "lockFaceLooking": "Ищу ваше лицо",
+  "@lockFaceLooking": {
+    "description": "Lock screen hint while the front camera looks for the enrolled face."
+  },
+  "lockFaceNotRecognized": "Лицо не распознано. Коснитесь, чтобы повторить",
+  "@lockFaceNotRecognized": {
+    "description": "Lock screen hint after the camera saw another face; a touch looks again."
+  },
+  "lockPinAfterFaces": "Слишком много неудачных попыток по лицу",
+  "@lockPinAfterFaces": {
+    "description": "Lock screen hint: face unlock waits for the PIN or password after five unknown faces."
+  },
   "lockEnterPin": "Введите PIN-код",
   "@lockEnterPin": {
     "description": "Title above the lock screen PIN entry."

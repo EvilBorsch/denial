@@ -9741,6 +9741,24 @@ abstract class AppLocalizations {
   /// **'Too many failed fingerprint attempts'**
   String get lockPinAfterFingerprints;
 
+  /// Lock screen hint while the front camera looks for the enrolled face.
+  ///
+  /// In en, this message translates to:
+  /// **'Looking for your face'**
+  String get lockFaceLooking;
+
+  /// Lock screen hint after the camera saw another face; a touch looks again.
+  ///
+  /// In en, this message translates to:
+  /// **'Face not recognized. Tap to try again'**
+  String get lockFaceNotRecognized;
+
+  /// Lock screen hint: face unlock waits for the PIN or password after five unknown faces.
+  ///
+  /// In en, this message translates to:
+  /// **'Too many failed face attempts'**
+  String get lockPinAfterFaces;
+
   /// Title above the lock screen PIN entry.
   ///
   /// In en, this message translates to:

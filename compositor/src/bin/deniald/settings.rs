@@ -1536,6 +1536,11 @@ impl SettingsManager {
             .unwrap_or(true)
     }
 
+    /// The camera unlocks for an enrolled face unless the user turned it off.
+    pub(super) fn face_unlock(&self) -> bool {
+        self.lock_screen_flag("faceUnlock")
+    }
+
     /// Rounded window corners and a visible window frame
     /// (`appearance.roundedWindowFrame`, from eb20). Off unless the user
     /// turned it on: square windows use the whole screen, and the windows of

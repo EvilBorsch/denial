@@ -10319,6 +10319,8 @@ impl<'a> TextPrediction<'a> {
   pub const VT_CORRECTION: flatbuffers::VOffsetT = 8;
   pub const VT_SUGGESTIONS: flatbuffers::VOffsetT = 10;
   pub const VT_LANGUAGES: flatbuffers::VOffsetT = 12;
+  pub const VT_NEXT_LETTERS: flatbuffers::VOffsetT = 14;
+  pub const VT_NEXT_WEIGHTS: flatbuffers::VOffsetT = 16;
 
   #[inline]
   pub unsafe fn init_from_table(table: flatbuffers::Table<'a>) -> Self {
@@ -10331,6 +10333,8 @@ impl<'a> TextPrediction<'a> {
   ) -> flatbuffers::WIPOffset<TextPrediction<'bldr>> {
     let mut builder = TextPredictionBuilder::new(_fbb);
     builder.add_serial(args.serial);
+    if let Some(x) = args.next_weights { builder.add_next_weights(x); }
+    if let Some(x) = args.next_letters { builder.add_next_letters(x); }
     if let Some(x) = args.languages { builder.add_languages(x); }
     if let Some(x) = args.suggestions { builder.add_suggestions(x); }
     if let Some(x) = args.correction { builder.add_correction(x); }
@@ -10374,6 +10378,20 @@ impl<'a> TextPrediction<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<flatbuffers::ForwardsUOffset<flatbuffers::Vector<'a, flatbuffers::ForwardsUOffset<&'a str>>>>(TextPrediction::VT_LANGUAGES, None)}
   }
+  #[inline]
+  pub fn next_letters(&self) -> Option<&'a str> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<flatbuffers::ForwardsUOffset<&str>>(TextPrediction::VT_NEXT_LETTERS, None)}
+  }
+  #[inline]
+  pub fn next_weights(&self) -> Option<flatbuffers::Vector<'a, f32>> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<flatbuffers::ForwardsUOffset<flatbuffers::Vector<'a, f32>>>(TextPrediction::VT_NEXT_WEIGHTS, None)}
+  }
 }
 
 impl flatbuffers::Verifiable for TextPrediction<'_> {
@@ -10388,6 +10406,8 @@ impl flatbuffers::Verifiable for TextPrediction<'_> {
      .visit_field::<flatbuffers::ForwardsUOffset<&str>>("correction", Self::VT_CORRECTION, false)?
      .visit_field::<flatbuffers::ForwardsUOffset<flatbuffers::Vector<'_, flatbuffers::ForwardsUOffset<&'_ str>>>>("suggestions", Self::VT_SUGGESTIONS, false)?
      .visit_field::<flatbuffers::ForwardsUOffset<flatbuffers::Vector<'_, flatbuffers::ForwardsUOffset<&'_ str>>>>("languages", Self::VT_LANGUAGES, false)?
+     .visit_field::<flatbuffers::ForwardsUOffset<&str>>("next_letters", Self::VT_NEXT_LETTERS, false)?
+     .visit_field::<flatbuffers::ForwardsUOffset<flatbuffers::Vector<'_, f32>>>("next_weights", Self::VT_NEXT_WEIGHTS, false)?
      .finish();
     Ok(())
   }
@@ -10398,6 +10418,8 @@ pub struct TextPredictionArgs<'a> {
     pub correction: Option<flatbuffers::WIPOffset<&'a str>>,
     pub suggestions: Option<flatbuffers::WIPOffset<flatbuffers::Vector<'a, flatbuffers::ForwardsUOffset<&'a str>>>>,
     pub languages: Option<flatbuffers::WIPOffset<flatbuffers::Vector<'a, flatbuffers::ForwardsUOffset<&'a str>>>>,
+    pub next_letters: Option<flatbuffers::WIPOffset<&'a str>>,
+    pub next_weights: Option<flatbuffers::WIPOffset<flatbuffers::Vector<'a, f32>>>,
 }
 impl<'a> Default for TextPredictionArgs<'a> {
   #[inline]
@@ -10408,6 +10430,8 @@ impl<'a> Default for TextPredictionArgs<'a> {
       correction: None,
       suggestions: None,
       languages: None,
+      next_letters: None,
+      next_weights: None,
     }
   }
 }
@@ -10438,6 +10462,14 @@ impl<'a: 'b, 'b, A: flatbuffers::Allocator + 'a> TextPredictionBuilder<'a, 'b, A
     self.fbb_.push_slot_always::<flatbuffers::WIPOffset<_>>(TextPrediction::VT_LANGUAGES, languages);
   }
   #[inline]
+  pub fn add_next_letters(&mut self, next_letters: flatbuffers::WIPOffset<&'b  str>) {
+    self.fbb_.push_slot_always::<flatbuffers::WIPOffset<_>>(TextPrediction::VT_NEXT_LETTERS, next_letters);
+  }
+  #[inline]
+  pub fn add_next_weights(&mut self, next_weights: flatbuffers::WIPOffset<flatbuffers::Vector<'b , f32>>) {
+    self.fbb_.push_slot_always::<flatbuffers::WIPOffset<_>>(TextPrediction::VT_NEXT_WEIGHTS, next_weights);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut flatbuffers::FlatBufferBuilder<'a, A>) -> TextPredictionBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     TextPredictionBuilder {
@@ -10460,6 +10492,8 @@ impl core::fmt::Debug for TextPrediction<'_> {
       ds.field("correction", &self.correction());
       ds.field("suggestions", &self.suggestions());
       ds.field("languages", &self.languages());
+      ds.field("next_letters", &self.next_letters());
+      ds.field("next_weights", &self.next_weights());
       ds.finish()
   }
 }

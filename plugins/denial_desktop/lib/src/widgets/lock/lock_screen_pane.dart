@@ -832,6 +832,11 @@ class _LockScreenPaneState extends ConsumerState<_LockScreenPane>
                   ),
                 ),
               if (widget.authenticationEnabled)
+                _AmbientHidden(
+                  opacity: _ambientHidden,
+                  child: _LockFaceHint(face: authentication.face),
+                ),
+              if (widget.authenticationEnabled)
                 _LockFingerprintFeedback(
                   // The keypad says it itself.
                   visible:

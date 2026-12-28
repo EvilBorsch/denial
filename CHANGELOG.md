@@ -8,6 +8,22 @@ boundaries may change before 1.0.
 
 ### Added
 
+- The lock screen looks for your face. Where a face service listens on
+  `/run/erhai-face.sock` and the person has a face stored, Denial asks it as
+  the screen lights up and again on a touch, and unlocks on a match. The lock
+  screen says when it looks and when it did not recognize the face. After five
+  strange faces, and for the first unlock after a start, it wants the PIN.
+  `lockScreen.faceUnlock` turns it off. A camera without depth can be fooled
+  by a photograph.
+- The on-screen keyboard aims for you. In plain text a touch near a key's
+  edge types the letter that more likely continues the word, by the installed
+  word lists; the middle of a key always types that key, and passwords and
+  terminals get exactly what was touched. The keyboard also learns how far
+  each thumb usually lands off the keys. A quick tap keeps the key the finger
+  landed on even if it slipped on its way up, and a swipe needs a longer path
+  in the middle of fast typing.
+- A split on-screen keyboard has a space bar under each thumb; Super moved
+  beside the numbers key.
 - `denial-flutter-engine` also provides `denial-flutter-dart`, the Dart
   version of its engine (3.14.3), in every package format. A Flutter app
   built with the stock SDK against the stock embedder API can depend on it
