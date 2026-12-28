@@ -5184,6 +5184,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get lockPinAfterFingerprints => '指纹尝试失败次数过多';
 
   @override
+  String get lockFaceLooking => '正在识别面容';
+
+  @override
+  String get lockFaceNotRecognized => '未识别面容，轻点重试';
+
+  @override
+  String get lockPinAfterFaces => '面容尝试失败次数过多';
+
+  @override
   String get lockEnterPin => '输入 PIN 码';
 
   @override

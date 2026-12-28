@@ -5439,6 +5439,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get lockPinAfterFingerprints => 'Too many failed fingerprint attempts';
 
   @override
+  String get lockFaceLooking => 'Looking for your face';
+
+  @override
+  String get lockFaceNotRecognized => 'Face not recognized. Tap to try again';
+
+  @override
+  String get lockPinAfterFaces => 'Too many failed face attempts';
+
+  @override
   String get lockEnterPin => 'Enter PIN';
 
   @override

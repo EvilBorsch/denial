@@ -738,6 +738,16 @@ fn complete_match(shared: &SharedAuthentication, epoch: u64) -> bool {
     {
         return false;
     }
+    begin_unlock(shared, &mut state, "Fingerprint recognized");
+    true
+}
+
+/// A validated finger or face unlocks once the displays are ready.
+pub(super) fn begin_unlock(
+    shared: &SharedAuthentication,
+    state: &mut AuthenticationState,
+    message: &'static str,
+) {
     // Cancel any password prompt and invalidate its eventual result before
     // publishing success. The compositor still owns the input security gate.
     state.generation = state.generation.wrapping_add(1);
@@ -748,13 +758,14 @@ fn complete_match(shared: &SharedAuthentication, epoch: u64) -> bool {
     state.failure_count = 0;
     state.cooldown_until = None;
     state.fingerprint_rejections = 0;
+    state.face.unlocked();
+    state.unlock_message = message;
     state.fingerprint_unlock = Some(PendingUnlock::Validated);
     shared
         .fingerprint_unlock_pending
         .store(true, Ordering::Release);
     shared.notify();
     denial_platform::loop_wake::wake();
-    true
 }
 
 pub(super) fn advance_pending_unlock(
@@ -801,10 +812,13 @@ pub(super) fn advance_pending_unlock(
             cancelled: false,
         },
         state: snapshot_locked(shared, &state, Instant::now()),
-        message: "Fingerprint recognized".into(),
+        message: state.unlock_message.into(),
     });
     shared.notify();
-    info!("Denial unlocked through fingerprint authentication");
+    info!(
+        method = state.unlock_message,
+        "Denial unlocked without typing"
+    );
     false
 }
 

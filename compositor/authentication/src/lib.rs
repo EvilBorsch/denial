@@ -1,10 +1,12 @@
-//! Process-lifetime secure session lock, PAM and fprintd authentication boundary.
+//! Process-lifetime secure session lock, PAM, fprintd and face authentication boundary.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod haptics;
 
+#[path = "authentication/face.rs"]
+mod face;
 #[path = "authentication/fingerprint.rs"]
 mod fingerprint;
 #[path = "authentication/fingerprint_settings.rs"]
@@ -923,7 +925,11 @@ struct AuthenticationState {
     cancel_requested: bool,
     generation: u64,
     lock_epoch: u64,
+    /// A validated finger or face waits for the displays.
     fingerprint_unlock: Option<fingerprint::PendingUnlock>,
+    /// What the unlock in `fingerprint_unlock` says when it completes.
+    unlock_message: &'static str,
+    face: face::FaceState,
     /// Wrong fingers since the last unlock, on the lock screen and for
     /// applications alike; locking again does not clear them.
     fingerprint_rejections: u32,
@@ -1016,6 +1022,7 @@ struct SharedAuthentication {
     locked_hint_published: AtomicBool,
     events_pending: AtomicBool,
     fingerprint_unlock_pending: AtomicBool,
+    displays_lit: AtomicBool,
     /// A finger asked for the PIN: the screen has to light for the keypad.
     fingerprint_pin_wake: AtomicBool,
     state: Mutex<AuthenticationState>,
@@ -1026,6 +1033,8 @@ struct SharedAuthentication {
     capability_stop: denial_platform::wakeup::Wakeup,
     /// Wakes a listening fingerprint scan to recheck its cancellation.
     fingerprint_changed: denial_platform::wakeup::Wakeup,
+    /// Wakes a look through the camera to recheck its cancellation.
+    face_changed: denial_platform::wakeup::Wakeup,
     events: Mutex<VecDeque<AuthenticationEvent>>,
     app_events: Mutex<VecDeque<(u64, AppFingerprintEvent)>>,
 }
@@ -1052,6 +1061,7 @@ impl SharedAuthentication {
         self.condition.notify_all();
         self.changed.wake();
         self.fingerprint_changed.wake();
+        self.face_changed.wake();
     }
 
     fn push_event(&self, event: AuthenticationEvent) {
@@ -1084,6 +1094,7 @@ pub struct AuthenticationController {
     fingerprint_output: Option<String>,
     worker: Mutex<Option<JoinHandle<()>>>,
     fingerprint_worker: Mutex<Option<JoinHandle<()>>>,
+    face_worker: Mutex<Option<JoinHandle<()>>>,
     session_worker: Mutex<Option<denial_platform::services::Task<()>>>,
     capability_worker: Mutex<Option<denial_platform::services::Task<()>>>,
 }
@@ -1114,6 +1125,14 @@ impl AuthenticationController {
                 fingerprint::run_worker(&shared, &mut fingerprint::FprintBackend::default());
             })?;
         *lock_unpoisoned(&controller.fingerprint_worker) = Some(worker);
+        let shared = Arc::clone(&controller.shared);
+        let worker = thread::Builder::new()
+            .name("denial-face".into())
+            .spawn(move || {
+                denial_platform::cpu_scheduling::normalize_current_worker("face");
+                face::run_worker(&shared, &mut face::SocketBackend::new());
+            })?;
+        *lock_unpoisoned(&controller.face_worker) = Some(worker);
         lock_unpoisoned(&controller.shared.state).account_credential =
             lock_capability::Capability::Pending;
         let shared = Arc::clone(&controller.shared);
@@ -1139,10 +1158,12 @@ impl AuthenticationController {
             locked_hint_published: AtomicBool::new(false),
             events_pending: AtomicBool::new(false),
             fingerprint_unlock_pending: AtomicBool::new(false),
+            displays_lit: AtomicBool::new(false),
             fingerprint_pin_wake: AtomicBool::new(false),
             changed: denial_platform::wakeup::Wakeup::new()?,
             capability_stop: denial_platform::wakeup::Wakeup::new()?,
             fingerprint_changed: denial_platform::wakeup::Wakeup::new()?,
+            face_changed: denial_platform::wakeup::Wakeup::new()?,
             state: Mutex::new(AuthenticationState {
                 stopping: false,
                 busy: false,
@@ -1150,6 +1171,8 @@ impl AuthenticationController {
                 generation: 0,
                 lock_epoch: 0,
                 fingerprint_unlock: None,
+                unlock_message: "",
+                face: face::FaceState::new(),
                 fingerprint_rejections: 0,
                 next_attempt_id: 1,
                 active_attempt_id: 0,
@@ -1201,6 +1224,7 @@ impl AuthenticationController {
             fingerprint_output: None,
             worker: Mutex::new(Some(worker)),
             fingerprint_worker: Mutex::new(None),
+            face_worker: Mutex::new(None),
             session_worker: Mutex::new(None),
             capability_worker: Mutex::new(None),
         })
@@ -1325,6 +1349,34 @@ impl AuthenticationController {
         }
         drop(state);
         self.shared.notify();
+    }
+
+    /// Turns face unlock on or off.
+    pub fn enable_face(&self, enabled: bool) {
+        let mut state = lock_unpoisoned(&self.shared.state);
+        if state.face.enabled == enabled {
+            return;
+        }
+        state.face.enabled = enabled;
+        if self.locked() {
+            self.shared
+                .push_event(credential_event(&self.shared, &state));
+        }
+        drop(state);
+        self.shared.notify();
+    }
+
+    /// A display came on or the last one went dark: the camera looks at whoever
+    /// wakes the locked session.
+    pub fn set_displays_lit(&self, lit: bool) {
+        face::displays_changed(&self.shared, lit);
+    }
+
+    /// Input while the session is locked: the camera may look again.
+    pub fn note_locked_activity(&self, now: Instant) {
+        if self.locked() {
+            face::note_activity(&self.shared, now);
+        }
     }
 
     /// Whether an under-display fingerprint sensor has a location, and the
@@ -1559,11 +1611,16 @@ impl Drop for AuthenticationController {
                 async_io::block_on(task.cancel());
             }
         }
-        if lock_unpoisoned(&self.fingerprint_worker)
-            .take()
-            .is_some_and(|worker| worker.join().is_err())
-        {
-            warn!("fingerprint worker panicked during shutdown");
+        for (name, worker) in [
+            ("fingerprint", &self.fingerprint_worker),
+            ("face", &self.face_worker),
+        ] {
+            if lock_unpoisoned(worker)
+                .take()
+                .is_some_and(|worker| worker.join().is_err())
+            {
+                warn!("{name} worker panicked during shutdown");
+            }
         }
         if lock_unpoisoned(&self.worker)
             .take()
@@ -1582,6 +1639,7 @@ fn apply_lock(shared: &SharedAuthentication, state: &mut AuthenticationState) {
     }
     state.lock_epoch = state.lock_epoch.wrapping_add(1);
     state.credential_refresh = true;
+    state.face.locked();
     state.fingerprint_unlock = None;
     shared
         .fingerprint_unlock_pending
@@ -1730,6 +1788,7 @@ fn run_authentication_worker(
             if success {
                 fingerprint_returns |= state.fingerprint_exhausted();
                 state.fingerprint_rejections = 0;
+                state.face.unlocked();
                 state.typed_since_start = true;
                 // The record in the home is readable from now on.
                 state.credential_refresh = true;
@@ -1867,12 +1926,14 @@ fn load_pin(
 /// What can unlock besides the password: the PIN length as the argument, and
 /// fingerprint readiness with the sensor location as a JSON payload, or
 /// `fingerprint_after_typed` while fingerprints wait for a typed unlock.
-/// `fingerprint_exhausted` says that too many wrong fingers ask for one.
+/// `fingerprint_exhausted` says that too many wrong fingers ask for one, and
+/// `face` what the camera does where a face can unlock.
 fn credential_event(
     shared: &SharedAuthentication,
     state: &AuthenticationState,
 ) -> AuthenticationEvent {
-    let message = if state.fingerprint_known && state.fingerprint_configured() {
+    let mut credential = serde_json::Map::new();
+    if state.fingerprint_known && state.fingerprint_configured() {
         let sensor = state.fingerprint_sensor.map_or_else(
             || serde_json::json!({}),
             |[x, y, width, height]| {
@@ -1882,23 +1943,32 @@ fn credential_event(
                 })
             },
         );
-        serde_json::json!({
-            "fingerprint": {
+        credential.insert(
+            "fingerprint".into(),
+            serde_json::json!({
                 "sensor": sensor,
                 "ready": state.fingerprint_ready,
                 "scanning": state.fingerprint_scanning,
                 "wanted": state.fingerprint_wanted,
-            },
-            "fingerprint_exhausted": state.fingerprint_exhausted(),
-        })
-        .to_string()
+            }),
+        );
+        credential.insert(
+            "fingerprint_exhausted".into(),
+            state.fingerprint_exhausted().into(),
+        );
     } else if state.fingerprint_after_typed() {
         // The lock screen says why the fingerprint waits.
-        serde_json::json!({ "fingerprint_after_typed": true }).to_string()
+        credential.insert("fingerprint_after_typed".into(), true.into());
     } else if state.fingerprint_exhausted() {
-        serde_json::json!({ "fingerprint_exhausted": true }).to_string()
-    } else {
+        credential.insert("fingerprint_exhausted".into(), true.into());
+    }
+    if let Some(face) = state.face.wire_name() {
+        credential.insert("face".into(), face.into());
+    }
+    let message = if credential.is_empty() {
         String::new()
+    } else {
+        serde_json::Value::Object(credential).to_string()
     };
     AuthenticationEvent {
         kind: AuthenticationEventKind::Credential {
