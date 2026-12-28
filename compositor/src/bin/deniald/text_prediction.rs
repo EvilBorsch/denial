@@ -314,6 +314,7 @@ fn serve(inbox: &Shared, answers: &Sender<TextPrediction>) {
                 correction: None,
                 suggestions: Vec::new(),
                 languages: engine.languages.clone(),
+                next_letters: Vec::new(),
             }
         };
         if answers.send(reply).is_err() {
@@ -332,6 +333,7 @@ fn answer_swipe(engine: &mut LoadedEngine, request: TextPredictionRequest) -> Te
             correction: None,
             suggestions: Vec::new(),
             languages: engine.languages.clone(),
+            next_letters: Vec::new(),
         };
     };
     let path: Vec<SwipeSample> = request
@@ -350,6 +352,7 @@ fn answer_swipe(engine: &mut LoadedEngine, request: TextPredictionRequest) -> Te
         correction: prediction.best,
         suggestions: prediction.suggestions,
         languages: engine.languages.clone(),
+        next_letters: Vec::new(),
     }
 }
 
@@ -373,6 +376,7 @@ fn answer(
             predictor.layout.touch_at(key_char(character)?, dx, dy)
         })
         .collect();
+    let next_letters = predictor.lexicon.next_letters(&request.word);
     let prediction = predictor.predict(Typed {
         text: &request.word,
         touches: &touches,
@@ -384,6 +388,7 @@ fn answer(
         correction: prediction.correction,
         suggestions: prediction.suggestions,
         languages: languages.to_vec(),
+        next_letters,
     }
 }
 
@@ -566,6 +571,34 @@ mod tests {
         assert_eq!(prediction.serial, 3);
         assert_eq!(prediction.correction.as_deref(), Some("because"));
         assert_eq!(prediction.languages, ["en"]);
+    }
+
+    /// Панель спрашивает о пустом слове, когда открывается: ответ приносит
+    /// буквы, с которых начинаются слова. После опечатки букв нет.
+    #[test]
+    fn answers_with_the_letters_that_may_follow() {
+        let engine = load(&[ENGLISH.to_owned()], "us", "", None).expect("load engine");
+        let next = |word: &str| {
+            let request = TextPredictionRequest {
+                serial: 1,
+                word: word.into(),
+                touches: Vec::new(),
+                manual_capital: false,
+                swipe: Vec::new(),
+            };
+            let mut letters = answer(
+                engine.predictor.as_ref().unwrap(),
+                &engine.languages,
+                request,
+            )
+            .next_letters;
+            letters.sort_by(|a, b| b.1.total_cmp(&a.1));
+            letters
+        };
+        assert_eq!(next("")[0].0, 't');
+        assert_eq!(next("Keyb")[0].0, 'o');
+        assert_eq!(next("keyboard")[0].0, ' ');
+        assert_eq!(next("kwyb"), []);
     }
 
     #[test]

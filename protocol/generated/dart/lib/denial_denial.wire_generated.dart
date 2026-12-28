@@ -5410,10 +5410,12 @@ class TextPrediction {
   String? get correction => const fb.StringReader().vTableGetNullable(_bc, _bcOffset, 8);
   List<String>? get suggestions => const fb.ListReader<String>(fb.StringReader()).vTableGetNullable(_bc, _bcOffset, 10);
   List<String>? get languages => const fb.ListReader<String>(fb.StringReader()).vTableGetNullable(_bc, _bcOffset, 12);
+  String? get nextLetters => const fb.StringReader().vTableGetNullable(_bc, _bcOffset, 14);
+  List<double>? get nextWeights => const fb.ListReader<double>(fb.Float32Reader()).vTableGetNullable(_bc, _bcOffset, 16);
 
   @override
   String toString() {
-    return 'TextPrediction{serial: ${serial}, word: ${word}, correction: ${correction}, suggestions: ${suggestions}, languages: ${languages}}';
+    return 'TextPrediction{serial: ${serial}, word: ${word}, correction: ${correction}, suggestions: ${suggestions}, languages: ${languages}, nextLetters: ${nextLetters}, nextWeights: ${nextWeights}}';
   }
 }
 
@@ -5431,7 +5433,7 @@ class TextPredictionBuilder {
   final fb.Builder fbBuilder;
 
   void begin() {
-    fbBuilder.startTable(5);
+    fbBuilder.startTable(7);
   }
 
   int addSerial(int? serial) {
@@ -5454,6 +5456,14 @@ class TextPredictionBuilder {
     fbBuilder.addOffset(4, offset);
     return fbBuilder.offset;
   }
+  int addNextLettersOffset(int? offset) {
+    fbBuilder.addOffset(5, offset);
+    return fbBuilder.offset;
+  }
+  int addNextWeightsOffset(int? offset) {
+    fbBuilder.addOffset(6, offset);
+    return fbBuilder.offset;
+  }
 
   int finish() {
     return fbBuilder.endTable();
@@ -5466,6 +5476,8 @@ class TextPredictionObjectBuilder extends fb.ObjectBuilder {
   final String? _correction;
   final List<String>? _suggestions;
   final List<String>? _languages;
+  final String? _nextLetters;
+  final List<double>? _nextWeights;
 
   TextPredictionObjectBuilder({
     int? serial,
@@ -5473,12 +5485,16 @@ class TextPredictionObjectBuilder extends fb.ObjectBuilder {
     String? correction,
     List<String>? suggestions,
     List<String>? languages,
+    String? nextLetters,
+    List<double>? nextWeights,
   })
       : _serial = serial,
         _word = word,
         _correction = correction,
         _suggestions = suggestions,
-        _languages = languages;
+        _languages = languages,
+        _nextLetters = nextLetters,
+        _nextWeights = nextWeights;
 
   /// Finish building, and store into the [fbBuilder].
   @override
@@ -5491,12 +5507,18 @@ class TextPredictionObjectBuilder extends fb.ObjectBuilder {
         : fbBuilder.writeList(_suggestions!.map(fbBuilder.writeString).toList());
     final int? languagesOffset = _languages == null ? null
         : fbBuilder.writeList(_languages!.map(fbBuilder.writeString).toList());
-    fbBuilder.startTable(5);
+    final int? nextLettersOffset = _nextLetters == null ? null
+        : fbBuilder.writeString(_nextLetters!);
+    final int? nextWeightsOffset = _nextWeights == null ? null
+        : fbBuilder.writeListFloat32(_nextWeights!);
+    fbBuilder.startTable(7);
     fbBuilder.addUint64(0, _serial);
     fbBuilder.addOffset(1, wordOffset);
     fbBuilder.addOffset(2, correctionOffset);
     fbBuilder.addOffset(3, suggestionsOffset);
     fbBuilder.addOffset(4, languagesOffset);
+    fbBuilder.addOffset(5, nextLettersOffset);
+    fbBuilder.addOffset(6, nextWeightsOffset);
     return fbBuilder.endTable();
   }
 

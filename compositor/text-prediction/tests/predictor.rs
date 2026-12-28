@@ -372,3 +372,27 @@ fn russian_message_corpus_accuracy_floor() {
     );
     assert!(report.strip_rate() >= 0.98, "{}", report.summary());
 }
+
+/// Соседние клавиши «т» и «ь» после «приве» различает словарь.
+#[test]
+fn next_letters_follow_the_russian_word() {
+    let share = |prefix: &str, letter: char| {
+        russian()
+            .lexicon
+            .next_letters(prefix)
+            .iter()
+            .find(|(known, _)| *known == letter)
+            .map_or(0.0, |(_, share)| *share)
+    };
+    assert!(share("приве", 'т') > 0.1);
+    assert!(share("приве", 'ь') < 0.01);
+    assert!(share("что", ' ') > 0.5, "the word may end here");
+    let total: f32 = russian()
+        .lexicon
+        .next_letters("")
+        .iter()
+        .map(|(_, share)| share)
+        .sum();
+    assert!((total - 1.0).abs() < 0.001);
+    assert!(russian().lexicon.next_letters("првт").is_empty());
+}

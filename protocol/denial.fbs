@@ -972,6 +972,12 @@ table TextPrediction {
   suggestions:[string];
   // Installed word lists, as language codes ("en", "it").
   languages:[string];
+  // The letters that may follow the word, lowercase, a space where the word
+  // may end, and how likely each is: one weight per character, their sum 1.
+  // An empty word brings the letters words start with. Both empty when no
+  // word starts this way.
+  next_letters:string;
+  next_weights:[float];
 }
 
 table KeyboardLayout {

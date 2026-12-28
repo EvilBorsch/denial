@@ -17,6 +17,7 @@ import 'package:denial_flutter_sdk/tokens.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 import 'package:denial_desktop/src/widgets/osk/osk_denial_mark.dart';
 import 'package:denial_desktop/src/widgets/osk/osk_layouts.dart';
+import 'package:denial_desktop/src/widgets/osk/osk_touch_model.dart';
 
 enum ShellOskKeyAction { text, key, space, backspace, enter, replace }
 
@@ -148,7 +149,9 @@ class ShellOskSwipe {
 /// The software keyboard's keys.
 ///
 /// One recognizer takes every touch on the panel and maps it to the key
-/// whose square band contains it, gaps and margins included. A key types
+/// whose square band contains it, gaps and margins included; in plain text a
+/// touch near a key's edge goes to the likelier neighbour ([OskTouchModel]).
+/// A key types
 /// when its finger lifts, or when the next finger lands first. Shift and
 /// Backspace act as soon as they are touched.
 ///
@@ -335,10 +338,20 @@ abstract final class _ContentType {
 }
 
 class _Touch {
-  _Touch(this.key, this.position);
+  _Touch(this.key, this.position, this.landedAt, {required this.typing});
 
   _PlacedKey key;
+
+  /// Где палец коснулся экрана, а если соскользнул на другую клавишу — где
+  /// он тогда был.
   Offset position;
+  final Duration landedAt;
+
+  /// Палец опустился посреди быстрого набора.
+  final bool typing;
+
+  /// Палец соскользнул на другую клавишу: её он и печатает.
+  bool slid = false;
   final Stopwatch held = Stopwatch()..start();
 
   /// The key already acted; lifting the finger only releases it.
@@ -411,6 +424,18 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
   /// neighbour still types the neighbour.
   static const _swipeStart = 1.0;
 
+  /// Посреди быстрого набора палец часто смазывает касание: росчерк тогда
+  /// начинается дальше.
+  static const _typingSwipeStart = 2.0;
+  static const _typingPause = Duration(milliseconds: 500);
+
+  /// Короткое касание печатает клавишу, на которую палец опустился, даже
+  /// если он съехал, поднимаясь.
+  static const _slideDelay = Duration(milliseconds: 120);
+
+  /// Как часто вместо буквы нажимают служебную клавишу или знак.
+  static const _serviceShare = 0.02;
+
   /// Samples kept of one swipe; deniald takes no more.
   static const _swipeSamples = 4096;
 
@@ -419,6 +444,8 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
   final _popup = ValueNotifier<_Bubble?>(null);
   final _trail = _SwipeTrail();
   final _touches = <int, _Touch>{};
+  final _touchModel = OskTouchModel();
+  Duration? _lastLetterAt;
   _OskGeometry? _geometry;
   bool _visible = true;
 
@@ -464,6 +491,9 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
   /// The word last asked about, and its answer once it came.
   String? _requestedWord;
   DenialTextPrediction? _prediction;
+
+  /// С каких букв начинаются слова, см. [DenialTextPrediction.nextLetters].
+  Map<String, double> _wordStart = const {};
 
   /// Where each letter of the current word was touched; see
   /// [ShellOskWordRequest.touchX].
@@ -935,6 +965,9 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     final languagesChanged = !setEquals(_languages, nextLanguages);
     _languages = nextLanguages;
     final word = prediction.word;
+    if (word.isEmpty && prediction.nextLetters.isNotEmpty) {
+      _wordStart = prediction.nextLetters;
+    }
     if (prediction.serial != _predictionSerial) {
       if (languagesChanged && _word.isNotEmpty && _predicts) {
         _requestedWord = null;
@@ -985,6 +1018,12 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
       return;
     }
     _prediction = prediction;
+    // Быстрый палец опускается раньше, чем приходит ответ о слове.
+    for (final touch in _touches.values) {
+      if (touch.done || touch.slid || touch.accents != null) continue;
+      final key = _keyFor(touch.position);
+      if (key != null && key != touch.key) _moveTouch(touch, key);
+    }
     final correction = prediction.correction;
     final rejected = _rejectedCorrections.contains(word.toLowerCase());
     final committed = _autocorrects && !rejected ? correction : null;
@@ -1070,27 +1109,62 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
   Offset _touchOffset(_Touch touch) {
     final geometry = _geometry;
     if (geometry == null) return _unknownTouch;
-    final center = touch.key.rect.center;
-    return Offset(
-      (touch.position.dx - center.dx) / geometry.pitch,
-      (touch.position.dy - center.dy) / geometry.rowPitch,
+    return geometry.miss(touch.key, touch.position) -
+        _touchModel.drift(left: geometry.isLeft(touch.position));
+  }
+
+  /// В обычном тексте касание у края клавиши достаётся той из соседних, в
+  /// которую вероятнее целились. В паролях, терминале и на других слоях
+  /// клавиша печатает ровно то, чего коснулись.
+  bool get _aims =>
+      _predicts &&
+      _layer == _OskLayer.letters &&
+      !_ctrlArmed &&
+      !_altArmed &&
+      !_superArmed;
+
+  _PlacedKey? _keyFor(Offset position) {
+    final geometry = _geometry;
+    if (geometry == null) return null;
+    final touched = geometry.keyAt(position);
+    if (touched == null || !_aims || geometry.shortcuts.contains(touched)) {
+      return touched;
+    }
+    final drift = _touchModel.drift(left: geometry.isLeft(position));
+    final aim = position - geometry.fromKeys(drift);
+    final _PlacedKey nearest = geometry.keyAt(aim) ?? touched;
+    final next = _word.isEmpty ? _wordStart : _prediction?.nextLetters;
+    if (next == null || geometry.shortcuts.contains(nearest)) return nearest;
+    double share(_PlacedKey key) {
+      final spec = key.spec;
+      if (spec.control == _OskControl.space) {
+        return math.max(next[' '] ?? 0, _serviceShare);
+      }
+      if (!spec.isLetter) return _serviceShare;
+      return [
+        spec.value!,
+        ..._accentsFor(spec),
+      ].fold(0, (sum, letter) => sum + (next[letter] ?? 0));
+    }
+
+    final keys = geometry.rows.expand((row) => row);
+    // Такого начала слова в словаре нет, или словарь другого языка.
+    if (!keys.any((key) => key.spec.isLetter && share(key) > 0)) return nearest;
+    return _touchModel.choose<_PlacedKey>(
+      nearest,
+      keys,
+      distance: (key) => geometry.miss(key, aim).distance,
+      share: share,
     );
   }
 
   // Touches, called by the recognizer.
 
   bool _touchDown(int pointer, Offset position, Duration time) {
-    final key = _geometry?.keyAt(position);
-    if (!_visible || key == null) return false;
+    if (!_visible || _geometry?.keyAt(position) == null) return false;
     // A swipe is one finger's.
     if (_touches.values.any((touch) => touch.swiping)) return false;
-    final swipes =
-        _touches.isEmpty &&
-        _swipes &&
-        key.spec.isLetter &&
-        !_ctrlArmed &&
-        !_altArmed &&
-        !_superArmed;
+    final alone = _touches.isEmpty;
     // A finger that lands commits the keys still held: fast typists touch
     // the next key before lifting the last.
     for (final MapEntry(key: other, value: touch)
@@ -1105,8 +1179,21 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     for (final touch in _touches.values) {
       touch.path = null;
     }
-    final touch = _Touch(key, position);
-    if (swipes) touch.path = [(position: position, time: time)];
+    // Только теперь прошлая буква напечатана и известно, что может быть дальше.
+    final key = _keyFor(position)!;
+    final last = _lastLetterAt;
+    final touch = _Touch(
+      key,
+      position,
+      time,
+      typing: last != null && time - last < _typingPause,
+    );
+    if (key.spec.isLetter) {
+      _lastLetterAt = time;
+      if (alone && _swipes && !_ctrlArmed && !_altArmed && !_superArmed) {
+        touch.path = [(position: position, time: time)];
+      }
+    }
     _touches[pointer] = touch;
     widget.onKeyDown?.call();
     _pressed.press(key.spec);
@@ -1173,7 +1260,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     if (path != null &&
         touch.accents == null &&
         (position - path.first.position).distance >=
-            geometry.pitch * _swipeStart) {
+            geometry.pitch * (touch.typing ? _typingSwipeStart : _swipeStart)) {
       _startSwipe(touch);
       return;
     }
@@ -1192,11 +1279,21 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
       }
       return;
     }
-    touch.position = position;
-    if (touch.key.hit.inflate(geometry.slideMargin).contains(position)) return;
+    if (time - touch.landedAt < _slideDelay ||
+        (position - touch.position).distance < geometry.slideMargin ||
+        touch.key.hit.inflate(geometry.slideMargin).contains(position)) {
+      return;
+    }
     final next = geometry.keyAt(position);
     if (next == null || next.spec == touch.key.spec) return;
     // The finger slid to another key: it types that one instead.
+    touch
+      ..position = position
+      ..slid = true;
+    _moveTouch(touch, next);
+  }
+
+  void _moveTouch(_Touch touch, _PlacedKey next) {
     touch.longPress?.cancel();
     touch.longPress = null;
     _pressed.lift(touch.key.spec, heldFor: _PressedKeys.minimum);
@@ -1215,6 +1312,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
   void _startSwipe(_Touch touch) {
     touch.swiping = true;
     touch.done = true;
+    _lastLetterAt = null;
     touch.swipeKey = _geometry?.keyAt(touch.path!.last.position)?.spec;
     touch.longPress?.cancel();
     touch.longPress = null;
@@ -1375,6 +1473,13 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     if (text.isNotEmpty && _separators.contains(text)) {
       _sendSeparator(ShellOskKeyIntent.text(text), text, key: spec);
       return;
+    }
+    final geometry = _geometry;
+    if (touch != null && geometry != null && spec.isLetter && _aims) {
+      _touchModel.learn(
+        geometry.miss(touch.key, touch.position),
+        left: geometry.isLeft(touch.position),
+      );
     }
     _noteOskEdit();
     widget.onKey?.call(ShellOskKeyIntent.text(text));
@@ -2184,7 +2289,8 @@ class _OskGeometry {
   /// The board is laid out whole at the halves' pitch, then its right half
   /// moves right: each half keeps the unsplit stagger, and [unsplit] takes
   /// a point back by moving it back. A key whose middle is on the seam goes
-  /// left; the space bar is cut in two.
+  /// left; the space bar is cut in two,
+  /// one part for each thumb.
   factory _OskGeometry.split(
     List<_OskRowData> data, {
     required int columns,
@@ -2316,11 +2422,37 @@ class _OskGeometry {
         if (key.spec.control == _OskControl.space &&
             rect.left < seam - keyGap &&
             rect.right > seam + keyGap) {
-          // The space bar stays under the right thumb; the left gets Super.
-          left.add((
-            _superKey,
-            Rect.fromLTRB(rect.left, rect.top, seam - keyGap / 2, rect.bottom),
-          ));
+          // Пробел — под обоими большими пальцами, Super — возле угла.
+          final (corner, cornerRect) = left.first;
+          final cut = cornerRect.left + cornerRect.width * 0.6;
+          left
+            ..[0] = (
+              corner,
+              Rect.fromLTRB(
+                cornerRect.left,
+                cornerRect.top,
+                cut - keyGap / 2,
+                cornerRect.bottom,
+              ),
+            )
+            ..insert(1, (
+              _superKey,
+              Rect.fromLTRB(
+                cut + keyGap / 2,
+                cornerRect.top,
+                cornerRect.right,
+                cornerRect.bottom,
+              ),
+            ))
+            ..add((
+              key.spec,
+              Rect.fromLTRB(
+                rect.left,
+                rect.top,
+                seam - keyGap / 2,
+                rect.bottom,
+              ),
+            ));
           right.add((
             key.spec,
             Rect.fromLTRB(
@@ -2724,6 +2856,24 @@ class _OskGeometry {
 
   /// How the board is split, if it is.
   final _OskSplit? split;
+
+  bool isLeft(Offset position) => position.dx < size.width / 2;
+
+  /// Расстояние [offset] в клавишах, переведённое в точки экрана.
+  Offset fromKeys(Offset offset) =>
+      Offset(offset.dx * pitch, offset.dy * rowPitch);
+
+  /// Как далеко, в клавишах, [position] от середины [key]. У широкой клавиши
+  /// середина — вся её полоса, кроме половины буквы с каждого края.
+  Offset miss(_PlacedKey key, Offset position) {
+    final away = position - key.rect.center;
+    final letter = rows.first.first.rect.width;
+    final reach = math.max(0.0, (key.rect.width - letter) / 2);
+    return Offset(
+      (away.dx - away.dx.clamp(-reach, reach)) / pitch,
+      away.dy / rowPitch,
+    );
+  }
 
   /// Where [position] would be on the unsplit board: the right half moves
   /// back, and a point between the halves to the same place between the

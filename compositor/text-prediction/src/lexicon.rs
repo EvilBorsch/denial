@@ -27,6 +27,10 @@ pub(crate) struct Node {
 pub(crate) const NONE: u32 = 0;
 pub(crate) const ROOT: u32 = 0;
 
+/// Натуральный логарифм отношения частот двух слов, чьи оценки в списке
+/// отличаются на единицу.
+const FREQUENCY_STEP: f32 = 0.08;
+
 /// The word lists an entry or shortcut comes from, one bit per list in
 /// load order.
 pub type Languages = u8;
@@ -369,6 +373,48 @@ impl Lexicon {
 
     pub fn contains_key(&self, key: &[u8]) -> bool {
         !self.entries(key).is_empty()
+    }
+
+    /// Насколько вероятна каждая буква после `prefix`; пробел — слово на нём
+    /// заканчивается. Сумма равна единице; пусто, если так не начинается ни
+    /// одно слово.
+    pub fn next_letters(&self, prefix: &str) -> Vec<(char, f32)> {
+        let Some(node) = key_of(prefix).and_then(|key| self.find(&key)) else {
+            return Vec::new();
+        };
+        let position = prefix.chars().count();
+        let mut letters: Vec<(char, f32)> = Vec::new();
+        for entry in self.words_below(node) {
+            let letter = self
+                .word(entry)
+                .chars()
+                .nth(position)
+                .map_or(' ', |letter| letter.to_lowercase().next().unwrap_or(letter));
+            let weight = (FREQUENCY_STEP * f32::from(self.frequency(entry))).exp();
+            match letters.iter_mut().find(|(known, _)| *known == letter) {
+                Some((_, sum)) => *sum += weight,
+                None => letters.push((letter, weight)),
+            }
+        }
+        let total: f32 = letters.iter().map(|(_, weight)| weight).sum();
+        for (_, weight) in &mut letters {
+            *weight /= total;
+        }
+        letters
+    }
+
+    /// Слова, которые начинаются на путь до `node`: они идут подряд.
+    fn words_below(&self, node: u32) -> std::ops::Range<u32> {
+        let mut first = node;
+        while self.node(first).entry_count == 0 && self.node(first).first_child != NONE {
+            first = self.node(first).first_child;
+        }
+        let mut last = node;
+        while let Some(child) = self.children(last).last() {
+            last = child;
+        }
+        let last = self.node(last);
+        self.node(first).entry_start..last.entry_start + u32::from(last.entry_count)
     }
 
     /// A whitelist correction for this lowercase key, and the languages
