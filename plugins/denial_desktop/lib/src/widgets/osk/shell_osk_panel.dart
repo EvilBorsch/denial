@@ -931,6 +931,8 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     _prediction = null;
     if (word.isEmpty || !_predicts) {
       _strip.value = const _StripSuggestions.empty();
+      // Пока словари загружались, вопрос о начале слова остался без ответа.
+      if (_predicts && _wordStart.isEmpty) _askLanguages();
       return;
     }
     widget.onPredict?.call(
@@ -1022,7 +1024,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     for (final touch in _touches.values) {
       if (touch.done || touch.slid || touch.accents != null) continue;
       final key = _keyFor(touch.position);
-      if (key != null && key != touch.key) _moveTouch(touch, key);
+      if (key != null && key.spec != touch.key.spec) _moveTouch(touch, key);
     }
     final correction = prediction.correction;
     final rejected = _rejectedCorrections.contains(word.toLowerCase());
@@ -1475,7 +1477,11 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
       return;
     }
     final geometry = _geometry;
-    if (touch != null && geometry != null && spec.isLetter && _aims) {
+    if (touch != null &&
+        !touch.slid &&
+        geometry != null &&
+        spec.isLetter &&
+        _aims) {
       _touchModel.learn(
         geometry.miss(touch.key, touch.position),
         left: geometry.isLeft(touch.position),
@@ -1489,7 +1495,9 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
           _wordManualCapital = capital && !_shiftAutomatic;
         }
         _wordTouches.add(
-          touch == null || !spec.isLetter ? _unknownTouch : _touchOffset(touch),
+          touch == null || touch.slid || !spec.isLetter
+              ? _unknownTouch
+              : _touchOffset(touch),
         );
       }
       _remember(text);
