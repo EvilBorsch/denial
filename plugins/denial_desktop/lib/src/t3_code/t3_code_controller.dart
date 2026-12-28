@@ -20,7 +20,11 @@ import 't3_code_models.dart';
 final t3CodeControllerProvider =
     NotifierProvider<T3CodeController, T3IslandState>(T3CodeController.new);
 
-final t3CodeClientProvider = Provider<T3CodeClient>((ref) => T3CodeClient());
+final t3CodeClientProvider = Provider<T3CodeClient>((ref) {
+  final client = T3CodeClient();
+  ref.onDispose(() => unawaited(client.dispose()));
+  return client;
+});
 
 class T3CodeController extends Notifier<T3IslandState> {
   late final T3CodeClient _client = ref.read(t3CodeClientProvider);
@@ -57,7 +61,6 @@ class T3CodeController extends Notifier<T3IslandState> {
       _noticeTimer?.cancel();
       _peekTimer?.cancel();
       _voice?.cancel();
-      unawaited(_client.dispose());
     });
 
     // Defer initial discovery until after build returns.
