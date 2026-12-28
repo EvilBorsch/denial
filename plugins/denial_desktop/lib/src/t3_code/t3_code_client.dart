@@ -335,16 +335,16 @@ class T3CodeClient {
   Future<bool> launchT3Code(T3InstallPaths paths, {bool window = true}) async {
     try {
       if (window && paths.launchPath != null) {
-        await Process.start(
+        await _startInAppSlice(<String>[
           paths.launchPath!,
-          const <String>['--ozone-platform=wayland'],
-          environment: _guiEnvironment(),
-          mode: ProcessStartMode.detached,
-        );
+          '--ozone-platform=wayland',
+        ], _guiEnvironment());
       } else {
-        await Process.start(
-          paths.nodeRuntimePath,
+        // У данных T3 Code один хозяин: `launch` останавливает этот сервер по
+        // имени, иначе окно откажется открываться.
+        await _startInAppSlice(
           <String>[
+            paths.nodeRuntimePath,
             paths.serverBinPath,
             'serve',
             '--base-dir',
@@ -352,8 +352,8 @@ class T3CodeClient {
             '--port',
             '$_defaultPort',
           ],
-          environment: _nodeEnvironment(paths),
-          mode: ProcessStartMode.detached,
+          _nodeEnvironment(paths),
+          unit: 'denial-t3code-server',
         );
       }
       // Wait up to 20 s for the local server to bind.
@@ -374,40 +374,36 @@ class T3CodeClient {
   }) async {
     if (paths.launchPath == null) return;
     try {
-      final args = <String>[
+      await _startInAppSlice(<String>[
+        paths.launchPath!,
         '--ozone-platform=wayland',
         if (workspaceRoot != null && workspaceRoot.isNotEmpty) workspaceRoot,
-      ];
-      // Spawn inside user app.slice so Electron's zygote/GPU/renderer
-      // children never inherit deniald's protected session-*.scope
-      // (MemorySwapMax=0, CPUWeight=1000, OOM=omit).
-      final hasSystemdRun = File('/usr/bin/systemd-run').existsSync();
-      if (hasSystemdRun) {
-        await Process.start(
-          '/usr/bin/systemd-run',
-          <String>[
-            '--user',
-            '--scope',
-            '--slice=app.slice',
-            '--property=OOMPolicy=continue',
-            '--property=CollectMode=inactive-or-failed',
-            '--',
-            paths.launchPath!,
-            ...args,
-          ],
-          environment: _guiEnvironment(),
-          mode: ProcessStartMode.detached,
-        );
-      } else {
-        await Process.start(
-          paths.launchPath!,
-          args,
-          environment: _guiEnvironment(),
-          mode: ProcessStartMode.detached,
-        );
-      }
+      ], _guiEnvironment());
     } catch (_) {}
   }
+
+  /// Starts [command] inside user app.slice so its processes never inherit
+  /// deniald's protected session-*.scope (MemorySwapMax=0, CPUWeight=1000,
+  /// OOM=omit).
+  static Future<void> _startInAppSlice(
+    List<String> command,
+    Map<String, String> environment, {
+    String? unit,
+  }) => Process.start(
+    '/usr/bin/systemd-run',
+    <String>[
+      '--user',
+      '--scope',
+      '--slice=app.slice',
+      if (unit != null) '--unit=$unit',
+      '--property=OOMPolicy=continue',
+      '--property=CollectMode=inactive-or-failed',
+      '--',
+      ...command,
+    ],
+    environment: environment,
+    mode: ProcessStartMode.detached,
+  );
 
   String get _sessionTokenFilePath {
     final xdgState =
@@ -947,11 +943,14 @@ with open(asar_path, 'rb') as f:
     String lastError = 'Не найден pw-record или arecord';
     for (final attempt in attempts) {
       try {
-        final proc = await Process.start(
+        // Говорят, не касаясь экрана: пока идёт запись, он не гаснет.
+        final proc = await Process.start('systemd-inhibit', <String>[
+          '--what=idle',
+          '--who=Denial',
+          '--why=Голосовой ввод',
           attempt.bin,
-          attempt.args,
-          environment: env,
-        );
+          ...attempt.args,
+        ], environment: env);
         final stderrBuf = StringBuffer();
         _recorderErrSub?.cancel();
         _recorderErrSub = proc.stderr.listen((chunk) {
@@ -1147,6 +1146,10 @@ with open(asar_path, 'rb') as f:
     // Start microphone capture first so we fail fast if audio input is broken
     // and never lose the first syllable while GigaAM warms up.
     final proc = await _startAudioRecorder();
+    if (_disposed) {
+      proc.kill();
+      return;
+    }
     _recorderProcess = proc;
 
     _recorderSub = proc.stdout.listen((List<int> chunk) {
@@ -1215,6 +1218,10 @@ with open(asar_path, 'rb') as f:
     final socket = await WebSocket.connect(
       wsUrl,
     ).timeout(const Duration(seconds: 8));
+    if (_disposed) {
+      await socket.close();
+      return;
+    }
     _voiceSocket = socket;
 
     _voiceSub = socket.listen(

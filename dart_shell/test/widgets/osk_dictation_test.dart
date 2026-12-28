@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:denial_desktop/src/t3_code/osk_dictation_controller.dart';
 import 'package:denial_desktop/src/t3_code/t3_code_client.dart';
@@ -51,21 +52,37 @@ class _Editor extends DenialBridge {
 }
 
 /// Сервер T3 Code с GigaAM: ответы как у `/ws/voice`.
-class _VoiceServer extends T3CodeClient {
+class _VoiceServer {
   bool running = true;
-  bool recording = false;
   int launches = 0;
   String result = 'Привет, буду через десять минут.';
-  void Function(String committed, String tentative)? hear;
+
+  /// Пока GigaAM загружается, запись не начинается.
+  Completer<void>? warmup;
+
+  /// Диктовки по порядку, последняя — нынешняя.
+  final dictations = <_Dictation>[];
+  bool get recording => dictations.any((dictation) => dictation.recording);
+}
+
+class _Dictation extends T3CodeClient {
+  _Dictation(this.server) {
+    server.dictations.add(this);
+  }
+
+  final _VoiceServer server;
+  bool recording = false;
+  late void Function(String committed, String tentative) hear;
+  late void Function(String message) fail;
 
   @override
   Future<String?> discoverRunningOrigin(T3InstallPaths paths) async =>
-      running ? 'http://127.0.0.1:3773' : null;
+      server.running ? 'http://127.0.0.1:3773' : null;
 
   @override
   Future<bool> launchT3Code(T3InstallPaths paths, {bool window = true}) async {
     expect(window, isFalse, reason: 'окно забрало бы фокус у поля');
-    launches += 1;
+    server.launches += 1;
     return false;
   }
 
@@ -77,18 +94,20 @@ class _VoiceServer extends T3CodeClient {
     required void Function(double level) onLevel,
     required void Function(String message) onError,
   }) async {
-    recording = true;
     hear = onTranscript;
+    fail = onError;
+    recording = true;
+    await server.warmup?.future;
   }
 
   @override
   Future<String> finishVoiceStream(T3InstallPaths paths) async {
     recording = false;
-    return result;
+    return server.result;
   }
 
   @override
-  Future<void> cancelVoiceStream() async => recording = false;
+  Future<void> dispose() async => recording = false;
 }
 
 /// deniald сообщает оболочке, что сеанс заблокирован.
@@ -148,7 +167,7 @@ void main() {
             nodeIsElectron: true,
           ),
         ),
-        oskDictationClientProvider.overrideWithValue(server),
+        oskDictationClientProvider.overrideWithValue(() => _Dictation(server)),
       ],
     );
     await tester.pumpWidget(
@@ -194,7 +213,7 @@ void main() {
     await tester.tap(microphone);
     await tester.pumpAndSettle();
     expect(server.recording, isTrue);
-    server.hear!('Привет, буду', 'через');
+    server.dictations.last.hear('Привет, буду', 'через');
     await tester.pump();
     expect(find.text('Привет, буду через'), findsOneWidget);
 
@@ -219,6 +238,76 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
+    expect(server.recording, isFalse);
+    expect(editor.typed, isEmpty);
+    await close(tester, container);
+  });
+
+  testWidgets('отменили, пока GigaAM загружалась, и начали снова: первая '
+      'диктовка второй не мешает', (tester) async {
+    final (editor, server, container) = await open(tester);
+    final warmup = server.warmup = Completer<void>();
+    await tester.tap(microphone);
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pump();
+    server.warmup = null;
+    await tester.tap(microphone);
+    await tester.pumpAndSettle();
+    warmup.complete();
+    await tester.pumpAndSettle();
+    expect(server.dictations.map((dictation) => dictation.recording), [
+      false,
+      true,
+    ]);
+    server.dictations.first.hear('чужое', '');
+    await tester.pump();
+    expect(find.text('Говорите'), findsOneWidget);
+    await tester.tap(stop);
+    await tester.pumpAndSettle();
+    expect(editor.typed, [server.result]);
+    await close(tester, container);
+  });
+
+  testWidgets('долгая диктовка печатается целиком, кусками, которые принимает '
+      'deniald', (tester) async {
+    final (editor, server, container) = await open(tester);
+    server.result = List.filled(700, 'слово').join(' ');
+    await tester.tap(microphone);
+    await tester.pumpAndSettle();
+    await tester.tap(stop);
+    await tester.pumpAndSettle();
+    expect(editor.typed.join(), server.result);
+    for (final part in editor.typed) {
+      expect(utf8.encode(part).length, lessThanOrEqualTo(4096));
+    }
+    await close(tester, container);
+  });
+
+  testWidgets('замолчали и забыли: клавиатура сама заканчивает и печатает '
+      'сказанное', (tester) async {
+    final (editor, server, container) = await open(tester);
+    await tester.tap(microphone);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 25));
+    server.dictations.last.hear('Привет, буду', 'через');
+    await tester.pump(const Duration(seconds: 25));
+    expect(server.recording, isTrue);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(server.recording, isFalse);
+    expect(editor.typed, [server.result]);
+    await close(tester, container);
+  });
+
+  testWidgets('сервер прервал диктовку: запись останавливается, полоса '
+      'говорит почему', (tester) async {
+    final (editor, server, container) = await open(tester);
+    await tester.tap(microphone);
+    await tester.pumpAndSettle();
+    server.dictations.last.fail('Модель не загрузилась');
+    await tester.pump();
+    expect(find.text('Модель не загрузилась'), findsOneWidget);
     expect(server.recording, isFalse);
     expect(editor.typed, isEmpty);
     await close(tester, container);

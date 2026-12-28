@@ -306,10 +306,10 @@ class ShellOskPanel extends StatefulWidget {
   final Widget? touchpad;
 
   /// Диктовка: с ней в начале полосы подсказок стоит кнопка микрофона, кроме
-  /// полей с паролями. [onDictate] начинает её или заканчивает и возвращает
+  /// полей с паролями. [onDictate] начинает её или заканчивает и отдаёт
   /// распознанный текст, который панель печатает.
-  final OskDictation? dictation;
-  final Future<String> Function()? onDictate;
+  final ValueListenable<OskDictation>? dictation;
+  final void Function(ValueChanged<String> onText)? onDictate;
   final VoidCallback? onDictationCancel;
 
   /// The input deck's keyboard, in letters: ten of them between a narrow
@@ -1116,13 +1116,18 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     });
   }
 
-  Future<void> _dictate() async {
+  void _dictate() {
     widget.onKeyDown?.call();
-    final text = await widget.onDictate!();
-    if (text.isEmpty || !mounted) return;
+    widget.onDictate!(_typeDictated);
+  }
+
+  void _typeDictated(String text) {
     final typed = _needsSwipeSpace ? ' $text' : text;
     _noteOskEdit();
-    widget.onKey?.call(ShellOskKeyIntent.text(typed));
+    // deniald принимает за раз не больше 4096 байт.
+    for (final part in _dictatedPart.allMatches(typed)) {
+      widget.onKey?.call(ShellOskKeyIntent.text(part[0]!));
+    }
     _update(() {
       _remember(typed);
       _wordTouches.clear();
@@ -1791,6 +1796,12 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
 
   static final _usLayout = oskLetterLayout('us', '');
 
+  /// Кусок надиктованного, по возможности до пробела.
+  static final _dictatedPart = RegExp(
+    r'.{1,1000}(?: |$)|.{1,1000}',
+    dotAll: true,
+  );
+
   OskLetterLayout get _layout {
     final method = _inputMethod;
     if (method != null) return oskLetterLayout(method.layout, method.variant);
@@ -2050,6 +2061,21 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     required bool narrow,
   }) {
     final dictation = _secretField ? null : widget.dictation;
+    final words = ValueListenableBuilder<_StripSuggestions>(
+      valueListenable: suggestions,
+      builder: (context, stripState, _) => _SuggestionStrip(
+        onDictate: dictation == null ? null : _dictate,
+        words: stripState.words,
+        autoCommit: stripState.autoCommit,
+        onSelected: _pickSuggestion,
+        shortcuts: shortcuts,
+        onShortcuts: _toggleShortcuts,
+        narrow: narrow,
+        // Скопированный текст не показывается над полем пароля.
+        clipboardPreview: _secretField ? null : widget.clipboardPreview,
+        onPasteClipboard: widget.onPasteClipboard,
+      ),
+    );
     Widget strip = ValueListenableBuilder<DenialInputMethodPanel>(
       valueListenable: _candidates,
       builder: (context, candidates, _) => candidates.composing
@@ -2067,27 +2093,20 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
               onShortcuts: _toggleShortcuts,
               narrow: narrow,
             )
-          : dictation != null && (dictation.active || dictation.notice != null)
-          ? _DictationStrip(
-              dictation: dictation,
-              narrow: narrow,
-              onTap: _dictate,
-              onCancel: widget.onDictationCancel,
-            )
-          : ValueListenableBuilder<_StripSuggestions>(
-              valueListenable: suggestions,
-              builder: (context, stripState, _) => _SuggestionStrip(
-                onDictate: dictation == null ? null : _dictate,
-                words: stripState.words,
-                autoCommit: stripState.autoCommit,
-                onSelected: _pickSuggestion,
-                shortcuts: shortcuts,
-                onShortcuts: _toggleShortcuts,
-                narrow: narrow,
-                // Скопированный текст не показывается над полем пароля.
-                clipboardPreview: _secretField ? null : widget.clipboardPreview,
-                onPasteClipboard: widget.onPasteClipboard,
-              ),
+          : dictation == null
+          ? words
+          : ValueListenableBuilder<OskDictation>(
+              valueListenable: dictation,
+              builder: (context, state, words) =>
+                  state.active || state.notice != null
+                  ? _DictationStrip(
+                      dictation: state,
+                      narrow: narrow,
+                      onTap: _dictate,
+                      onCancel: widget.onDictationCancel,
+                    )
+                  : words!,
+              child: words,
             ),
     );
     if (!narrow) strip = SizedBox(height: height, child: strip);

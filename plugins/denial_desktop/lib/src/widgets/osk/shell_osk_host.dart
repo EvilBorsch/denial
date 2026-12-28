@@ -19,6 +19,7 @@ import '../../t3_code/osk_dictation_controller.dart';
 import '../input_deck/input_deck_touchpad.dart';
 import '../../features/mobile/mobile_selection_overlay_layer.dart'
     show mobileSelectionOverlayVisibleProvider;
+import 'osk_dictation.dart';
 import 'osk_layouts.dart';
 import 'shell_osk_panel.dart';
 
@@ -59,6 +60,13 @@ class ShellOskHost extends ConsumerStatefulWidget {
 
 class _ShellOskHostState extends ConsumerState<ShellOskHost> {
   int? _pastedClipboardRevision;
+  final _dictation = ValueNotifier(const OskDictation());
+
+  @override
+  void dispose() {
+    _dictation.dispose();
+    super.dispose();
+  }
 
   static ClipboardHistoryEntry? _activeTextClipboardEntry(
     ClipboardHistorySnapshot? snapshot,
@@ -159,6 +167,7 @@ class _ShellOskHostState extends ConsumerState<ShellOskHost> {
         ref.watch(oskDictationInstallProvider) != null &&
         !ref.watch(referenceShellProvider.select((state) => state.locked));
     final dictation = ref.read(oskDictationProvider.notifier);
+    ref.listen(oskDictationProvider, (_, next) => _dictation.value = next);
 
     final shape = ref.watch(oskShapeProvider);
     return ShellOskPanel(
@@ -230,7 +239,7 @@ class _ShellOskHostState extends ConsumerState<ShellOskHost> {
       onCandidate: activeBridge.selectInputMethodCandidate,
       onCandidatePage: (forward) =>
           activeBridge.turnInputMethodPage(forward: forward),
-      dictation: dictates ? ref.watch(oskDictationProvider) : null,
+      dictation: dictates ? _dictation : null,
       onDictate: dictation.toggle,
       onDictationCancel: dictation.cancel,
     );

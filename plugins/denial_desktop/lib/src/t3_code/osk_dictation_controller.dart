@@ -20,12 +20,11 @@ final oskDictationInstallProvider = Provider<T3InstallPaths?>((ref) {
   return T3CodeClient.discoverInstall(settings);
 });
 
-/// Свой клиент: запись запроса к T3 Code и диктовка не мешают друг другу.
-final oskDictationClientProvider = Provider<T3CodeClient>((ref) {
-  final client = T3CodeClient();
-  ref.onDispose(client.dispose);
-  return client;
-});
+/// У каждой диктовки свой клиент: запрос к T3 Code голосом и отменённая
+/// диктовка ей не мешают.
+final oskDictationClientProvider = Provider<T3CodeClient Function()>(
+  (ref) => T3CodeClient.new,
+);
 
 final oskDictationProvider =
     NotifierProvider<OskDictationController, OskDictation>(
@@ -37,111 +36,131 @@ final oskDictationProvider =
 class OskDictationController extends Notifier<OskDictation> {
   static const _noticeTime = Duration(seconds: 4);
 
-  /// Номер диктовки: у отменённой ответы сервера уже никому не нужны.
-  int _session = 0;
+  /// Столько клавиатура ждёт новых слов, прежде чем закончить самой: пока она
+  /// слушает, экран не гаснет.
+  static const _silenceTime = Duration(seconds: 30);
+
+  /// Клиент идущей диктовки. Ответы прежних уже никому не нужны.
+  T3CodeClient? _client;
   Timer? _noticeTimer;
+  Timer? _silenceTimer;
 
   @override
   OskDictation build() {
-    ref.onDispose(() => _noticeTimer?.cancel());
+    ref.onDispose(() {
+      _noticeTimer?.cancel();
+      _release();
+    });
     return const OskDictation();
   }
 
-  /// Начинает слушать, а если уже слушает — заканчивает и возвращает
-  /// распознанный текст. Нажатие во время подготовки отменяет её.
-  Future<String> toggle() async {
+  /// Начинает слушать, а если уже слушает — заканчивает. Нажатие во время
+  /// подготовки отменяет её. Распознанное получает [onText].
+  Future<void> toggle(ValueChanged<String> onText) async {
     switch (state.phase) {
       case OskDictationPhase.idle:
-        await _start();
+        await _start(onText);
       case OskDictationPhase.listening:
-        return _finish();
+        await _finish(onText);
       case OskDictationPhase.starting:
-        await cancel();
+        cancel();
       case OskDictationPhase.finishing:
         break;
     }
-    return '';
   }
 
-  Future<void> _start() async {
-    final paths = ref.read(oskDictationInstallProvider);
-    if (paths == null) return;
-    final client = ref.read(oskDictationClientProvider);
-    final session = ++_session;
-    bool current() => ref.mounted && session == _session;
+  Future<void> _start(ValueChanged<String> onText) async {
+    final paths = ref.read(oskDictationInstallProvider)!;
+    final client = _client = ref.read(oskDictationClientProvider)();
+    void waitForWords() {
+      _silenceTimer?.cancel();
+      _silenceTimer = Timer(_silenceTime, () => unawaited(_finish(onText)));
+    }
+
+    bool listens() =>
+        client == _client && state.phase == OskDictationPhase.listening;
     _noticeTimer?.cancel();
     state = const OskDictation(phase: OskDictationPhase.starting);
     try {
       if (await client.discoverRunningOrigin(paths) == null &&
           !await client.launchT3Code(paths, window: false)) {
-        if (current()) _fail('Сервер T3 Code не запустился');
-        return;
+        throw StateError('Сервер T3 Code не запустился');
       }
-      if (!current()) return;
+      if (client != _client) return;
       await client.startVoiceStream(
         paths,
         voiceModelId: ref.read(shellSettingsProvider).t3Code.voiceModelId,
         onTranscript: (committed, tentative) {
-          if (!current() || state.phase != OskDictationPhase.listening) return;
+          if (!listens()) return;
+          final heard = '$committed $tentative'.trim();
+          if (heard != state.heard) waitForWords();
           state = OskDictation(
             phase: state.phase,
-            heard: '$committed $tentative'.trim(),
+            heard: heard,
             level: state.level,
           );
         },
         onLevel: (level) {
-          if (!current() || state.phase != OskDictationPhase.listening) return;
+          if (!listens()) return;
           state = OskDictation(
             phase: state.phase,
             heard: state.heard,
             level: level,
           );
         },
+        // Когда диктовка уже заканчивается, клиент распознаёт запись заново.
         onError: (message) {
-          if (!current()) return;
-          unawaited(client.cancelVoiceStream());
-          _fail(message);
+          if (listens()) _fail(message);
         },
       );
-      if (current()) {
-        state = const OskDictation(phase: OskDictationPhase.listening);
-      } else {
-        await client.cancelVoiceStream();
-      }
+      if (client != _client) return;
+      state = const OskDictation(phase: OskDictationPhase.listening);
+      waitForWords();
     } catch (error) {
       debugPrint('OSK dictation failed to start: $error');
-      if (!current()) return;
+      if (client != _client) return;
       _fail(error is StateError ? error.message : 'Микрофон не включился');
     }
   }
 
-  Future<String> _finish() async {
-    final session = _session;
+  Future<void> _finish(ValueChanged<String> onText) async {
+    final client = _client!;
     final heard = state.heard;
+    _silenceTimer?.cancel();
     state = OskDictation(phase: OskDictationPhase.finishing, heard: heard);
-    final text = await ref
-        .read(oskDictationClientProvider)
-        .finishVoiceStream(ref.read(oskDictationInstallProvider)!);
-    if (!ref.mounted || session != _session) return '';
+    final text = await client.finishVoiceStream(
+      ref.read(oskDictationInstallProvider)!,
+    );
+    if (client != _client) return;
     final typed = text.isEmpty ? heard : text;
     if (typed.isEmpty) {
       _fail('Речь не распознана');
-    } else {
-      state = const OskDictation();
+      return;
     }
-    return typed;
+    _release();
+    state = const OskDictation();
+    onText(typed);
   }
 
-  Future<void> cancel() async {
+  void cancel() {
     if (!state.active) return;
-    _session += 1;
-    await ref.read(oskDictationClientProvider).cancelVoiceStream();
-    if (ref.mounted) state = const OskDictation();
+    _release();
+    // Панель отменяет диктовку и посреди сборки кадра, а менять состояние
+    // тогда нельзя.
+    scheduleMicrotask(() {
+      if (ref.mounted && _client == null) state = const OskDictation();
+    });
   }
 
   void _fail(String notice) {
-    _session += 1;
+    _release();
     state = OskDictation(notice: notice);
     _noticeTimer = Timer(_noticeTime, () => state = const OskDictation());
+  }
+
+  void _release() {
+    _silenceTimer?.cancel();
+    unawaited(_client?.dispose());
+    _client = null;
   }
 }
