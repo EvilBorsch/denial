@@ -7,7 +7,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../widgets/osk/osk_dictation.dart';
 import 't3_code_client.dart';
 import 't3_code_controller.dart';
-import 't3_code_models.dart';
 
 /// Установленный T3 Code: его сервер распознаёт речь. Null, если его нет или
 /// он выключен в «Настройках».
