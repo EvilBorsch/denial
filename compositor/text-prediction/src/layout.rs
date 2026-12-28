@@ -8,6 +8,8 @@
 //! every point of a row band belongs to the key whose box is nearest, gaps and
 //! side insets included.
 
+use crate::lexicon::key_of;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -43,7 +45,7 @@ pub struct Row {
 #[derive(Clone, Debug)]
 pub struct KeyboardLayout {
     rows: Vec<Row>,
-    centers: [Option<Point>; 128],
+    centers: [Option<Point>; 256],
     /// Horizontal distance between neighbouring letter centers, the unit of
     /// every spatial cost.
     pitch: f32,
@@ -53,7 +55,7 @@ pub struct KeyboardLayout {
 
 impl KeyboardLayout {
     pub fn new(rows: Vec<Row>) -> Self {
-        let mut centers = [None; 128];
+        let mut centers = [None; 256];
         for row in &rows {
             let y = (row.top + row.bottom) / 2.0;
             for key in &row.keys {
@@ -92,23 +94,24 @@ impl KeyboardLayout {
     /// nine letters are as wide as the first row's ten, half a key of space
     /// at each side.
     pub fn phone(width: f32, row_height: f32) -> Self {
-        Self::from_rows(
-            &[b"qwertyuiop", b"asdfghjkl", b"zxcvbnm"],
-            width,
-            row_height,
-        )
+        Self::from_rows(&["qwertyuiop", "asdfghjkl", "zxcvbnm"], width, row_height)
     }
 
     /// Builds a three-row phone keyboard layout from its letter rows,
     /// matching `shell_osk_panel.dart`'s spacing and third-row Shift/Backspace
     /// ends.
-    pub fn from_rows(letter_rows: &[&[u8]; 3], width: f32, row_height: f32) -> Self {
+    pub fn from_rows(letter_rows: &[&str; 3], width: f32, row_height: f32) -> Self {
+        let letter_rows = letter_rows.map(|row| key_of(row).expect("letters with a key"));
         let compact = width < 560.0;
         let padding = if compact { 8.0 } else { 12.0 };
         let gap = if compact { 5.0 } else { 6.0 };
         let row_gap = if compact { 6.0 } else { 7.0 };
         let inner = width - 2.0 * padding;
         let top_count = letter_rows[0].len().max(1) as f32;
+        // Shift and Backspace take what the longest row leaves, at least a
+        // letter's width each.
+        let last = letter_rows[2].len();
+        let columns = letter_rows.iter().map(Vec::len).fold(last + 2, usize::max);
         let mut out = Vec::with_capacity(3);
         for (index, letters) in letter_rows.iter().enumerate() {
             let top = index as f32 * (row_height + row_gap);
@@ -121,14 +124,14 @@ impl KeyboardLayout {
             let span = inner - 2.0 * inset;
             let mut spec: Vec<(Option<u8>, f32)> = Vec::with_capacity(letters.len() + 2);
             if index == 2 {
-                let end_flex = if letters.len() <= 7 { 15.0 } else { 12.5 };
+                let end_flex = (columns - last) as f32 * 5.0;
                 spec.push((None, end_flex));
-                for &byte in *letters {
+                for &byte in letters {
                     spec.push((Some(byte), 10.0));
                 }
                 spec.push((None, end_flex));
             } else {
-                for &byte in *letters {
+                for &byte in letters {
                     spec.push((Some(byte), 10.0));
                 }
             }
@@ -155,14 +158,15 @@ impl KeyboardLayout {
     }
 
     /// A named standard phone layout ("qwerty", "qwertz", "azerty", "dvorak",
-    /// "colemak").
+    /// "colemak", "jcuken").
     pub fn named(name: &str, width: f32, row_height: f32) -> Option<Self> {
-        let rows: [&[u8]; 3] = match name {
-            "qwerty" | "us" | "it" | "es" => [b"qwertyuiop", b"asdfghjkl", b"zxcvbnm"],
-            "qwertz" | "de" => [b"qwertzuiop", b"asdfghjkl", b"yxcvbnm"],
-            "azerty" | "fr" => [b"azertyuiop", b"qsdfghjklm", b"wxcvbn"],
-            "dvorak" => [b"pyfgcrl", b"aoeuidhtns", b"qjkxbmwvz"],
-            "colemak" => [b"qwfpgjluy", b"arstdhneio", b"zxcvbkm"],
+        let rows = match name {
+            "qwerty" | "us" | "it" | "es" => ["qwertyuiop", "asdfghjkl", "zxcvbnm"],
+            "qwertz" | "de" => ["qwertzuiop", "asdfghjkl", "yxcvbnm"],
+            "azerty" | "fr" => ["azertyuiop", "qsdfghjklm", "wxcvbn'"],
+            "dvorak" => ["pyfgcrl", "aoeuidhtns", "qjkxbmwvz"],
+            "colemak" => ["qwfpgjluy", "arstdhneio", "zxcvbkm"],
+            "jcuken" | "ru" => ["йцукенгшщзх", "фывапролджэ", "ячсмитьбю"],
             _ => return None,
         };
         Some(Self::from_rows(&rows, width, row_height))
@@ -178,6 +182,7 @@ impl KeyboardLayout {
             ("fr" | "be", _) => "azerty",
             ("cz" | "sk", "qwerty") => "qwerty",
             ("de" | "at" | "ch" | "cz" | "sk" | "hu" | "hr" | "ba" | "si", _) => "qwertz",
+            ("ru", _) => "jcuken",
             _ => "qwerty",
         };
         Self::named(name, width, row_height).unwrap_or_else(|| Self::phone(width, row_height))

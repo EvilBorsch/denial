@@ -10,7 +10,7 @@
 //!
 //! GLOBAL: --lang en[,it...] (bundled lists, default en) or --dict PATH
 //!         (repeatable), --set NAME=VALUE (repeatable), --width PX,
-//!         --row-height PX, --layout qwerty|qwertz|azerty|dvorak|colemak
+//!         --row-height PX, --layout qwerty|qwertz|azerty|dvorak|colemak|jcuken
 //! BENCH:  --words N, --seed N, --noise SIGMA[,SIGMA...], --bias-y F,
 //!         --omit P, --double P, --transpose P, --threads N,
 //!         --no-completions, --failures N, --sweep NAME=V1,V2,...

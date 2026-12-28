@@ -3,7 +3,7 @@
 # tools/eb-build-shell and, if given, a deniald from tools/eb-build-deniald and
 # a Settings from tools/eb-build-settings: only
 # /usr/lib/denial/flutter/lib/libapp.so, /usr/lib/denial/flutter/data/flutter_assets,
-# /usr/bin/deniald and /usr/lib/denial-apps/settings change, and
+# /usr/bin/deniald with its word lists and /usr/lib/denial-apps/settings change, and
 # /usr/bin/denial-portal with EB_PORTAL=path (built with deniald by
 # tools/eb-build-deniald: the two speak one portal protocol, so a portal comes
 # only with its deniald). denialctl, the polkit agent, Settings' Wi-Fi country
@@ -99,6 +99,13 @@ if [[ -n "$DENIALD" ]]; then
         "$stage/denial/usr/lib/systemd/system/denial-protect@.service"
     install -Dm644 -- "$ROOT/packaging/denial-protect.rules" \
         "$stage/denial/usr/share/polkit-1/rules.d/50-denial-protect.rules"
+    # Списки слов читает deniald: ставим те, что лежат в его исходниках. Английский встроен в него.
+    for words in "$ROOT/compositor/text-prediction/data/"*.words.gz; do
+        [[ "$(basename "$words")" == en.words.gz ]] && continue
+        install -Dm644 -- "$words" "$stage/denial/usr/share/denial/dictionaries/$(basename "$words")"
+    done
+    install -Dm644 -- "$ROOT/compositor/text-prediction/data/ATTRIBUTION.md" \
+        "$stage/denial/usr/share/doc/denial/DICTIONARIES.md"
     replaced+=("$DENIALD")
 fi
 if [[ -n "$PORTAL" ]]; then

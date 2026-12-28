@@ -328,6 +328,9 @@ abstract final class _ContentType {
   static const purposeNormal = 0;
   static const purposeAlpha = 1;
   static const purposeName = 7;
+
+  /// A password and a PIN.
+  static const secretPurposes = {8, 9};
   static const numericPurposes = {2, 3, 4, 9};
 }
 
@@ -553,7 +556,12 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
 
   void _listenPredictions() {
     _predictionSubscription = widget.predictions?.listen(_handlePrediction);
-    // An empty word tells which languages are installed.
+    _askLanguages();
+  }
+
+  /// An empty word tells which languages are installed. deniald answers only
+  /// while the session is unlocked, so every showing asks again.
+  void _askLanguages() {
     widget.onPredict?.call(
       ShellOskWordRequest(
         serial: ++_predictionSerial,
@@ -574,6 +582,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     // The mobile sheet is retained while hidden: each showing starts fresh.
     _releaseAll();
     _beginEditor();
+    if (visible) _askLanguages();
   }
 
   @override
@@ -823,9 +832,10 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     final input = _input;
     return input != null &&
         input.active &&
-        input.contentHint &
-                (_ContentType.hintHidden | _ContentType.hintSensitive) !=
-            0;
+        (input.contentHint &
+                    (_ContentType.hintHidden | _ContentType.hintSensitive) !=
+                0 ||
+            _ContentType.secretPurposes.contains(input.contentPurpose));
   }
 
   /// Suggestions suit the editor, and no input method offers its own.
@@ -842,12 +852,12 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
 
   /// A finger may swipe across the letters, with or without an editor:
   /// never in a secret field, nor in one an input method composes.
-  /// Модель свайпа в deniald знает только латиницу: по другим буквам она
-  /// вставила бы английское слово.
+  /// Без словаря языка раскладки deniald прочитал бы её буквы как латинские
+  /// и вставил бы английское слово.
   bool get _swipes {
     if (widget.onSwipe == null ||
         _layer != _OskLayer.letters ||
-        !_layout.isLatin) {
+        !(_layout.isLatin || _languages.contains(_layout.language))) {
       return false;
     }
     final input = _input;

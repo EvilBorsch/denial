@@ -22,7 +22,7 @@ pub use swipe::{
 pub use tuning::Tuning;
 
 /// A word list in this crate's `data/`, built by tools/build-dictionary:
-/// `en`, `it`.
+/// `en`, `it`, `ru` and others.
 pub fn bundled_dictionary(language: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("data/{language}.words.gz"))
 }
