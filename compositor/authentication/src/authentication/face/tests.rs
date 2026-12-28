@@ -2,6 +2,7 @@ use super::*;
 use crate::{AuthenticationController, AuthenticationEventKind, UnavailableBackend};
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixListener;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::thread;
 
@@ -9,6 +10,8 @@ struct ControlledBackend {
     enrolled: bool,
     looks: mpsc::Sender<()>,
     answers: mpsc::Receiver<Look>,
+    /// Somebody else is before the camera when a look is cancelled.
+    stranger: Arc<AtomicBool>,
 }
 
 impl FaceBackend for ControlledBackend {
@@ -20,7 +23,11 @@ impl FaceBackend for ControlledBackend {
         self.looks.send(()).unwrap();
         loop {
             if cancelled() {
-                return Look::Cancelled;
+                return if self.stranger.load(Ordering::Relaxed) {
+                    Look::NoMatch
+                } else {
+                    Look::Cancelled
+                };
             }
             if let Ok(answer) = self.answers.recv_timeout(Duration::from_millis(5)) {
                 return answer;
@@ -35,6 +42,7 @@ struct Tablet {
     controller: AuthenticationController,
     looks: mpsc::Receiver<()>,
     answers: mpsc::Sender<Look>,
+    stranger: Arc<AtomicBool>,
 }
 
 impl Tablet {
@@ -53,10 +61,12 @@ impl Tablet {
         let (looked, looks) = mpsc::channel();
         let (answers, answered) = mpsc::channel();
         let shared = Arc::clone(&controller.shared);
+        let stranger = Arc::new(AtomicBool::new(false));
         let mut backend = ControlledBackend {
             enrolled,
             looks: looked,
             answers: answered,
+            stranger: Arc::clone(&stranger),
         };
         *lock_unpoisoned(&controller.face_worker) =
             Some(thread::spawn(move || run_worker(&shared, &mut backend)));
@@ -64,6 +74,7 @@ impl Tablet {
             controller,
             looks,
             answers,
+            stranger,
         }
     }
 
@@ -176,6 +187,25 @@ fn strangers_run_out_of_tries_until_a_typed_unlock() {
 }
 
 #[test]
+fn turning_the_screen_off_gives_a_stranger_no_try_back() {
+    let tablet = Tablet::new(true);
+    tablet.stranger.store(true, Ordering::Relaxed);
+    tablet.lock_and_go_dark();
+    for tried in 1..=FACE_LIMIT {
+        tablet.wake();
+        assert!(tablet.looks());
+        tablet.controller.set_displays_lit(false);
+        tablet.wait_for_face(Some(if tried < FACE_LIMIT {
+            "rejected"
+        } else {
+            "exhausted"
+        }));
+    }
+    tablet.wake();
+    assert!(!tablet.looks());
+}
+
+#[test]
 fn going_dark_or_locking_again_drops_a_late_match() {
     let tablet = Tablet::new(true);
     tablet.lock_and_go_dark();
@@ -233,6 +263,10 @@ fn the_service_is_asked_over_one_connection_and_told_to_stop() {
             ("look", "nobody\n"),
             ("look", ""),
             ("stop", "stopped\n"),
+            ("look", ""),
+            ("stop", "ok\n"),
+            ("look", ""),
+            ("stop", "no\n"),
         ] {
             assert_eq!(lines.next().unwrap().unwrap(), command);
             stream.write_all(answer.as_bytes()).unwrap();
@@ -242,6 +276,8 @@ fn the_service_is_asked_over_one_connection_and_told_to_stop() {
     assert_eq!(backend.look(&|| false, &changed), Look::NoMatch);
     assert_eq!(backend.look(&|| false, &changed), Look::Nobody);
     assert_eq!(backend.look(&|| true, &changed), Look::Cancelled);
+    assert_eq!(backend.look(&|| true, &changed), Look::Cancelled);
+    assert_eq!(backend.look(&|| true, &changed), Look::NoMatch);
     service.join().unwrap();
     assert_eq!(
         backend.look(&|| false, &changed),
