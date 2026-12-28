@@ -16,6 +16,7 @@ import 'package:denial_flutter_sdk/tokens.dart';
 
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 import 'package:denial_desktop/src/widgets/osk/osk_denial_mark.dart';
+import 'package:denial_desktop/src/widgets/osk/osk_dictation.dart';
 import 'package:denial_desktop/src/widgets/osk/osk_layouts.dart';
 import 'package:denial_desktop/src/widgets/osk/osk_touch_model.dart';
 
@@ -208,6 +209,9 @@ class ShellOskPanel extends StatefulWidget {
     this.onStripDragEnd,
     this.onStripDragCancel,
     this.touchpad,
+    this.dictation,
+    this.onDictate,
+    this.onDictationCancel,
   });
 
   final ShellOskPresentation presentation;
@@ -300,6 +304,13 @@ class ShellOskPanel extends StatefulWidget {
   /// Shown between a split board's halves where it fits: the touchpad of
   /// desktop mode.
   final Widget? touchpad;
+
+  /// Диктовка: с ней в начале полосы подсказок стоит кнопка микрофона, кроме
+  /// полей с паролями. [onDictate] начинает её или заканчивает и возвращает
+  /// распознанный текст, который панель печатает.
+  final OskDictation? dictation;
+  final Future<String> Function()? onDictate;
+  final VoidCallback? onDictationCancel;
 
   /// The input deck's keyboard, in letters: ten of them between a narrow
   /// column of one key a row and the arrows.
@@ -582,6 +593,9 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     // An automatic Shift must not open the other letters of a script without
     // capitals.
     if (oldWidget.layout != widget.layout) _updateAutoShift();
+    if (oldWidget.dictation != null && widget.dictation == null) {
+      oldWidget.onDictationCancel?.call();
+    }
   }
 
   void _listenPredictions() {
@@ -612,7 +626,11 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     // The mobile sheet is retained while hidden: each showing starts fresh.
     _releaseAll();
     _beginEditor();
-    if (visible) _askLanguages();
+    if (visible) {
+      _askLanguages();
+    } else {
+      widget.onDictationCancel?.call();
+    }
   }
 
   @override
@@ -622,6 +640,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     unawaited(_candidateSubscription?.cancel());
     _releaseAll();
     if (_superArmed) widget.onSuperChanged?.call(false);
+    widget.onDictationCancel?.call();
     _recognizer.dispose();
     _pressed.dispose();
     _popup.dispose();
@@ -643,6 +662,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
             previous.contentHint != input.contentHint);
     if (begins) {
       setState(_beginEditor);
+      if (_secretField) widget.onDictationCancel?.call();
     } else if (input.inputMethod != previous?.inputMethod) {
       // An input method takes the field a moment after it opens: drop the
       // sentence capital and suggestions it would turn into other words.
@@ -1093,6 +1113,21 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
         _shift = _Shift.off;
         _shiftAutomatic = false;
       }
+    });
+  }
+
+  Future<void> _dictate() async {
+    widget.onKeyDown?.call();
+    final text = await widget.onDictate!();
+    if (text.isEmpty || !mounted) return;
+    final typed = _needsSwipeSpace ? ' $text' : text;
+    _noteOskEdit();
+    widget.onKey?.call(ShellOskKeyIntent.text(typed));
+    _update(() {
+      _remember(typed);
+      _wordTouches.clear();
+      // Распознанное слово — не опечатка.
+      _rejectedCorrections.add(_word.toLowerCase());
     });
   }
 
@@ -2014,6 +2049,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
     required bool? shortcuts,
     required bool narrow,
   }) {
+    final dictation = _secretField ? null : widget.dictation;
     Widget strip = ValueListenableBuilder<DenialInputMethodPanel>(
       valueListenable: _candidates,
       builder: (context, candidates, _) => candidates.composing
@@ -2031,9 +2067,17 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
               onShortcuts: _toggleShortcuts,
               narrow: narrow,
             )
+          : dictation != null && (dictation.active || dictation.notice != null)
+          ? _DictationStrip(
+              dictation: dictation,
+              narrow: narrow,
+              onTap: _dictate,
+              onCancel: widget.onDictationCancel,
+            )
           : ValueListenableBuilder<_StripSuggestions>(
               valueListenable: suggestions,
               builder: (context, stripState, _) => _SuggestionStrip(
+                onDictate: dictation == null ? null : _dictate,
                 words: stripState.words,
                 autoCommit: stripState.autoCommit,
                 onSelected: _pickSuggestion,
@@ -3600,7 +3644,11 @@ class _SuggestionStrip extends StatelessWidget {
     this.narrow = false,
     this.clipboardPreview,
     this.onPasteClipboard,
+    this.onDictate,
   });
+
+  /// С ним полоса начинается с кнопки микрофона.
+  final VoidCallback? onDictate;
 
   final List<String> words;
   final bool autoCommit;
@@ -3619,13 +3667,20 @@ class _SuggestionStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final shortcuts = this.shortcuts;
+    final onDictate = this.onDictate;
+    final leading = onDictate == null
+        ? null
+        : _DictationButton(width: _toggleWidth, onTap: onDictate);
     if (words.isEmpty &&
         clipboardPreview != null &&
         clipboardPreview!.isNotEmpty &&
         onPasteClipboard != null) {
       return Row(
         children: [
-          if (shortcuts != null) const SizedBox(width: _toggleWidth),
+          if (leading != null)
+            leading
+          else if (shortcuts != null)
+            const SizedBox(width: _toggleWidth),
           Expanded(
             child: Center(
               child: Padding(
@@ -3663,7 +3718,10 @@ class _SuggestionStrip extends StatelessWidget {
     return Row(
       children: [
         // The middle suggestion stays over the space bar.
-        if (shortcuts != null) const SizedBox(width: _toggleWidth),
+        if (leading != null)
+          leading
+        else if (shortcuts != null)
+          const SizedBox(width: _toggleWidth),
         for (var index = 0; index < slots.length; index++) ...[
           if (index > 0) divider,
           Expanded(
@@ -3709,6 +3767,139 @@ class _SuggestionStrip extends StatelessWidget {
 
   Widget _fit(Widget text) =>
       narrow ? FittedBox(fit: BoxFit.scaleDown, child: text) : text;
+}
+
+/// Кнопка микрофона. Пока клавиатура слушает, круг под ней растёт с голосом.
+class _DictationButton extends StatelessWidget {
+  const _DictationButton({
+    required this.width,
+    required this.onTap,
+    this.dictation = const OskDictation(),
+  });
+
+  final double width;
+  final VoidCallback onTap;
+  final OskDictation dictation;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.shellColors;
+    final accent = context.shellTheme.accentPalette;
+    final listening = dictation.phase == OskDictationPhase.listening;
+    return Semantics(
+      button: true,
+      selected: dictation.active,
+      label: dictation.active ? 'Закончить диктовку' : 'Голосовой ввод',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          width: width,
+          height: double.infinity,
+          child: Center(
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                if (listening)
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    width: 34 + 18 * dictation.level,
+                    height: 34 + 18 * dictation.level,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: accent.container,
+                    ),
+                  ),
+                Icon(
+                  listening ? Icons.stop_rounded : Icons.mic_rounded,
+                  size: 26,
+                  color: listening ? accent.onContainer : colors.textSecondary,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Полоса во время диктовки: что расслышано, кнопка «закончить» и отмена.
+class _DictationStrip extends StatelessWidget {
+  const _DictationStrip({
+    required this.dictation,
+    required this.narrow,
+    required this.onTap,
+    required this.onCancel,
+  });
+
+  final OskDictation dictation;
+  final bool narrow;
+  final VoidCallback onTap;
+  final VoidCallback? onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.shellColors;
+    final heard = dictation.heard;
+    final hint =
+        dictation.notice ??
+        switch (dictation.phase) {
+          OskDictationPhase.starting => 'Готовлю микрофон…',
+          OskDictationPhase.finishing => 'Распознаю…',
+          _ => 'Говорите',
+        };
+    final showsHeard = dictation.active && heard.isNotEmpty;
+    return Row(
+      children: [
+        _DictationButton(
+          width: _SuggestionStrip._toggleWidth,
+          onTap: onTap,
+          dictation: dictation,
+        ),
+        Expanded(
+          // Видно конец фразы: его и проверяют, пока говорят.
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              reverse: showsHeard,
+              physics: const NeverScrollableScrollPhysics(),
+              child: Text(
+                showsHeard ? heard : hint,
+                maxLines: 1,
+                softWrap: false,
+                style: ShellText.cardTitle.copyWith(
+                  color: showsHeard ? colors.panelText : colors.textSecondary,
+                  fontSize: narrow ? 17 : 21,
+                  fontWeight: FontWeight.w500,
+                  height: 1,
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (dictation.active)
+          Semantics(
+            button: true,
+            label: 'Отменить диктовку',
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onCancel,
+              child: SizedBox(
+                width: 48,
+                height: double.infinity,
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 24,
+                  color: colors.textSecondary,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 class _ClipboardPasteChip extends StatefulWidget {

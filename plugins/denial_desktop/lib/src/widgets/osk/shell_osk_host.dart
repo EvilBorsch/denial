@@ -15,6 +15,7 @@ import '../../state/osk_shape.dart';
 import '../../state/phone_desk.dart';
 import '../../state/reference_shell_controller.dart';
 import '../../state/reference_shell_profile.dart';
+import '../../t3_code/osk_dictation_controller.dart';
 import '../input_deck/input_deck_touchpad.dart';
 import '../../features/mobile/mobile_selection_overlay_layer.dart'
     show mobileSelectionOverlayVisibleProvider;
@@ -153,6 +154,12 @@ class _ShellOskHostState extends ConsumerState<ShellOskHost> {
       onNextLayout = null;
     }
 
+    // На экране блокировки диктовать некуда.
+    final dictates =
+        ref.watch(oskDictationInstallProvider) != null &&
+        !ref.watch(referenceShellProvider.select((state) => state.locked));
+    final dictation = ref.read(oskDictationProvider.notifier);
+
     final shape = ref.watch(oskShapeProvider);
     return ShellOskPanel(
       presentation: widget.presentation,
@@ -223,6 +230,9 @@ class _ShellOskHostState extends ConsumerState<ShellOskHost> {
       onCandidate: activeBridge.selectInputMethodCandidate,
       onCandidatePage: (forward) =>
           activeBridge.turnInputMethodPage(forward: forward),
+      dictation: dictates ? ref.watch(oskDictationProvider) : null,
+      onDictate: dictation.toggle,
+      onDictationCancel: dictation.cancel,
     );
   }
 }

@@ -331,9 +331,10 @@ class T3CodeClient {
   }
 
   /// Launches T3 Code Desktop (or server) when installed but not yet running.
-  Future<bool> launchT3Code(T3InstallPaths paths) async {
+  /// Без [window] — только сервер: окно забрало бы фокус у поля ввода.
+  Future<bool> launchT3Code(T3InstallPaths paths, {bool window = true}) async {
     try {
-      if (paths.launchPath != null) {
+      if (window && paths.launchPath != null) {
         await Process.start(
           paths.launchPath!,
           const <String>['--ozone-platform=wayland'],
