@@ -69,6 +69,25 @@ void main() {
     await typing.close();
   });
 
+  testWidgets('словари загрузились после первых слов: начало следующего слова '
+      'уже угадывается', (tester) async {
+    final typing = OskTyping(
+      tester,
+      nextLetters: (word) => word.isEmpty ? const {'п': 0.9, 'а': 0.02} : null,
+    );
+    typing.answersAtOnce = false;
+    await typing.open();
+    typing.forgetQuestions();
+    await typing.type('да');
+    typing.forgetQuestions();
+    typing.answersAtOnce = true;
+    await typing.type(' ');
+    await tester.pump();
+    await typing.tap(typing.near('а', x: 0.52));
+    expect(typing.text, 'да п');
+    await typing.close();
+  });
+
   testWidgets('край Backspace и пробела не съедает букву, которая продолжает '
       'слово', (tester) async {
     final typing = await open(tester);

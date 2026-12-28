@@ -128,6 +128,9 @@ class OskTyping {
     _asked.clear();
   }
 
+  /// Словари ещё загружаются: заданные вопросы останутся без ответа.
+  void forgetQuestions() => _asked.clear();
+
   void _apply(ShellOskKeyIntent intent) {
     switch (intent.action) {
       case ShellOskKeyAction.replace:
