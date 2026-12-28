@@ -976,3 +976,80 @@ class _LockFingerprintFeedback extends StatelessWidget {
     );
   }
 }
+
+/// What the camera does, under the camera itself: a face while it looks, and
+/// why the face did not unlock.
+class _LockFaceHint extends StatelessWidget {
+  const _LockFaceHint({required this.face});
+
+  final FaceUnlock face;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final (icon, message) = switch (face) {
+      FaceUnlock.off || FaceUnlock.ready => (null, null),
+      FaceUnlock.looking => (Icons.face_rounded, l10n.lockFaceLooking),
+      FaceUnlock.rejected => (
+        Icons.face_retouching_off_rounded,
+        l10n.lockFaceNotRecognized,
+      ),
+      FaceUnlock.exhausted => (
+        Icons.face_retouching_off_rounded,
+        l10n.lockPinAfterFaces,
+      ),
+    };
+    const color = ShellMediaColors.lightForeground;
+    return Positioned(
+      top: math.max(18.0, MediaQuery.paddingOf(context).top + 14.0),
+      left: 0,
+      right: 0,
+      child: IgnorePointer(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: AnimatedSwitcher(
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 180),
+            child: message == null
+                ? const SizedBox.shrink()
+                : Semantics(
+                    key: ValueKey(face),
+                    liveRegion: true,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: ShellMediaColors.darkness.withValues(
+                          alpha: 0.42,
+                        ),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 7,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ExcludeSemantics(
+                              child: Icon(icon, color: color, size: 18),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              message,
+                              style: ShellText.base.copyWith(
+                                color: color,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}

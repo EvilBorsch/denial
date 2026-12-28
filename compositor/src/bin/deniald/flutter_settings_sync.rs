@@ -814,11 +814,13 @@ fn publish_settings_document(events: &mut RuntimeState) -> Result<(), Box<dyn Er
     Ok(())
 }
 
-/// Hands the lock screen's fingerprint switch to authentication: at start
-/// and after every settings revision.
+/// Hands the lock screen's fingerprint and face switches to authentication:
+/// at start and after every settings revision.
 pub(super) fn synchronize_fingerprint_unlock(events: &RuntimeState) {
     if let Some(authentication) = events.authentication.as_ref() {
-        authentication.enable_fingerprint(events.frontend().settings.fingerprint_unlock());
+        let settings = &events.frontend().settings;
+        authentication.enable_fingerprint(settings.fingerprint_unlock());
+        authentication.enable_face(settings.face_unlock());
     }
 }
 

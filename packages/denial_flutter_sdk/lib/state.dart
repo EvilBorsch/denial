@@ -18,6 +18,7 @@ export 'src/state/authentication.dart'
     show
         AuthenticationController,
         AuthenticationPrompt,
+        FaceUnlock,
         AuthenticationState,
         authenticationProvider,
         authenticationServiceProvider;

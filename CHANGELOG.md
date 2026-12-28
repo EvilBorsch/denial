@@ -8,6 +8,13 @@ boundaries may change before 1.0.
 
 ### Added
 
+- The lock screen looks for your face. Where a face service listens on
+  `/run/erhai-face.sock` and the person has a face stored, Denial asks it as
+  the screen lights up and again on a touch, and unlocks on a match. The lock
+  screen says when it looks and when it did not recognize the face. After five
+  strange faces, and for the first unlock after a start, it wants the PIN.
+  `lockScreen.faceUnlock` turns it off. A camera without depth can be fooled
+  by a photograph.
 - `denial-flutter-engine` also provides `denial-flutter-dart`, the Dart
   version of its engine (3.14.3), in every package format. A Flutter app
   built with the stock SDK against the stock embedder API can depend on it

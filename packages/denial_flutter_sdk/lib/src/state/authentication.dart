@@ -42,6 +42,20 @@ class AuthenticationPrompt {
   bool get isPin => style == AuthenticationPromptStyle.pin;
 }
 
+/// What the camera does for a locked session, as deniald names it.
+enum FaceUnlock {
+  /// No enrolled face, or face unlock is switched off.
+  off,
+  ready,
+  looking,
+
+  /// The last look saw a face it does not know.
+  rejected,
+
+  /// After too many unknown faces only a typed credential unlocks.
+  exhausted,
+}
+
 @immutable
 class AuthenticationState {
   const AuthenticationState({
@@ -65,6 +79,7 @@ class AuthenticationState {
     this.fingerprintExhausted = false,
     this.fingerprintPinRequests = 0,
     this.fingerprintSensor,
+    this.face = FaceUnlock.off,
   });
 
   const AuthenticationState.initial()
@@ -87,7 +102,8 @@ class AuthenticationState {
       fingerprintAfterTyped = false,
       fingerprintExhausted = false,
       fingerprintPinRequests = 0,
-      fingerprintSensor = null;
+      fingerprintSensor = null,
+      face = FaceUnlock.off;
 
   final bool synchronized;
   final bool locked;
@@ -138,6 +154,8 @@ class AuthenticationState {
   /// on the sensor. Null for readers that sit outside the screen.
   final Rect? fingerprintSensor;
 
+  final FaceUnlock face;
+
   bool get rateLimited => cooldown > Duration.zero;
   bool get pinConfigured => pinLength > 0;
 
@@ -166,6 +184,7 @@ class AuthenticationState {
     int? fingerprintPinRequests,
     Rect? fingerprintSensor,
     bool clearFingerprintSensor = false,
+    FaceUnlock? face,
   }) {
     return AuthenticationState(
       synchronized: synchronized ?? this.synchronized,
@@ -196,6 +215,7 @@ class AuthenticationState {
       fingerprintSensor: clearFingerprintSensor
           ? null
           : (fingerprintSensor ?? this.fingerprintSensor),
+      face: face ?? this.face,
     );
   }
 }
@@ -312,6 +332,7 @@ class AuthenticationController extends Notifier<AuthenticationState>
         ),
         fingerprintSensor: fingerprint?.sensor,
         clearFingerprintSensor: fingerprint?.sensor == null,
+        face: _credentialFace(packet.payload),
       );
       return;
     }
@@ -381,6 +402,17 @@ class AuthenticationController extends Notifier<AuthenticationState>
       return (jsonDecode(payload) as Map)[name] == true;
     } on Object {
       return false;
+    }
+  }
+
+  static FaceUnlock _credentialFace(String payload) {
+    if (payload.isEmpty) return FaceUnlock.off;
+    try {
+      return FaceUnlock.values.asNameMap()[(jsonDecode(payload)
+              as Map)['face']] ??
+          FaceUnlock.off;
+    } on Object {
+      return FaceUnlock.off;
     }
   }
 

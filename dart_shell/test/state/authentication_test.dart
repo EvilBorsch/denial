@@ -180,6 +180,29 @@ void main() {
     expect(state.fingerprintSensor, isNull);
   });
 
+  test('the lock screen follows what the camera does', () {
+    final service = _FakeAuthenticationService();
+    addTearDown(service.dispose);
+    final container = ProviderContainer.test(
+      overrides: [authenticationServiceProvider.overrideWithValue(service)],
+    );
+    container.read(authenticationProvider);
+    service.emit(_state(locked: true, available: true));
+    FaceUnlock face() => container.read(authenticationProvider).face;
+    expect(face(), FaceUnlock.off);
+    for (final (sent, shown) in const [
+      ('{"face":"ready"}', FaceUnlock.ready),
+      ('{"face":"looking"}', FaceUnlock.looking),
+      ('{"face":"rejected","fingerprint":{}}', FaceUnlock.rejected),
+      ('{"face":"exhausted"}', FaceUnlock.exhausted),
+      ('{"face":"unheard-of"}', FaceUnlock.off),
+      ('', FaceUnlock.off),
+    ]) {
+      service.emit(_credential(pinLength: 4, payload: sent));
+      expect(face(), shown, reason: sent);
+    }
+  });
+
   testWidgets(
     'fingerprint feedback preserves password input state and expires',
     (tester) async {
