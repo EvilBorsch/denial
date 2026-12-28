@@ -202,3 +202,173 @@ fn swipe_message_corpus_accuracy_floor() {
     assert!(report.top1_rate() >= 0.94, "{}", report.summary());
     assert!(report.top3_rate() >= 0.985, "{}", report.summary());
 }
+
+/// The Russian list next to the English one, on the keys of its layout.
+fn russian() -> &'static Predictor {
+    static PREDICTOR: OnceLock<Predictor> = OnceLock::new();
+    PREDICTOR.get_or_init(|| {
+        let lexicon =
+            Lexicon::load_all(&["en", "ru"].map(denial_text_prediction::bundled_dictionary))
+                .expect("word lists");
+        Predictor::new(
+            lexicon,
+            KeyboardLayout::for_xkb("ru", "", 632.0, 70.0),
+            Tuning::default(),
+        )
+    })
+}
+
+#[test]
+fn russian_typos_are_fixed() {
+    for (typed, expected) in [
+        ("првиет", "привет"),
+        ("спсибо", "спасибо"),
+        ("сеголня", "сегодня"),
+        ("Зватра", "Завтра"),
+        ("пожалуйчта", "пожалуйста"),
+        // The letters layer has no key for the hard sign.
+        ("обьект", "объект"),
+        ("втечение", "в течение"),
+        ("москва", "Москва"),
+    ] {
+        let prediction = russian().predict(Typed::plain(typed));
+        assert_eq!(prediction.committed(), expected, "{typed}: {prediction:?}");
+    }
+}
+
+#[test]
+fn valid_russian_words_stay() {
+    // "ё" may be written as "е", and the list has only "щелкнул" and "потер".
+    for word in [
+        "еще",
+        "ещё",
+        "щёлкнул",
+        "потёр",
+        "все",
+        "всё",
+        "мой",
+        "мои",
+        "Привет",
+        "на",
+        "я",
+        "дома",
+    ] {
+        let prediction = russian().predict(Typed::plain(word));
+        assert_eq!(prediction.committed(), word, "{prediction:?}");
+    }
+}
+
+/// Subtitles have words with Latin letters that look like Russian ones: such
+/// a word, once committed, is found by no search.
+#[test]
+fn russian_words_have_no_latin_letters() {
+    let latin = |word: &str| word.chars().any(|letter| letter.is_ascii_alphabetic());
+    let messages = include_str!("data/messages-ru.txt");
+    for word in messages.split(|c: char| !c.is_alphabetic()) {
+        for (end, _) in word.char_indices().skip(1) {
+            let prediction = russian().predict(Typed::plain(&word[..end]));
+            assert!(
+                !prediction.strip(6).any(latin) && !latin(prediction.committed()),
+                "{}: {prediction:?}",
+                &word[..end]
+            );
+        }
+    }
+}
+
+/// The Russian list leaves English as it is.
+#[test]
+fn english_stays_english_next_to_russian() {
+    for (typed, expected) in [("teh", "the"), ("english", "English"), ("john", "John")] {
+        let prediction = russian().predict(Typed::plain(typed));
+        assert_eq!(prediction.committed(), expected, "{prediction:?}");
+        assert!(
+            prediction.strip(6).all(|word| word.is_ascii()),
+            "{prediction:?}"
+        );
+    }
+}
+
+#[test]
+fn russian_completions_offer_the_word_early() {
+    for (typed, expected) in [
+        ("завт", "завтра"),
+        ("пожал", "пожалуйста"),
+        ("Сегод", "Сегодня"),
+    ] {
+        let prediction = russian().predict(Typed::plain(typed));
+        assert!(
+            prediction.strip(3).any(|word| word == expected),
+            "{typed}: {prediction:?}"
+        );
+    }
+}
+
+/// A coarse word is typed in full or not at all.
+#[test]
+fn coarse_russian_words_are_not_offered() {
+    for (typed, coarse) in [
+        ("посрат", "посрать"),
+        ("засран", "засранец"),
+        ("потрахат", "потрахаться"),
+        ("шлюшк", "шлюшка"),
+    ] {
+        let prediction = russian().predict(Typed::plain(typed));
+        assert!(
+            prediction.strip(6).all(|word| word != coarse),
+            "{typed}: {prediction:?}"
+        );
+    }
+}
+
+/// The network reads the ЙЦУКЕН keys with the weights it has.
+#[test]
+fn russian_swipe_message_corpus_accuracy_floor() {
+    let pred = russian();
+    let decoder = SwipeDecoder::bundled(&pred.layout).expect("bundled swipe model");
+    let samples = bench::corpus_samples(include_str!("data/messages-ru.txt"), &pred.lexicon);
+    let options = Options {
+        seed: 7,
+        threads: 2,
+        completions: false,
+        keep_failures: 10,
+    };
+    let report = bench::run_swipe(
+        &decoder,
+        &pred.lexicon,
+        &pred.layout,
+        &Swiper::default(),
+        &samples,
+        &options,
+    );
+    eprintln!("swipe: {}", report.summary());
+    assert!(report.top1_rate() >= 0.94, "{}", report.summary());
+    assert!(report.top3_rate() >= 0.985, "{}", report.summary());
+}
+
+#[test]
+fn russian_message_corpus_accuracy_floor() {
+    let samples = bench::corpus_samples(include_str!("data/messages-ru.txt"), &russian().lexicon);
+    assert!(samples.len() > 400, "{}", samples.len());
+    let options = Options {
+        seed: 7,
+        threads: 2,
+        completions: true,
+        keep_failures: 10,
+    };
+    let report = bench::run(russian(), &Typist::default(), &samples, &options);
+    eprintln!("{}", report.summary());
+    for failure in report.false_corrections.iter().chain(&report.missed_fixes) {
+        eprintln!(
+            "  {} -> {} (typed {})",
+            failure.target, failure.committed, failure.typed
+        );
+    }
+    assert!(report.accuracy() >= 0.97, "{}", report.summary());
+    assert!(
+        report.false_correction_rate() <= 0.01,
+        "{}",
+        report.summary()
+    );
+    assert!(report.strip_rate() >= 0.98, "{}", report.summary());
+}

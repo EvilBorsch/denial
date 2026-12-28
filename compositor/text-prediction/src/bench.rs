@@ -13,8 +13,8 @@
 use std::time::Instant;
 
 use crate::layout::{KeyboardLayout, Point};
-use crate::lexicon::{Lexicon, key_char, key_of};
-use crate::predict::{Predictor, Typed};
+use crate::lexicon::{Lexicon, key_char, key_letter, key_of};
+use crate::predict::{Prediction, Predictor, Typed};
 use crate::swipe::{SwipeDecoder, SwipeSample};
 
 #[derive(Clone, Debug)]
@@ -144,6 +144,12 @@ fn sample_for(word: &str, sentence_start: bool, lexicon: &Lexicon) -> Sample {
     }
 }
 
+/// `text` is the word the typist meant. Russian writes "ё" as "е" too.
+fn is_meant(text: &str, target: &str) -> bool {
+    let plain = |word: &str| word.replace('ё', "е").replace('Ё', "Е");
+    plain(text) == plain(target)
+}
+
 /// SplitMix64: small, fast and seedable per sample.
 struct Rng(u64);
 
@@ -209,12 +215,11 @@ fn type_word(
                 continue;
             }
             if let Some(Some(byte)) = layout.key_at(touch) {
-                let byte = if letter.is_uppercase() {
-                    byte.to_ascii_uppercase()
+                if letter.is_uppercase() {
+                    text.extend(key_letter(byte).to_uppercase());
                 } else {
-                    byte
-                };
-                text.push(byte as char);
+                    text.push(key_letter(byte));
+                }
                 touches.push(Some(touch));
             }
         }
@@ -385,16 +390,21 @@ fn run_one(
         .latencies_us
         .push(started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
     let committed = prediction.committed();
-    let right = committed == sample.target;
+    let right = is_meant(committed, &sample.target);
     report.words += 1;
     report.committed_right += usize::from(right);
-    report.strip_right += usize::from(prediction.strip(3).any(|word| word == sample.target));
+    let offered = |prediction: &Prediction| {
+        prediction
+            .strip(3)
+            .any(|word| is_meant(word, &sample.target))
+    };
+    report.strip_right += usize::from(offered(&prediction));
     let failure = || Failure {
         target: sample.target.clone(),
         typed: typed.clone(),
         committed: committed.to_owned(),
     };
-    if typed == sample.target {
+    if is_meant(&typed, &sample.target) {
         report.clean += 1;
         if right {
             report.clean_kept += 1;
@@ -414,19 +424,15 @@ fn run_one(
         report.unknown_kept += usize::from(right);
     }
     if options.completions {
-        report.typed_chars += typed.len();
-        for length in 1..typed.len() {
+        report.typed_chars += touches.len();
+        for (length, (end, _)) in typed.char_indices().enumerate().skip(1) {
             let prefix = Typed {
-                text: &typed[..length],
+                text: &typed[..end],
                 touches: &touches[..length],
                 manual_capital: sample.manual_capital,
             };
-            if predictor
-                .predict(prefix)
-                .strip(3)
-                .any(|word| word == sample.target)
-            {
-                report.saved_chars += typed.len() - length;
+            if offered(&predictor.predict(prefix)) {
+                report.saved_chars += touches.len() - length;
                 break;
             }
         }
@@ -801,9 +807,8 @@ pub fn run_swipe(
                             .latencies_us
                             .push(started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
                         let target_lower = sample.target.to_lowercase();
-                        let matches = |w: &str| {
-                            w == sample.target || w.to_lowercase() == target_lower
-                        };
+                        let matches =
+                            |w: &str| w == sample.target || w.to_lowercase() == target_lower;
                         let r1 = pred.best.as_deref().is_some_and(matches);
                         let r3 = pred.strip(3).any(matches);
                         let r5 = pred.strip(5).any(matches);

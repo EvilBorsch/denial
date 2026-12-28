@@ -85,12 +85,31 @@ drops unaccented twins of accented words. Build commands are in the README.
   distributes `it.words.gz` under CC BY-SA 4.0. The full text is in
   [`LICENSES/CC-BY-SA-4.0.txt`](../../../LICENSES/CC-BY-SA-4.0.txt).
 
-### Denial modifications to the supplement
+## ru.words.gz
+
+- Source: AOSP LatinIME
+  [`dictionaries/ru_wordlist.combined.gz`](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/refs/heads/main/dictionaries/ru_wordlist.combined.gz)
+  (Apache License 2.0, as above)
+- Source SHA-256:
+  `8ef73a234018d23f5ca9ccc6cb65adecfd5667e87a8b6c6f1ed13ab86abad16e`
+- Supplement: the first 150,000 lines of FrequencyWords'
+  [`content/2018/ru/ru_full.txt`](https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/ru/ru_full.txt),
+  word counts from OpenSubtitles 2018
+- Supplement SHA-256 (`ru_full.txt`):
+  `32dfd94138aea2667ec455dcc8512029e39bd4b8ea70b09410d569b69d511a30`
+- Generated SHA-256:
+  `29c7b7345e85a91106d7ba1cce8173f5080ed083bfe9a55e6e0c59b0425a52df`
+- License: CC BY-SA 4.0, for the same reason as `it.words.gz`.
+
+### Denial modifications to the supplements
 
 Words LatinIME lacks were added with frequencies fitted to LatinIME's scale,
-less a fixed penalty. Words with apostrophes, letters Italian does not use,
-endings that are not Italian, English words, and unaccented spellings of
-accented words were left out.
+less a fixed penalty. Russian words LatinIME has took their fitted frequency
+where it is the higher one, and `tools/offensive-ru.regex` marks the offensive
+ones. Words with apostrophes and unaccented spellings of accented words were
+left out; from the Italian supplement also words with letters Italian does not
+use, endings that are not Italian, and English words, and from the Russian one
+words with Latin letters.
 
 ## swipe.model.gz
 

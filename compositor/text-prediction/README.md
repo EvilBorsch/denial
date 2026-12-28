@@ -16,16 +16,23 @@ language never rewrites a word of another (`il` stays `il` with Italian on).
 The keyboard learns the languages from each answer and offers their accents
 on a long press, with those of its layout's language.
 
+Latin and Russian words live in one lexicon and never mix: a typed key turns
+only into keys of its own alphabet. Russian is typed on the ЙЦУКЕН letters
+layer, which has no key for ё and ъ. `обьект` becomes `объект`, and `еще` is as
+good a word as `ещё`.
+
 ## How it decides
 
-- **Word lists.** `data/en.words.gz` and `data/it.words.gz`, built by
+- **Word lists.** `data/*.words.gz`, built by
   `tools/build-dictionary` from AOSP LatinIME's combined word lists. Each
   holds LatinIME's 0–255 frequencies plus whitelist fixes for non-words,
   contractions and capitals (`im` → `I'm`, `alot` → `a lot`). Fixes from one
   real word to another are dropped: a valid word is never replaced by a
   different one. Accents fold into the plain key, so `perche` reaches
   `perché`. LatinIME's Italian list misses common words (`uomo`, `vi`), so
-  the Italian list adds FrequencyWords' `it_50k` words it lacks. Sources and
+  the Italian list adds FrequencyWords' `it_50k` words it lacks. The Russian
+  list adds 150,000 words of subtitles the same way, and takes over how often
+  people say the words both have. Sources and
   licenses: [`data/ATTRIBUTION.md`](data/ATTRIBUTION.md).
 - **Search.** The search walks a prefix trie with one weighted
   Damerau-Levenshtein row per depth. A substitution costs by the distance
@@ -59,6 +66,10 @@ tools/build-dictionary $S/en_US_wordlist.combined.gz data/en.words.gz
 tools/build-dictionary $S/it_wordlist.combined.gz data/it.words.gz \
     --supplement $S/it_50k.txt --exclude $S/en_US_wordlist.combined.gz \
     --endings aeiouàèéìòù --foreign jkwxy
+head -150000 $S/ru_full.txt > $S/ru_150k.txt
+tools/build-dictionary $S/ru_wordlist.combined.gz data/ru.words.gz \
+    --supplement $S/ru_150k.txt --foreign abcdefghijklmnopqrstuvwxyz --raise \
+    --offensive "$(cat tools/offensive-ru.regex)"
 ```
 
 ## Benchmarking
