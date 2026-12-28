@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:denial_flutter_sdk/actions.dart';
 import 'package:denial_flutter_sdk/surfaces.dart';
 import 'package:denial_flutter_sdk/dashboard.dart';
@@ -137,5 +135,5 @@ void _closeFeatureSurfaces(WidgetRef ref) {
   ref.read(wallpaperControllerProvider.notifier).closeSelector();
   final t3 = ref.read(t3CodeControllerProvider.notifier);
   t3.collapse();
-  unawaited(t3.cancelVoice());
+  t3.cancelVoice();
 }

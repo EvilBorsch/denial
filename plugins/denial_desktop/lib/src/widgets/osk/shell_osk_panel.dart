@@ -1963,6 +1963,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
                 rowHeight: rowHeight,
                 numberPad: widget.numberPad,
                 touchpad: widget.touchpad != null,
+                microphone: widget.dictation != null,
               )
             : _OskGeometry.layout(
                 rows,
@@ -2372,6 +2373,7 @@ class _OskGeometry {
     required double rowHeight,
     required bool numberPad,
     bool touchpad = false,
+    bool microphone = false,
   }) {
     final inner = size.width - padding.horizontal;
     // The rows of a half start up to half a key past the seam, so the
@@ -2439,7 +2441,8 @@ class _OskGeometry {
             : math.max(
                 blockWidth(key),
                 math.min(
-                  _splitStripWidth,
+                  _splitStripWidth +
+                      (microphone ? _SuggestionStrip._toggleWidth : 0),
                   middleRight -
                       (numpad ? (numpadRight + arrowsLeft) / 2 : middleLeft),
                 ),

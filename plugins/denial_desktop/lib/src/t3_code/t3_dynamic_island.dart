@@ -340,10 +340,8 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill> {
       borderColor = isRecording
           ? p.coral.withValues(alpha: 0.65)
           : p.accentBorder;
-      final committed = state.voiceCommitted.trim();
-      final tentative = state.voiceTentative.trim();
       final fallbackLabel = switch (state.voicePhase) {
-        T3VoicePhase.connecting => 'Подключаю GigaAM...',
+        T3VoicePhase.connecting => 'Включаю микрофон...',
         T3VoicePhase.finishing => 'Распознаю...',
         T3VoicePhase.sending => 'Отправляю в T3...',
         _ => 'Слушаю...',
@@ -361,7 +359,7 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill> {
               foreground: p.textSecondary,
               tooltip: 'Отмена',
               size: 24,
-              onTap: () => unawaited(controller.cancelVoice()),
+              onTap: () => controller.cancelVoice(),
             ),
             const SizedBox(width: 8),
           ],
@@ -374,48 +372,21 @@ class _T3DynamicIslandPillState extends ConsumerState<T3DynamicIslandPill> {
           ),
           const SizedBox(width: 8),
           Flexible(
-            child: (committed.isEmpty && tentative.isEmpty)
-                ? Text(
-                    fallbackLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: p.textSecondary,
-                      fontSize: widget.compact ? 12 : 12.5,
-                      fontWeight: FontWeight.w500,
-                      decoration: TextDecoration.none,
-                    ),
-                  )
-                : Text.rich(
-                    TextSpan(
-                      children: [
-                        if (committed.isNotEmpty)
-                          TextSpan(
-                            text: committed,
-                            style: TextStyle(
-                              color: p.textPrimary,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        if (committed.isNotEmpty && tentative.isNotEmpty)
-                          const TextSpan(text: ' '),
-                        if (tentative.isNotEmpty)
-                          TextSpan(
-                            text: tentative,
-                            style: TextStyle(
-                              color: p.textSecondary,
-                              fontWeight: FontWeight.w400,
-                            ),
-                          ),
-                      ],
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: widget.compact ? 12 : 12.5,
-                      decoration: TextDecoration.none,
-                    ),
-                  ),
+            child: Text(
+              state.voiceTranscript.isEmpty
+                  ? fallbackLabel
+                  : state.voiceTranscript,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: state.voiceTranscript.isEmpty
+                    ? p.textSecondary
+                    : p.textPrimary,
+                fontSize: widget.compact ? 12 : 12.5,
+                fontWeight: FontWeight.w500,
+                decoration: TextDecoration.none,
+              ),
+            ),
           ),
           if (isRecording) ...[
             const SizedBox(width: 8),

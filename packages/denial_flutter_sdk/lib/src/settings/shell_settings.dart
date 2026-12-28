@@ -2567,8 +2567,6 @@ class ShellSettings {
         if (t3Code.model != before.model) 'model': t3Code.model,
         if (t3Code.workspaceRoot != before.workspaceRoot)
           'workspaceRoot': t3Code.workspaceRoot,
-        if (t3Code.voiceModelId != before.voiceModelId)
-          'voiceModelId': t3Code.voiceModelId,
         if (t3Code.volumeDownDoublePress != before.volumeDownDoublePress)
           'volumeDownDoublePress': t3Code.volumeDownDoublePress,
       };

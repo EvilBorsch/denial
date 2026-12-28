@@ -395,8 +395,7 @@ void main() {
         installed: true,
         connectionState: T3ConnectionState.connected,
         voicePhase: T3VoicePhase.recording,
-        voiceCommitted: 'Проверь батарею',
-        voiceTentative: 'и температуру',
+        voiceTranscript: 'Проверь батарею и температуру',
       );
 
       await tester.pumpWidget(

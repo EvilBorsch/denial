@@ -8,7 +8,6 @@ void main() {
     expect(defaults.branch, 'main');
     expect(defaults.workspaceRoot, '~');
     expect(defaults.volumeDownDoublePress, isTrue);
-    expect(defaults.voiceModelId, contains('gigaam'));
 
     final custom = defaults.copyWith(
       enabled: false,

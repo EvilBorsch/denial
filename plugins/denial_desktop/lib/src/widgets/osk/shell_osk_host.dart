@@ -15,11 +15,12 @@ import '../../state/osk_shape.dart';
 import '../../state/phone_desk.dart';
 import '../../state/reference_shell_controller.dart';
 import '../../state/reference_shell_profile.dart';
-import '../../t3_code/osk_dictation_controller.dart';
+import '../../speech/speech_recognizer.dart';
 import '../input_deck/input_deck_touchpad.dart';
 import '../../features/mobile/mobile_selection_overlay_layer.dart'
     show mobileSelectionOverlayVisibleProvider;
 import 'osk_dictation.dart';
+import 'osk_dictation_controller.dart';
 import 'osk_layouts.dart';
 import 'shell_osk_panel.dart';
 
@@ -164,7 +165,7 @@ class _ShellOskHostState extends ConsumerState<ShellOskHost> {
 
     // На экране блокировки диктовать некуда.
     final dictates =
-        ref.watch(oskDictationInstallProvider) != null &&
+        ref.watch(speechRecognizerInstalledProvider) &&
         !ref.watch(referenceShellProvider.select((state) => state.locked));
     final dictation = ref.read(oskDictationProvider.notifier);
     ref.listen(oskDictationProvider, (_, next) => _dictation.value = next);

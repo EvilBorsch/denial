@@ -6,9 +6,6 @@ const String defaultT3CodeRepoUrl = 'https://github.com/EvilBorsch/t3code.git';
 /// Default branch tracked for T3 Code installs and updates.
 const String defaultT3CodeBranch = 'main';
 
-/// Default Russian local speech model inside T3 Code (GigaAM v3 E2E RNNT).
-const String defaultT3CodeVoiceModelId = 'handy-computer/gigaam-v3-e2e-rnnt-gguf';
-
 /// System integration settings for T3 Code (voice dictation, Search AI,
 /// Dynamic Island activity bubble, and model/harness defaults).
 @immutable
@@ -22,7 +19,6 @@ class ShellT3CodeSettings {
     this.providerDriver = '',
     this.model = '',
     this.workspaceRoot = '~',
-    this.voiceModelId = defaultT3CodeVoiceModelId,
     this.volumeDownDoublePress = true,
   });
 
@@ -53,9 +49,6 @@ class ShellT3CodeSettings {
   /// Working directory for threads started from Denial (defaults to `~`).
   final String workspaceRoot;
 
-  /// Local speech-to-text model ID in T3 Code (defaults to GigaAM Russian).
-  final String voiceModelId;
-
   /// Double-pressing Volume Down while awake toggles T3 voice dictation.
   final bool volumeDownDoublePress;
 
@@ -68,7 +61,6 @@ class ShellT3CodeSettings {
     String? providerDriver,
     String? model,
     String? workspaceRoot,
-    String? voiceModelId,
     bool? volumeDownDoublePress,
   }) {
     return ShellT3CodeSettings(
@@ -80,7 +72,6 @@ class ShellT3CodeSettings {
       providerDriver: providerDriver ?? this.providerDriver,
       model: model ?? this.model,
       workspaceRoot: workspaceRoot ?? this.workspaceRoot,
-      voiceModelId: voiceModelId ?? this.voiceModelId,
       volumeDownDoublePress:
           volumeDownDoublePress ?? this.volumeDownDoublePress,
     );
@@ -95,7 +86,6 @@ class ShellT3CodeSettings {
     'providerDriver': providerDriver,
     'model': model,
     'workspaceRoot': workspaceRoot,
-    'voiceModelId': voiceModelId,
     'volumeDownDoublePress': volumeDownDoublePress,
   };
 
@@ -148,17 +138,6 @@ class ShellT3CodeSettings {
       ).isEmpty
           ? defaults.workspaceRoot
           : cleanString(value['workspaceRoot'], defaults.workspaceRoot),
-      voiceModelId: cleanString(
-        value['voiceModelId'],
-        defaults.voiceModelId,
-        maxLen: 256,
-      ).isEmpty
-          ? defaults.voiceModelId
-          : cleanString(
-              value['voiceModelId'],
-              defaults.voiceModelId,
-              maxLen: 256,
-            ),
       volumeDownDoublePress: value['volumeDownDoublePress'] is bool
           ? value['volumeDownDoublePress'] as bool
           : defaults.volumeDownDoublePress,
@@ -176,7 +155,6 @@ class ShellT3CodeSettings {
         other.providerDriver == providerDriver &&
         other.model == model &&
         other.workspaceRoot == workspaceRoot &&
-        other.voiceModelId == voiceModelId &&
         other.volumeDownDoublePress == volumeDownDoublePress;
   }
 
@@ -190,7 +168,6 @@ class ShellT3CodeSettings {
     providerDriver,
     model,
     workspaceRoot,
-    voiceModelId,
     volumeDownDoublePress,
   );
 }

@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../desktop/desktop_workspace.dart';
+import '../speech/speech_recognizer.dart';
 import '../state/desktop_visibility.dart';
 import '../state/reference_shell_controller.dart';
 import 't3_code_client.dart';
@@ -18,8 +19,11 @@ import 't3_code_models.dart';
 final t3CodeControllerProvider =
     NotifierProvider<T3CodeController, T3IslandState>(T3CodeController.new);
 
+final t3CodeClientProvider = Provider<T3CodeClient>((ref) => T3CodeClient());
+
 class T3CodeController extends Notifier<T3IslandState> {
-  final T3CodeClient _client = T3CodeClient();
+  late final T3CodeClient _client = ref.read(t3CodeClientProvider);
+  SpeechSession? _voice;
   Timer? _reconnectTimer;
   Timer? _noticeTimer;
   Timer? _peekTimer;
@@ -51,6 +55,7 @@ class T3CodeController extends Notifier<T3IslandState> {
       _reconnectTimer?.cancel();
       _noticeTimer?.cancel();
       _peekTimer?.cancel();
+      _voice?.cancel();
       unawaited(_client.dispose());
     });
 
@@ -64,12 +69,11 @@ class T3CodeController extends Notifier<T3IslandState> {
   Future<void> _disconnect() async {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
-    await _client.cancelVoiceStream();
+    cancelVoice();
     await _client.disconnectRpc();
     state = state.copyWith(
       connectionState: T3ConnectionState.serverStopped,
       expanded: false,
-      voicePhase: T3VoicePhase.idle,
     );
   }
 
@@ -239,84 +243,54 @@ class T3CodeController extends Notifier<T3IslandState> {
     }
     if (state.isVoiceActive) return;
 
-    final connected = await _connectIfAvailable(launchIfStopped: true);
-    final paths = _paths;
-    if (!connected || paths == null) {
+    if (T3CodeClient.discoverInstall(_settings) == null) {
       _showTransientNotice(
-        paths == null
-            ? 'T3 Code не установлен (откройте Настройки → T3 Code)'
-            : 'Не удалось подключиться к T3 Code',
+        'T3 Code не установлен (откройте Настройки → T3 Code)',
         isError: true,
       );
       return;
     }
-
+    if (!ref.read(speechRecognizerInstalledProvider)) {
+      _showTransientNotice('Не установлен sber-whisper-asr', isError: true);
+      return;
+    }
     state = state.copyWith(
       voicePhase: T3VoicePhase.connecting,
-      voiceCommitted: '',
-      voiceTentative: '',
-      voiceLevel: 0,
-      voiceWaveform: const <double>[
-        0.12,
-        0.12,
-        0.12,
-        0.12,
-        0.12,
-        0.12,
-        0.12,
-        0.12,
-        0.12,
-        0.12,
-        0.12,
-        0.12,
-      ],
+      voiceTranscript: '',
+      voiceWaveform: List<double>.filled(12, 0.12),
       voiceTargetThreadId: replyToThreadId,
       clearVoiceTargetThreadId: replyToThreadId == null,
       clearErrorMessage: true,
       clearStatusNotice: true,
     );
-
-    try {
-      await _client.startVoiceStream(
-        paths,
-        voiceModelId: _settings.voiceModelId,
-        onTranscript: (committed, tentative) {
-          if (!ref.mounted) return;
-          state = state.copyWith(
-            voiceCommitted: committed,
-            voiceTentative: tentative,
-          );
-        },
-        onLevel: (level) {
-          if (!ref.mounted) return;
-          final next = List<double>.of(state.voiceWaveform);
-          if (next.isNotEmpty) next.removeAt(0);
-          next.add(0.14 + level * 0.86);
-          state = state.copyWith(voiceLevel: level, voiceWaveform: next);
-        },
-        onError: (msg) {
-          if (!ref.mounted) return;
-          state = state.copyWith(voicePhase: T3VoicePhase.idle);
-          _showTransientNotice(msg, isError: true);
-        },
-      );
-      if (ref.mounted) {
-        state = state.copyWith(voicePhase: T3VoicePhase.recording);
-      }
-    } catch (error) {
-      debugPrint('T3CodeController startVoiceStream failed: $error');
-      if (ref.mounted) {
-        state = state.copyWith(voicePhase: T3VoicePhase.idle);
-        final detail = error is StateError
-            ? error.message
-            : error.toString().replaceFirst('Exception: ', '');
-        _showTransientNotice(
-          detail.isNotEmpty
-              ? detail
-              : 'Ошибка запуска микрофона или GigaAM',
-          isError: true,
+    final voice = _voice = ref
+        .read(speechRecognizerProvider)
+        .listen(
+          onHeard: (heard) => state = state.copyWith(voiceTranscript: heard),
+          onLevel: (level) => state = state.copyWith(
+            voiceWaveform: [
+              ...state.voiceWaveform.skip(1),
+              0.14 + level * 0.86,
+            ],
+          ),
+          onError: _failVoice,
         );
-      }
+    // Пока человек говорит, T3 Code успевает запуститься.
+    unawaited(
+      _connectIfAvailable(launchIfStopped: true).then((connected) {
+        if (!connected && voice == _voice) {
+          _failVoice('Не удалось подключиться к T3 Code');
+        }
+      }),
+    );
+    try {
+      await voice.started;
+    } on StateError catch (error) {
+      if (voice == _voice) _failVoice(error.message);
+      return;
+    }
+    if (voice == _voice) {
+      state = state.copyWith(voicePhase: T3VoicePhase.recording);
     }
   }
 
@@ -324,48 +298,36 @@ class T3CodeController extends Notifier<T3IslandState> {
   /// prompt to T3 Code.
   Future<void> finishVoiceAndSend() async {
     if (state.voicePhase != T3VoicePhase.recording) return;
-    final paths = _paths;
-    if (paths == null) {
-      await cancelVoice();
-      return;
-    }
-    final targetThreadId = state.voiceTargetThreadId;
-    final fallbackTranscript = state.liveTranscript;
+    final voice = _voice!;
     state = state.copyWith(voicePhase: T3VoicePhase.finishing);
-
-    String finalText = '';
-    try {
-      finalText = await _client.finishVoiceStream(paths);
-    } catch (error) {
-      debugPrint('T3CodeController finishVoiceStream failed: $error');
-    }
-    if (finalText.trim().isEmpty) {
-      finalText = fallbackTranscript.trim();
-    }
-    if (finalText.isEmpty) {
-      state = state.copyWith(
-        voicePhase: T3VoicePhase.idle,
-        voiceCommitted: '',
-        voiceTentative: '',
-        clearVoiceTargetThreadId: true,
-      );
+    final text = await voice.finish();
+    if (voice != _voice) return;
+    if (text.isEmpty) {
+      cancelVoice();
       _showTransientNotice('Речь не распознана');
       return;
     }
-
-    await sendTextPrompt(finalText, replyToThreadId: targetThreadId);
+    _voice = null;
+    state = state.copyWith(
+      voicePhase: T3VoicePhase.sending,
+      voiceTranscript: text,
+    );
+    await sendTextPrompt(text, replyToThreadId: state.voiceTargetThreadId);
   }
 
-  Future<void> cancelVoice() async {
-    await _client.cancelVoiceStream();
-    if (!ref.mounted) return;
+  void cancelVoice() {
+    _voice?.cancel();
+    _voice = null;
     state = state.copyWith(
       voicePhase: T3VoicePhase.idle,
-      voiceCommitted: '',
-      voiceTentative: '',
-      voiceLevel: 0,
+      voiceTranscript: '',
       clearVoiceTargetThreadId: true,
     );
+  }
+
+  void _failVoice(String message) {
+    cancelVoice();
+    _showTransientNotice(message, isError: true);
   }
 
   /// Sends a text prompt (from Search AI button, voice result, or Dynamic
@@ -428,8 +390,7 @@ class T3CodeController extends Notifier<T3IslandState> {
         ..remove(threadId);
       state = state.copyWith(
         voicePhase: T3VoicePhase.idle,
-        voiceCommitted: '',
-        voiceTentative: '',
+        voiceTranscript: '',
         clearVoiceTargetThreadId: true,
         selectedThreadId: threadId,
         expanded: false,

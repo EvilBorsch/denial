@@ -362,7 +362,6 @@ class T3IslandState {
     this.bubbleDismissed = false,
     this.unreadCompletedThreadIds = const <String>{},
     this.voicePhase = T3VoicePhase.idle,
-    this.voiceLevel = 0,
     this.voiceWaveform = const <double>[
       0.12,
       0.12,
@@ -377,8 +376,7 @@ class T3IslandState {
       0.12,
       0.12,
     ],
-    this.voiceCommitted = '',
-    this.voiceTentative = '',
+    this.voiceTranscript = '',
     this.voiceTargetThreadId,
     this.statusNotice,
     this.errorMessage,
@@ -398,10 +396,8 @@ class T3IslandState {
   final bool bubbleDismissed;
   final Set<String> unreadCompletedThreadIds;
   final T3VoicePhase voicePhase;
-  final double voiceLevel;
   final List<double> voiceWaveform;
-  final String voiceCommitted;
-  final String voiceTentative;
+  final String voiceTranscript;
   final String? voiceTargetThreadId;
   final String? statusNotice;
   final String? errorMessage;
@@ -411,14 +407,6 @@ class T3IslandState {
       voicePhase == T3VoicePhase.recording ||
       voicePhase == T3VoicePhase.finishing ||
       voicePhase == T3VoicePhase.sending;
-
-  String get liveTranscript {
-    final c = voiceCommitted.trim();
-    final t = voiceTentative.trim();
-    if (c.isEmpty) return t;
-    if (t.isEmpty) return c;
-    return '$c $t';
-  }
 
   List<T3ThreadSummary> get runningThreads =>
       threads.where((thread) => thread.isRunning).toList(growable: false);
@@ -485,10 +473,8 @@ class T3IslandState {
     bool? bubbleDismissed,
     Set<String>? unreadCompletedThreadIds,
     T3VoicePhase? voicePhase,
-    double? voiceLevel,
     List<double>? voiceWaveform,
-    String? voiceCommitted,
-    String? voiceTentative,
+    String? voiceTranscript,
     String? voiceTargetThreadId,
     bool clearVoiceTargetThreadId = false,
     String? statusNotice,
@@ -518,10 +504,8 @@ class T3IslandState {
       unreadCompletedThreadIds:
           unreadCompletedThreadIds ?? this.unreadCompletedThreadIds,
       voicePhase: voicePhase ?? this.voicePhase,
-      voiceLevel: voiceLevel ?? this.voiceLevel,
       voiceWaveform: voiceWaveform ?? this.voiceWaveform,
-      voiceCommitted: voiceCommitted ?? this.voiceCommitted,
-      voiceTentative: voiceTentative ?? this.voiceTentative,
+      voiceTranscript: voiceTranscript ?? this.voiceTranscript,
       voiceTargetThreadId: clearVoiceTargetThreadId
           ? null
           : (voiceTargetThreadId ?? this.voiceTargetThreadId),
